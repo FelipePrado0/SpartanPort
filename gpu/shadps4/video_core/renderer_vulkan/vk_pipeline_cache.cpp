@@ -12,6 +12,7 @@
 #include <ranges>
 #include <string>
 #include <unordered_set>
+#include "spartanport_hdr_targets.h"
 #include "spartanport_overlay.h"
 #include "spartanport_threads.h"
 
@@ -1026,6 +1027,33 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         }
     }
 
+    // spartanport: native-HDR float scene targets (spartanport_hdr_targets.h). The first attachment is
+    // RGBA16F when its guest image is one (tagged), and the shader then writes what the float target
+    // stores, the 8-bit image's encoded values, unclipped: through a UNORM colour buffer the game writes
+    // them itself; through an sRGB one the shader gets the variant whose export encodes
+    // (PsColorBuffer::hdr_encode), as the hardware would for the 8-bit image.
+    bool hdr_float0 = false;
+    if (SpartanHdr::TargetsActive() && !skip_cb_binding && regs.color_buffers[0] &&
+        SpartanHdr::TaggedTarget(regs.color_buffers[0].Address()) &&
+        regs.color_target_mask.GetMask(0) && regs.color_buffers[0].NumSamples() <= 1 &&
+        key.color_buffers[0].data_format == AmdGpu::DataFormat::Format8_8_8_8 &&
+        SpartanHdr::FloatDraw(SpartanHdr::TargetKindOf(regs.color_buffers[0].Address()),
+                              sel.infos[static_cast<u32>(Shader::SwStage::Fragment)]
+                                  ? sel.infos[static_cast<u32>(Shader::SwStage::Fragment)]->pgm_hash
+                                  : 0)) {
+        const auto num_format = key.color_buffers[0].num_format;
+        const auto fragment = sel.modules[static_cast<u32>(Shader::SwStage::Fragment)];
+        if (num_format == AmdGpu::NumberFormat::Unorm) {
+            hdr_float0 = true;
+        } else if (num_format == AmdGpu::NumberFormat::Srgb && fragment) {
+            key.color_buffers[0].hdr_encode = 1;
+            if (!RefreshGraphicsStages(sel)) {
+                return false;
+            }
+            hdr_float0 = true;
+        }
+    }
+
     // Second pass to mask out render targets not written by shader and fill remaining info
     u8 color_samples = 0;
     bool all_color_samples_same = true;
@@ -1078,6 +1106,11 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
             key.color_samples.fill(key.depth_samples);
             key.num_samples = key.depth_samples;
         }
+    }
+
+    // spartanport: native-HDR float scene targets (decided before the second pass, above).
+    if (hdr_float0 && (key.mrt_mask & 1u) && key.color_samples[0] <= 1) {
+        key.hdr_targets = 1u;
     }
 
     return true;

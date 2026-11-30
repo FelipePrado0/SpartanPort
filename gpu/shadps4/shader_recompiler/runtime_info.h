@@ -193,7 +193,10 @@ struct PsColorBuffer {
     // GCN applies blend factors to min/max ops while Vulkan ignores them. For the self-scaled
     // pattern min/max(src*src, dst*dst) the shader squares its color output instead, keeping
     // the attachment in the squared domain end to end.
-    u32 blend_self_scale : 1; ///< spartanport: unused, kept so cached shader keys stay valid
+    /// spartanport: was blend_self_scale (unused; 0 in cached keys). Now: this colour buffer is a native-HDR
+    /// float target behind an sRGB format, so the export encodes R, G, B with sRGB as the 8-bit image's
+    /// hardware would (continued above 1.0; PipelineCache::RefreshGraphicsKey sets it).
+    u32 hdr_encode : 1;
     AmdGpu::CompMapping swizzle;
 
     bool operator==(const PsColorBuffer& other) const = default;

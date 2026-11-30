@@ -50,6 +50,10 @@ struct GraphicsPipelineKey {
         AmdGpu::DepthBuffer::ZFormat z_format : 2;
         AmdGpu::DepthBuffer::StencilFormat stencil_format : 1;
         u32 depth_clamp_enable : 1;
+        /// spartanport: colour attachments drawn into a native-HDR float scene target (bit per
+        /// attachment, RGBA16F instead of the guest format; spartanport_hdr_targets.h). In spare bits
+        /// of this word, so the key's size and saved keys (zero here) stay valid.
+        u32 hdr_targets : 8;
     };
     struct {
         AmdGpu::PrimitiveType prim_type : 5;

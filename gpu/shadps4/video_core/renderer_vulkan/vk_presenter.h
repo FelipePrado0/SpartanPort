@@ -87,12 +87,13 @@ public:
 
     /// Called on every flip with whether the game outputs BT.2020 PQ. spartanport: with HDR output
     /// the swapchain is HDR10 from the start (Swapchain constructor) and stays so; the post process
-    /// pass passes the game's own PQ through (1) or expands its SDR picture (2).
+    /// pass passes the game's own PQ through (1) or expands its SDR picture (2). With native HDR (3)
+    /// the game's picture, from its float scene targets, goes through the native-HDR display pass.
     void SetHDR(bool enable) {
         if (!IsHDRSupported()) {
             return;
         }
-        pp_settings.hdr = enable ? 1 : 2;
+        pp_settings.hdr = enable ? 1 : native_hdr ? 3 : 2;
     }
 
     VideoCore::Image& RegisterVideoOutSurface(
@@ -135,6 +136,8 @@ private:
     HostPasses::FsrPass fsr_pass;
     HostPasses::FsrPass::Settings fsr_settings{};
     HostPasses::PostProcessingPass::Settings pp_settings{};
+    /// spartanport: native HDR (SpartanSettings::hdr_native at start, HDR10 swapchain; docs/HDR.md).
+    bool native_hdr = false;
     HostPasses::PostProcessingPass pp_pass;
     AmdGpu::Liverpool* liverpool;
     Scheduler draw_scheduler;

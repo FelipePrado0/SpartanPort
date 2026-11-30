@@ -110,6 +110,11 @@ void Translator::ExportRenderTarget(const GcnInst& inst) {
             continue;
         }
         auto converted = ApplyWriteNumberConversion(ir, swizzled_comp, color_buffer.num_conversion);
+        // spartanport: a native-HDR float target behind an sRGB colour buffer stores what the 8-bit image
+        // would: the encoded colour (alpha stays linear, as an sRGB format keeps it; spartanport_hdr_targets.h).
+        if (color_buffer.hdr_encode && i < 3) {
+            converted = ApplyLinearToGamma(ir, converted);
+        }
         if (needs_unorm_fixup) {
             // FIXME: Fix-up for GPUs where float-to-unorm rounding is off from expected.
             converted = ir.FPSub(converted, ir.Imm32(1.f / 127500.f));

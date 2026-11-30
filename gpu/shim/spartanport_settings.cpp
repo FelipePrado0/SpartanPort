@@ -169,6 +169,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
                                    : std::clamp(i, SpartanGraphics::HdrPeakMin, SpartanGraphics::HdrPeakMax);
     } else if (key == "hdr_auto") {
         v.hdr_auto = value.empty() || i != 0;
+    } else if (key == "hdr_native") {
+        v.hdr_native = !value.empty() && i != 0;
     } else if (key == "rcas_strength") {
         v.rcas_strength = SpartanGraphics::ParseRcasStrength(value.empty() ? -1 : i);
     } else if (key == "taa_static") {
@@ -351,7 +353,7 @@ void Load() {
         {"SPARTAN_PICTURE_BRIGHTNESS", "picture_brightness"}, {"SPARTAN_PICTURE_CONTRAST", "picture_contrast"},
         {"SPARTAN_PICTURE_GAMMA", "picture_gamma"},
         {"SPARTAN_HDR_PAPER_WHITE", "hdr_paper_white"}, {"SPARTAN_HDR_PEAK", "hdr_peak"},
-        {"SPARTAN_HDR_AUTO", "hdr_auto"},
+        {"SPARTAN_HDR_AUTO", "hdr_auto"}, {"SPARTAN_HDR_NATIVE", "hdr_native"},
         {"SPARTAN_MONITOR", "monitor"}, {"SPARTAN_HDR", "hdr"},
         {"SPARTAN_GLYPH_STYLE", "glyph_style"},     {"SPARTAN_AUTO_SAFE_FPS", "auto_safe_fps"},
     };
@@ -378,6 +380,7 @@ void Load() {
     v.startup_render_resolution = v.render_resolution;
     v.startup_monitor = v.monitor;
     v.startup_hdr = v.hdr;
+    v.startup_hdr_native = v.hdr_native;
     v.startup_glyph_style = v.glyph_style;
     const char* applied = std::getenv("SPARTAN_ENGINE_FPS");
     v.applied_engine_fps = applied && applied[0] ? SpartanGraphics::ParseEngineFps(std::atoi(applied))
@@ -477,6 +480,7 @@ bool GraphicsNeedRestart() {
     const auto& v = Get();
     return v.render_resolution != v.startup_render_resolution ||
            v.monitor != v.startup_monitor || v.hdr != v.startup_hdr ||
+           (v.hdr && v.hdr_native != v.startup_hdr_native) ||
            v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback ||
            v.anisotropy != v.startup_anisotropy || v.glyph_style != v.startup_glyph_style ||
@@ -599,8 +603,8 @@ void Save() {
     std::fprintf(file, "depth_of_field=%d\n", int(v.depth_of_field.load()));
     std::fprintf(file, "picture_brightness=%d\npicture_contrast=%d\npicture_gamma=%d\n",
                  v.picture_brightness.load(), v.picture_contrast.load(), v.picture_gamma.load());
-    std::fprintf(file, "hdr_paper_white=%d\nhdr_peak=%d\nhdr_auto=%d\n", v.hdr_paper_white.load(), v.hdr_peak.load(),
-                 int(v.hdr_auto.load()));
+    std::fprintf(file, "hdr_paper_white=%d\nhdr_peak=%d\nhdr_auto=%d\nhdr_native=%d\n", v.hdr_paper_white.load(),
+                 v.hdr_peak.load(), int(v.hdr_auto.load()), int(v.hdr_native.load()));
     std::fprintf(file, "taa_static=%d\ntaa_moving=%d\ntaa_tolerance=%d\ntaa_objects=%d\ntaa_sharpen=%d\n"
                  "taa_lod=%d\ntaa_spatial=%d\n",
                  v.taa_static.load(), v.taa_moving.load(), v.taa_tolerance.load(), v.taa_objects.load(),

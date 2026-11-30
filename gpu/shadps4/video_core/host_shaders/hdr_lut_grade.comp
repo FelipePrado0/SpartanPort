@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: Copyright 2026 SpartanPort contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// spartanport: native HDR (docs/HDR.md, SceneTargets::HdrLutPrepare / HdrLutGrade). God of War III
+// grades its finished frame with a 32x32x32 colour LUT (program a8c2265fd27a6203). A LUT ends at 1.0, so
+// on a float scene target the game's own pass would cut every highlight back to the LUT's white. This
+// pass keeps the game's grade and the highlights, the way RenoDX does it in its game mods:
+//   mode 0, before the game's draw: the scene the draw samples (a snapshot of the float target) is saved
+//          unclipped (`scene`) and clamped to 0..1 in place, so the game's draw indexes its LUT with
+//          exactly what the 8-bit image held;
+//   mode 1, after the game's draw: the target holds the LUT's colour for the clipped scene. RenoDX's
+//          ComputeUntonemappedGraded moves that grade onto the unclipped scene (UpgradeToneMap: the
+//          graded colour plus the luminance the clip removed, then the graded colour's hue in OKLab).
+//          Where the scene is within 0..1 the result is the LUT's colour.
+// Ported from RenoDX (clshortfuse/renodx, MIT: src/shaders/draw.hlsl ComputeUntonemappedGraded,
+// tonemap.hlsl UpgradeToneMap, colorcorrect.hlsl HueOKLab, color/oklab.hlsl, color/rgb.hlsl), with its
+// defaults (grade strength 1, no per-channel corrections, no auto-correction). Values are sRGB-encoded as
+// the 8-bit image stores them; `bgr`: the image's byte order is B, G, R (proxy channel k is byte k).
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, rgba16f) uniform image2D target; // mode 0: the snapshot; mode 1: the float target
+layout(binding = 1, rgba16f) uniform image2D scene;  // the unclipped scene (written in mode 0)
+
+layout(push_constant) uniform Push {
+    uint mode;
+    uint bgr;
+} push;
+
+vec3 srgb_decode_safe(vec3 c) {
+    const vec3 a = abs(c);
+    const vec3 d = mix(pow((a + 0.055) / 1.055, vec3(2.4)), a / 12.92, lessThanEqual(a, vec3(0.04045)));
+    return sign(c) * d;
+}
+
+vec3 srgb_encode_safe(vec3 c) {
+    const vec3 a = abs(c);
+    const vec3 e = mix(1.055 * pow(a, vec3(1.0 / 2.4)) - 0.055, a * 12.92, lessThanEqual(a, vec3(0.0031308)));
+    return sign(c) * e;
+}
+
+// RenoDX's row-major matrices as written; GLSL fills columns, so they multiply from the right (v * M).
+const mat3 BT709_TO_OKLAB_LMS = mat3(0.4122214708, 0.5363325363, 0.0514459929,
+                                     0.2119034982, 0.6806995451, 0.1073969566,
+                                     0.0883024619, 0.2817188376, 0.6299787005);
+const mat3 OKLAB_LMS_TO_OKLAB = mat3(0.2104542553, 0.7936177850, -0.0040720468,
+                                     1.9779984951, -2.4285922050, 0.4505937099,
+                                     0.0259040371, 0.7827717662, -0.8086757660);
+const mat3 OKLAB_TO_OKLAB_LMS = mat3(1.0, 0.3963377774, 0.2158037573,
+                                     1.0, -0.1055613458, -0.0638541728,
+                                     1.0, -0.0894841775, -1.2914855480);
+const mat3 OKLAB_LMS_TO_BT709 = mat3(4.0767416621, -3.3077115913, 0.2309699292,
+                                     -1.2684380046, 2.6097574011, -0.3413193965,
+                                     -0.0041960863, -0.7034186147, 1.7076147010);
+const mat3 BT709_TO_AP1 = mat3(0.6130974024, 0.3395231462, 0.0473794514,
+                               0.0701937225, 0.9163538791, 0.0134523985,
+                               0.0206155929, 0.1095697729, 0.8698146342);
+const mat3 AP1_TO_BT709 = mat3(1.7050509927, -0.6217921207, -0.0832588720,
+                               -0.1302564175, 1.1408047366, -0.0105483191,
+                               -0.0240033568, -0.1289689761, 1.1529723329);
+const vec3 BT709_Y = vec3(0.2126390059, 0.7151686788, 0.0721923154);
+
+vec3 oklab_from_bt709(vec3 c) {
+    const vec3 lms = c * BT709_TO_OKLAB_LMS;
+    return (sign(lms) * pow(abs(lms), vec3(1.0 / 3.0))) * OKLAB_LMS_TO_OKLAB;
+}
+
+vec3 bt709_from_oklab(vec3 lab) {
+    const vec3 lms = lab * OKLAB_TO_OKLAB_LMS;
+    return (lms * lms * lms) * OKLAB_LMS_TO_BT709;
+}
+
+// RenoDX's HueOKLab at strength 1: `incorrect`'s lightness and chrominance with `correct`'s hue, then
+// clamped to AP1.
+vec3 hue_oklab(vec3 incorrect, vec3 correct) {
+    vec3 incorrect_lab = oklab_from_bt709(incorrect);
+    const vec3 correct_lab = oklab_from_bt709(correct);
+    const float pre = length(incorrect_lab.yz);
+    vec2 ab = correct_lab.yz;
+    const float post = length(ab);
+    ab *= post == 0.0 ? 1.0 : pre / post;
+    incorrect_lab.yz = ab;
+    return max(bt709_from_oklab(incorrect_lab) * BT709_TO_AP1, 0.0) * AP1_TO_BT709;
+}
+
+// RenoDX's UpgradeToneMap(untonemapped, tonemapped, tonemapped_graded), strength 1, no auto-correction.
+vec3 upgrade_tone_map(vec3 untonemapped, vec3 tonemapped, vec3 graded) {
+    const float y_untonemapped = dot(untonemapped, BT709_Y);
+    const float y_tonemapped = dot(tonemapped, BT709_Y);
+    const float y_graded = dot(graded, BT709_Y);
+    float ratio;
+    if (y_untonemapped < y_tonemapped) {
+        ratio = y_untonemapped / y_tonemapped;
+    } else {
+        const float y_delta = max(0.0, y_untonemapped - y_tonemapped);
+        ratio = y_graded > 0.0 ? (y_graded + y_delta) / y_graded : 0.0;
+    }
+    return hue_oklab(graded * ratio, graded);
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(target)))) {
+        return;
+    }
+    const vec4 t = imageLoad(target, p);
+    if (push.mode == 0u) {
+        imageStore(scene, p, t);
+        imageStore(target, p, clamp(t, 0.0, 1.0));
+        return;
+    }
+    const vec4 s = imageLoad(scene, p);
+    const vec3 scene_rgb = push.bgr != 0u ? s.bgr : s.rgb;
+    const vec3 graded_rgb = push.bgr != 0u ? t.bgr : t.rgb;
+    const vec3 hdr = srgb_decode_safe(scene_rgb);
+    const vec3 sdr = srgb_decode_safe(clamp(scene_rgb, 0.0, 1.0));
+    const vec3 lut = srgb_decode_safe(graded_rgb);
+    const vec3 result = srgb_encode_safe(upgrade_tone_map(hdr, sdr, lut));
+    imageStore(target, p, vec4(push.bgr != 0u ? result.bgr : result, t.a));
+}

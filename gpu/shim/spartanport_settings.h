@@ -192,6 +192,11 @@ struct Values {
     /// Match Windows HDR settings (ini key hdr_auto): at start the presenter replaces the two values
     /// above with the display's (SpartanGraphics::HdrFromDisplay), when Windows reports them.
     std::atomic<bool> hdr_auto{true};
+    /// Native HDR (ini key hdr_native; docs/HDR.md): with HDR output, the game's scene targets are kept
+    /// in float (spartanport_hdr_targets.h) and the picture is shown by the native-HDR display pass
+    /// (post_process.frag hdr 3) instead of the SDR expansion. Takes effect at the next start.
+    std::atomic<bool> hdr_native{false};
+    bool startup_hdr_native = false;
     /// Set by the presenter at start: Windows reported the display's paper white and peak
     /// (SpartanGraphics::HdrNits), so hdr_auto uses them and their sliders are greyed out.
     std::atomic<bool> hdr_paper_white_known{false};

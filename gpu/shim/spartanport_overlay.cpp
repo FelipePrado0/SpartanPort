@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "spartanport_overlay.h"
+#include "spartanport_hdr_targets.h"
 #include "spartanport_ui_font.h"
 #include "spartanport_loading_text.h"
 
@@ -657,6 +658,22 @@ void ImageTab() {
     if (BeginRows("##hdr")) {
         namespace G = SpartanGraphics;
         ImGui::BeginDisabled(!hdr);
+        // Native HDR (docs/HDR.md): kept in float from the scene on, instead of the SDR picture expanded.
+        CheckRow("Native HDR", s.hdr_native,
+                 "Shows the game's own highlights (fire, sky, light, magic) above white instead of expanding "
+                 "the SDR picture. White and everything below look as in SDR. Applies on restart.");
+        if (hdr && s.startup_hdr_native) {
+            using Off = SpartanHdr::TargetsOff;
+            const Off off = SpartanHdr::TargetsOffReason();
+            if (off == Off::Upscaler || off == Off::ReducedScene) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                DisabledText(off == Off::Upscaler ? "Native HDR: highlights are limited to white while an upscaler "
+                                                    "runs."
+                                                  : "Native HDR: highlights are limited to white below the "
+                                                    "native render resolution.");
+            }
+        }
         CheckRow("Match Windows HDR settings", s.hdr_auto,
                  "HDR brightness follows Windows' SDR content brightness and HDR peak brightness the display's "
                  "own peak, as Windows reports them; a value Windows does not report stays on its slider. "

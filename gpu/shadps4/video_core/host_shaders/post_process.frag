@@ -11,7 +11,8 @@ layout (binding = 0) uniform sampler2D texSampler;
 layout (push_constant) uniform settings {
     float gamma;
     // spartanport: 0 SDR; 1 the game's own HDR10, passed through; 2 the game's SDR picture expanded to
-    // HDR10 by sdr_to_hdr10() below (HDR output on an SDR game).
+    // HDR10 by sdr_to_hdr10() below (HDR output on an SDR game); 3 native HDR: the game's picture from
+    // its float scene targets, unclipped, to HDR10 by native_hdr10() below (docs/HDR.md).
     uint hdr;
     bool srgb_input;
     vec4 picture; // spartanport: x0, y0, x1, y1 of the part shown; the rest is black (cutscene bars)
@@ -20,8 +21,8 @@ layout (push_constant) uniform settings {
     float picture_contrast;   // around mid grey: 1 as made
     float picture_brightness; // black level, -0.125 to 0.125 of the range: 0 as made
     bool picture_adjust;      // false: none of the three runs, so the neutral picture is unchanged
-    float hdr_paper_white;    // spartanport: hdr 2: nits of the SDR picture's white
-    float hdr_peak;           // spartanport: hdr 2: nits the highlights roll off towards
+    float hdr_paper_white;    // spartanport: hdr 2, 3: nits of the SDR picture's white
+    float hdr_peak;           // spartanport: hdr 2, 3: nits the highlights roll off towards
 } pp;
 
 const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
@@ -130,6 +131,66 @@ vec3 sdr_to_hdr10(vec3 lin) {
     return pq_encode(to2020 * nits);
 }
 
+// spartanport: native HDR (hdr 3; docs/HDR.md). `encoded` is the game's picture as its 8-bit display
+// buffer would hold it (sRGB-encoded, white at 1), but from float targets: highlights above 1 are kept.
+// The steps follow RenoDX's SwapChainPass for an HDR10 output (clshortfuse/renodx, MIT,
+// src/shaders/draw.hlsl), with RenoDX's "Vanilla+" highlight roll-off in front of its scaling:
+//   1. decode with the 2.2 power of a PC monitor, sign kept (RenoDX's gamma 2.2 correction: the
+//      picture's mid tones look as on an SDR display);
+//   2. above white, luminance rolls off towards the peak (RenoDX's ExponentialRollOff), one factor
+//      per pixel, so hue and saturation stay; white and everything below are untouched;
+//   3. to Rec.2020 (BT.2087), then RenoDX's gamut compression (negative channels pulled towards the
+//      pixel's luminance in a gamma ~2.49 space) and its clamp of the brightest channel to the peak;
+//   4. PQ.
+// The HUD is part of the game's picture, so it is shown at paper white too.
+const vec3 bt709_y = vec3(0.2126390059, 0.7151686788, 0.0721923154);
+const vec3 bt2020_y = vec3(0.2627002120, 0.6779980715, 0.0593017165);
+
+vec3 sign_pow(vec3 v, float e) {
+    return sign(v) * pow(abs(v), vec3(e));
+}
+
+// RenoDX's renodx::tonemap::ExponentialRollOff: x above `start` approaches `peak`, slope 1 at `start`.
+float exponential_roll_off(float x, float start, float peak) {
+    const float range = peak - start;
+    return x <= start ? x : start + range * (1.0 - exp(-(x - start) / range));
+}
+
+vec3 native_hdr10(vec3 encoded) {
+    vec3 lin = sign_pow(encoded, 2.2);
+    const float peak = pp.hdr_peak / pp.hdr_paper_white; // in units of white
+    const float y = dot(lin, bt709_y);
+    if (peak <= 1.0) {
+        lin *= y > peak ? peak / y : 1.0;
+    } else if (y > 1.0) {
+        lin *= exponential_roll_off(y, 1.0, peak) / y;
+    }
+    const mat3 to2020 = mat3(0.6274039, 0.0690973, 0.0163914,
+                             0.3292830, 0.9195404, 0.0880133,
+                             0.0433131, 0.0113623, 0.8955953);
+    vec3 c = to2020 * lin;
+    // RenoDX's gamut compression, in the gamma that puts mid grey (0.18) at 50 %.
+    const float mid_gray_gamma = log(1.0 / pow(10.0, 0.75)) / log(0.5);
+    const float gray = dot(c, bt2020_y);
+    const vec3 e = sign_pow(c, 1.0 / mid_gray_gamma);
+    const float e_gray = sign(gray) * pow(abs(gray), 1.0 / mid_gray_gamma);
+    const float lowest = min(0.0, min(e.r, min(e.g, e.b)));
+    const float distance = e_gray - lowest;
+    const float scale = distance != 0.0 ? 1.0 - (-lowest / distance) : 1.0;
+    c = sign_pow(mix(vec3(e_gray), e, scale), mid_gray_gamma);
+    vec3 nits = c * pp.hdr_paper_white;
+    const float max_channel = max(max(nits.r, max(nits.g, nits.b)), pp.hdr_peak);
+    nits *= pp.hdr_peak / max_channel;
+    return pq_encode(nits);
+}
+
+// sRGB encode with the sign kept and the curve continued above 1 (RenoDX's srgb::EncodeSafe), for
+// a display buffer read through an sRGB view (decoded by the hardware) in hdr 3.
+vec3 srgb_encode_safe(vec3 v) {
+    const vec3 a_ = abs(v);
+    return sign(v) * mix(a * pow(a_, vec3(1.0 / 2.4)) - b, d * a_, lessThan(a_, vec3(cutoff)));
+}
+
 void main() {
     if (any(lessThan(uv, pp.picture.xy)) || any(greaterThan(uv, pp.picture.zw))) {
         color = vec4(0.0, 0.0, 0.0, 1.0);
@@ -138,6 +199,12 @@ void main() {
     vec4 color_linear = texture(texSampler, uv);
     if (pp.hdr == 1u) {
         color = color_linear;
+    } else if (pp.hdr == 3u) {
+        // spartanport: native HDR. srgb_input: the texel holds the encoded value (a float target, or a
+        // 10-bit sRGB buffer through a UNORM view); otherwise an sRGB view decoded it. The picture
+        // controls work on a clipped SDR value, so they do not apply here.
+        const vec3 encoded = pp.srgb_input ? color_linear.rgb : srgb_encode_safe(color_linear.rgb);
+        color = vec4(native_hdr10(encoded), 1.0);
     } else if (pp.hdr == 2u) {
         // spartanport: encoded as for an SDR display, with the game's own gamma and the player's
         // picture controls (no dither: the output has 10 bits), then decoded with the 2.2 power of a

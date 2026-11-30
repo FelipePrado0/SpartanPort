@@ -114,6 +114,10 @@ add_host_shader(fs_tri.vert fs_tri_vert)
 add_host_shader(fsr.comp fsr_easu_comp SAMPLE_EASU=1)
 add_host_shader(fsr.comp fsr_rcas_comp SAMPLE_RCAS=1)
 add_host_shader(post_process.frag post_process_frag)
+# spartanport: native-HDR float scene targets, between the 8-bit image and its proxy (vk_scene_resolution.cpp).
+add_host_shader(hdr_target_copy.frag hdr_target_copy_frag)
+# spartanport: native HDR: God of War III's colour-grading LUT on a float target (vk_scene_resolution.cpp).
+add_host_shader(hdr_lut_grade.comp hdr_lut_grade_comp)
 # spartanport: the menu overlay's fragment shader on the HDR10 swapchain (spartanport_overlay.cpp).
 add_host_shader(overlay_hdr.frag overlay_hdr_frag)
 # spartanport: anti-aliasing of the finished frame (host_passes/aa_pass.cpp): FXAA and the three SMAA passes.

@@ -14,7 +14,9 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "video_core/renderer_vulkan/vk_precompile_state.h"
+#include "spartanport_hdr_targets.h"
 #include "spartanport_overlay.h"
+#include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "spartanport_settings.h"
 #include "spartanport_graphics.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
@@ -367,8 +369,12 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
         // once here like the HDR switch itself; each goes into its slider's setting, which the menu
         // shows greyed out and which turning the option off starts from. A value Windows does not
         // report (SpartanGraphics::HdrNits) keeps the slider's own.
-        pp_settings.hdr = 2;
         auto& s = SpartanSettings::Get();
+        // spartanport: native HDR (docs/HDR.md): the game's float scene targets through the native-HDR
+        // display pass (hdr 3) instead of the SDR expansion. Paper white is the game's white and the
+        // HUD's; Peak is where the highlights roll off to.
+        native_hdr = s.hdr_native;
+        pp_settings.hdr = native_hdr ? 3 : 2;
         const Frontend::WindowSystemInfo info = window.GetWindowInfo();
         const SpartanGraphics::HdrNits display =
             SpartanGraphics::HdrFromDisplay(info.sdr_white_level, info.hdr_headroom);
@@ -384,9 +390,10 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
         }
         pp_settings.hdr_paper_white = float(s.hdr_paper_white.load());
         pp_settings.hdr_peak = float(s.hdr_peak.load());
-        std::printf("HDR output: on (HDR10), paper white %d nits (%s), peak %d nits (%s)\n",
-                    s.hdr_paper_white.load(), paper_from_display ? "from Windows" : "the menu's",
-                    s.hdr_peak.load(), peak_from_display ? "from Windows" : "the menu's");
+        std::printf("HDR output: on (HDR10%s), paper white %d nits (%s), peak %d nits (%s)\n",
+                    native_hdr ? ", native" : "", s.hdr_paper_white.load(),
+                    paper_from_display ? "from Windows" : "the menu's", s.hdr_peak.load(),
+                    peak_from_display ? "from Windows" : "the menu's");
     }
     // spartanport: on the HDR10 swapchain the menu's white is the picture's paper white.
     SpartanOverlay::Init(instance, swapchain.GetSurfaceFormat().format, num_images,
@@ -670,6 +677,36 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     static const char* frame_dump_trigger = std::getenv("SPARTAN_FRAME_DUMP_TRIGGER");
     static int frame_dump_index = 0;
     const bool frame_dump = frame_dump_trigger && std::remove(frame_dump_trigger) == 0;
+    // spartanport: native-HDR float scene targets (spartanport_hdr_targets.h): with the native-HDR
+    // output, the scene at its full size and no upscaler (they redirect the same images).
+    // SPARTAN_HDR_FLOAT_TARGETS=0 keeps the game's 8-bit targets (comparison, diagnosis).
+    {
+        static const bool float_targets_allowed = [] {
+            const char* value = std::getenv("SPARTAN_HDR_FLOAT_TARGETS");
+            return !(value && value[0] == '0');
+        }();
+        using Off = SpartanHdr::TargetsOff;
+        const Off off = !float_targets_allowed                   ? Off::Disabled
+                        : pp_settings.hdr != 3                    ? Off::NotHdrOutput
+                        : rasterizer->GetUpscaler().Running()     ? Off::Upscaler
+                        : rasterizer->GetSceneTargets().Reduced() ? Off::ReducedScene
+                                                                  : Off::None;
+        SpartanHdr::SetTargetsOffReason(off);
+        SpartanHdr::SetTargetsActive(off == Off::None);
+        // Once a minute: how often a float target was copied back to its 8-bit image, and how often an
+        // 8-bit write then dropped it (the only case that clips highlights).
+        static u64 clips_seen = 0;
+        static u32 frames = 0;
+        if (off == Off::None && ++frames >= 3600) {
+            const u64 clips = rasterizer->GetSceneTargets().HdrClips();
+            if (clips != clips_seen) {
+                std::printf("HDR: float scene targets clipped by an 8-bit write %llu times in %u frames\n",
+                            static_cast<unsigned long long>(clips - clips_seen), frames);
+            }
+            clips_seen = clips;
+            frames = 0;
+        }
+    }
     // spartanport: scaled upscaler presets: the output-size display buffer drawn by the port.
     TemporalUpscaler::Display display{};
     const bool upscaled = rasterizer->GetUpscaler().DisplayOverride(cpu_address, display);
@@ -720,6 +757,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 
     vk::ImageView image_view{};
     vk::Extent2D image_size{};
+    bool display_encoded = false; ///< spartanport: a native-HDR float target (sRGB-encoded values)
     if (upscaled) {
         const auto device = instance.GetDevice();
         image_view = Check(device.createImageView({
@@ -753,14 +791,24 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                     vk::ImageLayout::eTransferSrcOptimal, image.info.size.width,
                     image.info.size.height, "display", frame_dump_index);
         }
-        image_view = *image.FindView(view_info).image_view;
         image_size = vk::Extent2D{image.info.size.width, image.info.size.height};
-        // spartanport: AA and FSR sample the display image from compute shaders.
-        runtime.Transit(&image, vk::ImageLayout::eShaderReadOnlyOptimal,
-                        vk::PipelineStageFlagBits2::eFragmentShader |
-                            vk::PipelineStageFlagBits2::eComputeShader,
-                        vk::AccessFlagBits2::eShaderRead);
-        runtime.FlushBarriers();
+        // spartanport: native HDR: the display buffer's float proxy, with the values the 8-bit image
+        // would clip (sRGB-encoded; the display pass decodes them).
+        const auto hdr_display = pp_settings.hdr == 3
+                                     ? rasterizer->GetSceneTargets().SampleHdr(image, view_info)
+                                     : std::nullopt;
+        if (hdr_display) {
+            image_view = hdr_display->view;
+            display_encoded = true;
+        } else {
+            image_view = *image.FindView(view_info).image_view;
+            // spartanport: AA and FSR sample the display image from compute shaders.
+            runtime.Transit(&image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::PipelineStageFlagBits2::eFragmentShader |
+                                vk::PipelineStageFlagBits2::eComputeShader,
+                            vk::AccessFlagBits2::eShaderRead);
+            runtime.FlushBarriers();
+        }
     }
     expected_ratio = static_cast<float>(image_size.width) / static_cast<float>(image_size.height);
 
@@ -786,7 +834,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     const bool game_pq = pp_settings.hdr == 1;
     using VideoFormat = Libraries::VideoOut::PixelFormat;
     const bool aa_encoded = attribute.attrib.pixel_format == VideoFormat::A2R10G10B10Srgb ||
-                            attribute.attrib.pixel_format == VideoFormat::A2R10G10B10Bt2020Pq;
+                            attribute.attrib.pixel_format == VideoFormat::A2R10G10B10Bt2020Pq ||
+                            display_encoded;
     const int aa_mode = graphics.anti_aliasing;
     const auto apply_aa = [&](vk::ImageView input, bool is_hdr) {
         return aa_pass.Render(cmdbuf, input, image_size, aa_mode,
@@ -812,7 +861,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // Vulkan has no sRGB variant of the 10-bit format, so an A2R10G10B10Srgb buffer reaches
     // the post process pass still sRGB encoded and has to be decoded there instead.
     pp_settings.srgb_input =
-        attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
+        attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb ||
+        display_encoded; // spartanport: native HDR's float targets hold sRGB-encoded values
     // spartanport: black bars around a cutscene when the render resolution is not 16:9 (movie_bars.h).
     pp_settings.picture = MovieBars::Cutscenes().Bars(image_size.width, image_size.height,
                                                       MovieBars::NowMs());
@@ -829,9 +879,11 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // spartanport: HDR output's paper white and peak (live), and whether the menu's HDR rows act.
     pp_settings.hdr_paper_white = float(graphics.hdr_paper_white);
     pp_settings.hdr_peak = float(graphics.hdr_peak);
-    SpartanSettings::Get().hdr_active = pp_settings.hdr == 2;
-    frame->sdr_white_nits = pp_settings.hdr == 2 ? pp_settings.hdr_paper_white : 0.0f;
-    frame->sdr_peak_nits = pp_settings.hdr == 2 ? pp_settings.hdr_peak : 0.0f;
+    // spartanport: native HDR (3) uses the same two values. Its roll-off is not undone for screenshots
+    // (a peak of 10000 nits: nothing to invert), so the PNG shows white as white and clips above it.
+    SpartanSettings::Get().hdr_active = pp_settings.hdr == 2 || pp_settings.hdr == 3;
+    frame->sdr_white_nits = pp_settings.hdr >= 2 ? pp_settings.hdr_paper_white : 0.0f;
+    frame->sdr_peak_nits = pp_settings.hdr == 2 ? pp_settings.hdr_peak : pp_settings.hdr == 3 ? 10000.0f : 0.0f;
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
     if (generated_image) {
         // The same passes over the generated frame, into a frame of its own.

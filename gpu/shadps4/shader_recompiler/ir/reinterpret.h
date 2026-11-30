@@ -29,6 +29,14 @@ inline F32 ApplyGammaToLinear(IREmitter& ir, const F32& c) {
     return IR::F32{ir.Select(ir.FPGreaterThan(c, ir.Imm32(0.04045f)), a, b)};
 }
 
+/// spartanport: the sRGB encoding an sRGB attachment applies on write, continued above 1.0: for a
+/// native-HDR float target (PsColorBuffer::hdr_encode, spartanport_hdr_targets.h).
+inline F32 ApplyLinearToGamma(IREmitter& ir, const F32& c) {
+    const F32 a = ir.FPSub(ir.FPMul(ir.FPPow(c, ir.Imm32(1.0f / 2.4f)), ir.Imm32(1.055f)), ir.Imm32(0.055f));
+    const F32 b = ir.FPMul(c, ir.Imm32(12.92f));
+    return IR::F32{ir.Select(ir.FPGreaterThan(c, ir.Imm32(0.0031308f)), a, b)};
+}
+
 inline Value ApplyForceDegamma(IREmitter& ir, const Value& value) {
     auto x = F32{ir.CompositeExtract(value, 0)};
     auto y = F32{ir.CompositeExtract(value, 1)};
