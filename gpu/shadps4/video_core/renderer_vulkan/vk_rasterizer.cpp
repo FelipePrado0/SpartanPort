@@ -2425,7 +2425,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         hdr_draw_target = cb_descs[0].first;
         // The native-HDR menu's values for the scene passes around the colour grade and the frame copy
         // (hdr_scene.comp), read on this thread before those draws.
-        const u64 ps_hash = pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash;
+        const auto* ps_pass = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        const u64 ps_hash = ps_pass ? ps_pass->pgm_hash : 0;
         if (ps_hash == SpartanHdr::GradeLutProgram || ps_hash == SpartanHdr::FrameCopyProgram) {
             const auto& s = SpartanSettings::Get();
             const auto& hs = s.hdr_values;
@@ -2447,7 +2448,9 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     video_target_size = {};
     if (!pipeline->IsCompute() && cb_descs[0].first) {
         const auto& target = texture_cache.GetImage(cb_descs[0].first);
-        if (pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash == SpartanHdr::VideoConvertProgram) {
+        // A depth-only pipeline has no fragment stage (null).
+        const auto* ps_video = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        if (ps_video && ps_video->pgm_hash == SpartanHdr::VideoConvertProgram) {
             SpartanHdr::TagVideoFrame(target.info.guest_address);
         }
         video_target_size = vk::Extent2D{target.info.size.width, target.info.size.height};
