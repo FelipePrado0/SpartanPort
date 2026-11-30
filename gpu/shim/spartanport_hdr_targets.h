@@ -47,8 +47,17 @@ void TagTarget(uint64_t address, uint32_t width, uint32_t height, TargetKind kin
 
 /// The colour-grading pass over the finished frame (a 32x32x32 LUT indexed by the frame's colour). Above
 /// white its lookup would read the LUT's edge and clip the highlights; the rasterizer follows the draw with
-/// SceneTargets::LutGrade, which moves the LUT's grade onto the unclipped colour.
+/// SceneTargets::HdrLutGrade, which moves the LUT's grade onto the unclipped colour.
 inline constexpr uint64_t GradeLutProgram = 0xa8c2265fd27a6203ull;
+/// The frame copy: the finished scene into the display buffer, before the HUD. The rasterizer follows it
+/// with SceneTargets::HdrIntermediate (Game to UI Brightness).
+inline constexpr uint64_t FrameCopyProgram = 0x6d2dc8a47f6d9c23ull;
+/// The prerendered videos: the game's YUV to RGB conversion (its target is the video frame, a 1920x1080
+/// RGBA8 image that a general textured-quad shader then stretches over the scene).
+inline constexpr uint64_t VideoConvertProgram = 0x00000000c4ac8e54ull;
+/// The rasterizer tags the conversion's target; a draw that samples a tagged image shows the video.
+void TagVideoFrame(uint64_t address);
+[[nodiscard]] bool IsVideoFrame(uint64_t address);
 
 /// The program whose resources the rasterizer binds on this thread (fragment or compute), for the float
 /// targets' diagnostics: which pass made a float target go back to 8 bits.

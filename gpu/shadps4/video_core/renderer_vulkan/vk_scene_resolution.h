@@ -63,11 +63,38 @@ public:
     /// The float proxy for sampling while the same draw renders into it: a copy made now.
     std::optional<Target> HdrSnapshot(VideoCore::ImageId id, const VideoCore::ImageViewInfo& info,
                                       u64 ps_hash);
+    /// Native HDR's settings for the passes below (RenoDX's parsed values; set per frame by the presenter).
+    struct HdrPassSettings {
+        float strength = 1.0f; ///< Scene Grading Strength
+        float exposure = 1.0f, highlights = 1.0f, shadows = 1.0f, contrast = 1.0f, saturation = 1.0f;
+        float scaling = 1.0f;          ///< Game / UI Brightness
+        float gamma_correction = 1.0f; ///< 0 none, 1 2.2, 2 2.4
+    };
+    void SetHdrPassSettings(const HdrPassSettings& settings) {
+        hdr_pass_settings = settings;
+    }
     /// God of War III's colour-grading LUT pass (SpartanHdr::GradeLutProgram) on a float target
-    /// (hdr_lut_grade.comp): HdrSnapshot keeps the unclipped scene and clamps the copy the game's draw
-    /// samples; after that draw, HdrLutGrade moves the LUT's grade onto the unclipped scene, as RenoDX's
-    /// ComputeUntonemappedGraded does. False when there was nothing to grade (no snapshot this draw).
+    /// (hdr_scene.comp): HdrSnapshot applies the colour grading, keeps the unclipped scene and clamps the
+    /// copy the game's draw samples; after that draw, HdrLutGrade moves the LUT's grade onto the
+    /// unclipped scene, as RenoDX's ComputeUntonemappedGraded does. False when there was nothing to grade.
     bool HdrLutGrade(VideoCore::ImageId id);
+    /// After the game copies its finished scene into a float display buffer (before the HUD): the scene
+    /// from Game Brightness to UI Brightness units (hdr_scene.comp mode 2). False when not a float target.
+    bool HdrIntermediate(VideoCore::ImageId id);
+    /// The prerendered videos' options (hdr_video.comp): upscaling 0 original, 1 Lanczos, 2 FSR 1 EASU;
+    /// auto_hdr: RenoDX's UpscaleVideoPass (only into a float scene target).
+    struct VideoPassSettings {
+        u32 upscaling = 0;
+        bool auto_hdr = false;
+        float peak_nits = 500.0f;    ///< Video Brightness
+        float diffuse_nits = 200.0f; ///< Game Brightness
+        float gamma_correction = 1.0f;
+    };
+    /// The video frame `id` (the game's YUV conversion target) as the quad that shows it should sample it:
+    /// filtered to `out_size` (the size the quad covers) and expanded to HDR as `settings` say. Made anew
+    /// for each draw that samples it. nullopt: show the frame as it is.
+    std::optional<Target> VideoFrame(VideoCore::ImageId id, const VideoCore::ImageViewInfo& info,
+                                     vk::Extent2D out_size, const VideoPassSettings& settings);
     /// The presenter: the float proxy of a display buffer, in any view format (it decodes itself).
     std::optional<Target> SampleHdr(const VideoCore::Image& image, const VideoCore::ImageViewInfo& info);
     [[nodiscard]] bool HasHdr() const noexcept {
@@ -131,8 +158,9 @@ private:
     vk::ImageView HdrView(vk::Image image, std::vector<std::pair<VideoCore::ImageViewInfo, vk::UniqueImageView>>& views,
                           const VideoCore::ImageViewInfo& info);
     void HdrCopy(Entry&, VideoCore::Image&, bool to_native);
-    void HdrLutPrepare(Entry&);
-    void HdrLutDispatch(vk::ImageView target, vk::ImageView scene, vk::Extent2D size, u32 mode, u32 bgr);
+    void HdrLutPrepare(Entry&, u32 bgr);
+    void HdrSceneDispatch(vk::ImageView target, vk::ImageView scene, vk::Extent2D size, u32 mode, u32 bgr);
+    [[nodiscard]] static u32 BgrOrder(const VideoCore::Image& original);
     vk::Pipeline HdrCopyPipeline(vk::Format format);
     // Depth/stencil formats without blit support (D32S8 on RADV) are resampled by a
     // fullscreen draw writing gl_FragDepth and, with stencil export, the stencil value.
@@ -163,7 +191,21 @@ private:
     vk::UniqueShaderModule fs_tri_vert, depth_frag, depth_stencil_frag, stencil_bits_frag;
     vk::UniqueShaderModule hdr_copy_frag;
     std::vector<std::pair<vk::Format, vk::UniquePipeline>> hdr_copy_pipelines;
-    vk::UniqueDescriptorSetLayout lut_set_layout; ///< hdr_lut_grade.comp (made on first use)
+    HdrPassSettings hdr_pass_settings{};
+    struct VideoOutput {
+        VideoCore::ImageId source;
+        VideoCore::UniqueImage image;
+        vk::UniqueImageView storage;
+        std::vector<std::pair<VideoCore::ImageViewInfo, vk::UniqueImageView>> views;
+        vk::Extent2D size{};
+        vk::ImageLayout layout = vk::ImageLayout::eUndefined;
+    };
+    std::vector<std::shared_ptr<VideoOutput>> video_outputs; ///< one per video frame image (two or three)
+    vk::UniqueDescriptorSetLayout video_set_layout; ///< hdr_video.comp (made on first use)
+    vk::UniquePipelineLayout video_layout;
+    vk::UniquePipeline video_pipeline;
+    vk::UniqueSampler video_sampler;
+    vk::UniqueDescriptorSetLayout lut_set_layout; ///< hdr_scene.comp (made on first use)
     vk::UniquePipelineLayout lut_layout;
     vk::UniquePipeline lut_pipeline;
     u32 hdr_entries = 0;

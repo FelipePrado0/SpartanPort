@@ -1949,10 +1949,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     });
     // spartanport: native HDR: the game's colour-grading LUT drew into a float scene target; its grade
     // moves onto the unclipped scene (SceneTargets::HdrLutGrade), so highlights stay above white.
+    // The frame copy into a float display buffer: the scene from Game to UI Brightness, before the HUD.
     if (hdr_draw_target) {
         const auto* ps_grade = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
-        if (ps_grade && ps_grade->pgm_hash == SpartanHdr::GradeLutProgram &&
-            scene_targets->HdrLutGrade(hdr_draw_target)) {
+        const u64 ps_hash = ps_grade ? ps_grade->pgm_hash : 0;
+        if ((ps_hash == SpartanHdr::GradeLutProgram && scene_targets->HdrLutGrade(hdr_draw_target)) ||
+            (ps_hash == SpartanHdr::FrameCopyProgram && scene_targets->HdrIntermediate(hdr_draw_target))) {
             begin_memo.valid = false; // the pass ended the rendering: the next draw begins it again
         }
     }
@@ -2421,6 +2423,34 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     if (!pipeline->IsCompute() &&
         (static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().hdr_targets & 1u)) {
         hdr_draw_target = cb_descs[0].first;
+        // The native-HDR menu's values for the scene passes around the colour grade and the frame copy
+        // (hdr_scene.comp), read on this thread before those draws.
+        const u64 ps_hash = pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash;
+        if (ps_hash == SpartanHdr::GradeLutProgram || ps_hash == SpartanHdr::FrameCopyProgram) {
+            const auto& s = SpartanSettings::Get();
+            const auto& hs = s.hdr_values;
+            namespace H = SpartanHdrSettings;
+            SceneTargets::HdrPassSettings pass{};
+            pass.strength = hs.Parsed(H::SceneGradeStrength);
+            pass.exposure = hs.Parsed(H::ColorGradeExposure);
+            pass.highlights = hs.Parsed(H::ColorGradeHighlights);
+            pass.shadows = hs.Parsed(H::ColorGradeShadows);
+            pass.contrast = hs.Parsed(H::ColorGradeContrast);
+            pass.saturation = hs.Parsed(H::ColorGradeSaturation);
+            pass.scaling = float(s.hdr_paper_white.load()) / SpartanSettings::HdrUiNits(s);
+            pass.gamma_correction = hs.Parsed(H::ToneMapGammaCorrection);
+            scene_targets->SetHdrPassSettings(pass);
+        }
+    }
+    // spartanport: the prerendered videos (docs/HDR.md): the YUV conversion's target is the video frame;
+    // a draw that samples it shows the video, at the size of the image it draws into.
+    video_target_size = {};
+    if (!pipeline->IsCompute() && cb_descs[0].first) {
+        const auto& target = texture_cache.GetImage(cb_descs[0].first);
+        if (pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash == SpartanHdr::VideoConvertProgram) {
+            SpartanHdr::TagVideoFrame(target.info.guest_address);
+        }
+        video_target_size = vk::Extent2D{target.info.size.width, target.info.size.height};
     }
     // spartanport: G-buffer passes sample material textures for a scene rendered below the output
     // size; the temporal upscaler restores the detail of the output's mip level (FSR guide:
@@ -3442,6 +3472,25 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             // spartanport: a proxied scene image sampled with normalized coordinates reads the proxy:
             // no resample to the native size (the native image is not touched). Native HDR: the float
             // scene target this draw renders into is read from a snapshot of its proxy.
+            // spartanport: the prerendered video frame, filtered and expanded as the video options say.
+            if (video_target_size.width && !is_storage && !binding.is_target && !binding.force_general &&
+                SpartanHdr::IsVideoFrame(image.info.guest_address)) {
+                const auto& hs = SpartanSettings::Get().hdr_values;
+                SceneTargets::VideoPassSettings video{};
+                video.upscaling = u32(std::lround(hs[SpartanHdrSettings::VideoUpscaling]));
+                // AutoHDR only where the result is kept: drawn into a float scene target.
+                video.auto_hdr = hs[SpartanHdrSettings::VideoAutoHDR] >= 0.5f && bool(hdr_draw_target);
+                video.peak_nits = hs.Parsed(SpartanHdrSettings::ToneMapVideoNits);
+                video.diffuse_nits = float(SpartanSettings::Get().hdr_paper_white.load());
+                video.gamma_correction = hs.Parsed(SpartanHdrSettings::ToneMapGammaCorrection);
+                if (const auto frame =
+                        scene_targets->VideoFrame(image_id, desc.view_info, video_target_size, video)) {
+                    image.usage.texture = 1u;
+                    image_infos.emplace_back(VK_NULL_HANDLE, frame->view, frame->layout);
+                    set_ok = false; // made anew for each draw: never memoized
+                    continue;
+                }
+            }
             const bool hdr_feedback = binding.is_target && image_id == hdr_draw_target;
             if (binding_proxy_ok[binding_index] && !is_storage && !binding.force_general &&
                 (!binding.is_target || hdr_feedback) &&

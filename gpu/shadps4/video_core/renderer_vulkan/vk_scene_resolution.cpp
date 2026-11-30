@@ -9,10 +9,12 @@
 #include "video_core/host_shaders/depth_stencil_resample_frag.h"
 #include "video_core/host_shaders/depth_stencil_bits_frag.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
-#include "video_core/host_shaders/hdr_lut_grade_comp.h"
+#include "video_core/host_shaders/hdr_scene_comp.h"
+#include "video_core/host_shaders/hdr_video_comp.h"
 #include "video_core/host_shaders/hdr_target_copy_frag.h"
 #include "spartanport_hdr_targets.h"
 #include "spartanport_toggles.h"
+#include <bit>
 #include <cmath>
 #include <vk_mem_alloc.h>
 #include <cstdio>
@@ -622,7 +624,7 @@ SceneTargets::Entry& SceneTargets::GetHdr(VideoCore::ImageId id) {
             .arrayLayers = 1,
             .samples = vk::SampleCountFlagBits::e1,
             .tiling = vk::ImageTiling::eOptimal,
-            // Storage: the LUT grade pass (hdr_lut_grade.comp) works on it in place.
+            // Storage: the scene passes (hdr_scene.comp) work on it in place.
             .usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled |
                      vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc |
                      vk::ImageUsageFlagBits::eTransferDst,
@@ -765,13 +767,17 @@ std::optional<SceneTargets::Target> SceneTargets::HdrSnapshot(VideoCore::ImageId
     e->snapshot_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
     e->lut_scene_ready = false;
     if (ps_hash == SpartanHdr::GradeLutProgram) {
-        HdrLutPrepare(*e);
+        HdrLutPrepare(*e, BgrOrder(*lookup(id, 0)));
     }
     return Target{e->snapshot, HdrView(e->snapshot, e->snapshot_views, info),
                   vk::ImageLayout::eShaderReadOnlyOptimal, e->snapshot.image_ci.usage};
 }
-void SceneTargets::HdrLutDispatch(vk::ImageView target, vk::ImageView scene, vk::Extent2D size, u32 mode,
-                                  u32 bgr) {
+u32 SceneTargets::BgrOrder(const VideoCore::Image& original) {
+    const auto format = original.backing ? original.backing->image.image_ci.format : vk::Format::eUndefined;
+    return format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eB8G8R8A8Unorm;
+}
+void SceneTargets::HdrSceneDispatch(vk::ImageView target, vk::ImageView scene, vk::Extent2D size, u32 mode,
+                                    u32 bgr) {
     if (!lut_pipeline) {
         const auto device = instance.GetDevice();
         const std::array bindings{
@@ -785,12 +791,12 @@ void SceneTargets::HdrLutDispatch(vk::ImageView target, vk::ImageView scene, vk:
             .bindingCount = u32(bindings.size()), .pBindings = bindings.data(),
         }));
         const auto set_layout = *lut_set_layout;
-        const vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute, 0, 2 * sizeof(u32)};
+        const vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute, 0, 10 * sizeof(u32)};
         lut_layout = Check(device.createPipelineLayoutUnique({
             .setLayoutCount = 1, .pSetLayouts = &set_layout,
             .pushConstantRangeCount = 1, .pPushConstantRanges = &push,
         }));
-        const vk::UniqueShaderModule module(CompileSPV(HDR_LUT_GRADE_COMP, device), device);
+        const vk::UniqueShaderModule module(CompileSPV(HDR_SCENE_COMP, device), device);
         lut_pipeline = Check(device.createComputePipelineUnique(VK_NULL_HANDLE, {
             .stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = *module, .pName = "main"},
             .layout = *lut_layout,
@@ -798,6 +804,7 @@ void SceneTargets::HdrLutDispatch(vk::ImageView target, vk::ImageView scene, vk:
     }
     const auto pipeline = *lut_pipeline;
     const auto layout = *lut_layout;
+    const HdrPassSettings settings = hdr_pass_settings;
     scheduler.EndRendering();
     scheduler.Record([=](vk::CommandBuffer cmd) {
         const vk::DescriptorImageInfo target_info{{}, target, vk::ImageLayout::eGeneral};
@@ -810,14 +817,24 @@ void SceneTargets::HdrLutDispatch(vk::ImageView target, vk::ImageView scene, vk:
                                    .descriptorType = vk::DescriptorType::eStorageImage,
                                    .pImageInfo = &scene_info},
         };
-        const std::array<u32, 2> push{mode, bgr};
+        const auto& h = settings;
+        const std::array<u32, 10> push{mode,
+                                       bgr,
+                                       std::bit_cast<u32>(h.strength),
+                                       std::bit_cast<u32>(h.exposure),
+                                       std::bit_cast<u32>(h.highlights),
+                                       std::bit_cast<u32>(h.shadows),
+                                       std::bit_cast<u32>(h.contrast),
+                                       std::bit_cast<u32>(h.saturation),
+                                       std::bit_cast<u32>(h.scaling),
+                                       std::bit_cast<u32>(h.gamma_correction)};
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
         cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, writes);
         cmd.pushConstants(layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), push.data());
         cmd.dispatch((size.width + 7) / 8, (size.height + 7) / 8, 1);
     });
 }
-void SceneTargets::HdrLutPrepare(Entry& e) {
+void SceneTargets::HdrLutPrepare(Entry& e, u32 bgr) {
     const auto device = instance.GetDevice();
     if (!e.lut_scene) {
         e.lut_scene = VideoCore::UniqueImage(device, instance.GetAllocator());
@@ -858,7 +875,7 @@ void SceneTargets::HdrLutPrepare(Entry& e) {
         cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(barriers.size()), .pImageMemoryBarriers = barriers.data()});
     });
     const vk::Extent2D size{e.image.image_ci.extent.width, e.image.image_ci.extent.height};
-    HdrLutDispatch(*e.snapshot_storage, *e.lut_scene_view, size, 0, 0);
+    HdrSceneDispatch(*e.snapshot_storage, *e.lut_scene_view, size, 0, bgr);
     scheduler.Record([snapshot, scene](vk::CommandBuffer cmd) {
         const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
         const std::array barriers{
@@ -896,15 +913,193 @@ bool SceneTargets::HdrLutGrade(VideoCore::ImageId id) {
     Transition(*e, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
                vk::PipelineStageFlagBits2::eComputeShader,
                vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite);
-    const auto format = original.backing ? original.backing->image.image_ci.format : vk::Format::eUndefined;
-    const u32 bgr = format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eB8G8R8A8Unorm;
     const vk::Extent2D size{e->image.image_ci.extent.width, e->image.image_ci.extent.height};
-    HdrLutDispatch(*e->hdr_attachment, *e->lut_scene_view, size, 1, bgr);
+    HdrSceneDispatch(*e->hdr_attachment, *e->lut_scene_view, size, 1, BgrOrder(original));
     // Back to what the draws into it expect (BeginRendering may reuse its attachments as they were).
     Transition(*e, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eColorAttachmentOptimal,
                vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
     return true;
+}
+bool SceneTargets::HdrIntermediate(VideoCore::ImageId id) {
+    auto& original = *lookup(id, 0);
+    auto* e = FindHdr(original);
+    if (!e || !e->hdr_attachment) {
+        return false;
+    }
+    const auto& h = hdr_pass_settings;
+    if (h.scaling == 1.0f) {
+        return false; // UI Brightness = Game Brightness: nothing to scale
+    }
+    Transition(*e, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
+               vk::PipelineStageFlagBits2::eComputeShader,
+               vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite);
+    const vk::Extent2D size{e->image.image_ci.extent.width, e->image.image_ci.extent.height};
+    // Binding 1 is not read in this mode; the target stands in so the set is complete.
+    HdrSceneDispatch(*e->hdr_attachment, *e->hdr_attachment, size, 2, BgrOrder(original));
+    Transition(*e, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eColorAttachmentOptimal,
+               vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+               vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+    return true;
+}
+std::optional<SceneTargets::Target> SceneTargets::VideoFrame(VideoCore::ImageId id,
+                                                             const VideoCore::ImageViewInfo& info,
+                                                             vk::Extent2D out_size,
+                                                             const VideoPassSettings& settings) {
+    auto& original = *lookup(id, 0);
+    if (copying || info.range.base.level != 0 || original.info.props.is_depth ||
+        (settings.upscaling == 0 && !settings.auto_hdr)) {
+        return std::nullopt;
+    }
+    const vk::Extent2D native{original.info.size.width, original.info.size.height};
+    if (settings.upscaling == 0 || out_size.width < native.width || out_size.height < native.height ||
+        out_size.width > 4 * native.width || out_size.height > 4 * native.height) {
+        out_size = native; // only upscaling, and to a sane size
+    }
+    const auto device = instance.GetDevice();
+    if (!video_pipeline) {
+        const std::array bindings{
+            vk::DescriptorSetLayoutBinding{0, vk::DescriptorType::eSampledImage, 1,
+                                           vk::ShaderStageFlagBits::eCompute},
+            vk::DescriptorSetLayoutBinding{1, vk::DescriptorType::eStorageImage, 1,
+                                           vk::ShaderStageFlagBits::eCompute},
+            vk::DescriptorSetLayoutBinding{2, vk::DescriptorType::eSampler, 1,
+                                           vk::ShaderStageFlagBits::eCompute},
+        };
+        video_set_layout = Check(device.createDescriptorSetLayoutUnique({
+            .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+            .bindingCount = u32(bindings.size()), .pBindings = bindings.data(),
+        }));
+        const auto set_layout = *video_set_layout;
+        const vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute, 0, 6 * sizeof(u32)};
+        video_layout = Check(device.createPipelineLayoutUnique({
+            .setLayoutCount = 1, .pSetLayouts = &set_layout,
+            .pushConstantRangeCount = 1, .pPushConstantRanges = &push,
+        }));
+        const vk::UniqueShaderModule module(CompileSPV(HDR_VIDEO_COMP, device), device);
+        video_pipeline = Check(device.createComputePipelineUnique(VK_NULL_HANDLE, {
+            .stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = *module, .pName = "main"},
+            .layout = *video_layout,
+        }));
+        video_sampler = Check(device.createSamplerUnique({
+            .magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
+            .mipmapMode = vk::SamplerMipmapMode::eNearest,
+            .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+            .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+            .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+            .maxLod = 0.0f,
+        }));
+    }
+    // Outputs replaced or dropped stay alive until the GPU is past the frames that sample them.
+    const auto retire = [this](std::shared_ptr<VideoOutput> old) {
+        if (old) scheduler.DeferOperation([old] {});
+    };
+    std::shared_ptr<VideoOutput>* slot = nullptr;
+    for (auto& v : video_outputs) {
+        if (v->source == id) slot = &v;
+    }
+    if (!slot) {
+        if (video_outputs.size() >= 4) {
+            retire(video_outputs.front());
+            video_outputs.erase(video_outputs.begin());
+        }
+        slot = &video_outputs.emplace_back(std::make_shared<VideoOutput>());
+        (*slot)->source = id;
+    }
+    if ((*slot)->image && (*slot)->size != out_size) {
+        retire(*slot);
+        *slot = std::make_shared<VideoOutput>();
+        (*slot)->source = id;
+    }
+    VideoOutput* out = slot->get();
+    if (!out->image) {
+        out->image = VideoCore::UniqueImage(device, instance.GetAllocator());
+        out->image.Create(vk::ImageCreateInfo{
+            .imageType = vk::ImageType::e2D,
+            .format = vk::Format::eR16G16B16A16Sfloat,
+            .extent = {out_size.width, out_size.height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        out->storage = Check(device.createImageViewUnique({
+            .image = out->image, .viewType = vk::ImageViewType::e2D,
+            .format = vk::Format::eR16G16B16A16Sfloat,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        }));
+        out->size = out_size;
+        out->layout = vk::ImageLayout::eUndefined;
+        std::printf("HDR: video frame %#llx %ux%u -> %ux%u (%s%s)\n",
+                    static_cast<unsigned long long>(original.info.guest_address), native.width, native.height,
+                    out_size.width, out_size.height,
+                    settings.upscaling == 2 ? "FSR 1" : settings.upscaling == 1 ? "Lanczos" : "original",
+                    settings.auto_hdr ? ", AutoHDR" : "");
+    }
+    // The frame's bytes as they are: an R8G8B8A8_UNORM view (images are made mutable).
+    const vk::ImageViewUsageCreateInfo usage_ci{.usage = vk::ImageUsageFlagBits::eSampled};
+    const auto raw = Check(device.createImageView({
+        .pNext = &usage_ci, .image = original.GetImage(), .viewType = vk::ImageViewType::e2D,
+        .format = vk::Format::eR8G8B8A8Unorm,
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    }));
+    scheduler.DeferOperation([device, raw] { device.destroyImageView(raw); });
+    scheduler.EndRendering();
+    runtime.Transit(&original, vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eComputeShader,
+                    vk::AccessFlagBits2::eShaderSampledRead);
+    runtime.FlushBarriers();
+    const vk::Image image = out->image;
+    const vk::ImageView storage = *out->storage;
+    const vk::ImageLayout old_layout = out->layout;
+    const auto pipeline = *video_pipeline;
+    const auto layout = *video_layout;
+    const auto sampler = *video_sampler;
+    const std::array<u32, 6> push{settings.upscaling,
+                                  u32(settings.auto_hdr),
+                                  BgrOrder(original),
+                                  std::bit_cast<u32>(settings.peak_nits),
+                                  std::bit_cast<u32>(settings.diffuse_nits),
+                                  std::bit_cast<u32>(settings.gamma_correction)};
+    scheduler.Record([=](vk::CommandBuffer cmd) {
+        const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+        const vk::ImageMemoryBarrier2 to_write{
+            .srcStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
+            .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+            .oldLayout = old_layout == vk::ImageLayout::eUndefined ? vk::ImageLayout::eUndefined
+                                                                   : vk::ImageLayout::eShaderReadOnlyOptimal,
+            .newLayout = vk::ImageLayout::eGeneral, .image = image, .subresourceRange = range};
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_write});
+        const vk::DescriptorImageInfo frame_info{{}, raw, vk::ImageLayout::eShaderReadOnlyOptimal};
+        const vk::DescriptorImageInfo out_info{{}, storage, vk::ImageLayout::eGeneral};
+        const vk::DescriptorImageInfo sampler_info{sampler, {}, {}};
+        const std::array writes{
+            vk::WriteDescriptorSet{.dstBinding = 0, .descriptorCount = 1,
+                                   .descriptorType = vk::DescriptorType::eSampledImage, .pImageInfo = &frame_info},
+            vk::WriteDescriptorSet{.dstBinding = 1, .descriptorCount = 1,
+                                   .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &out_info},
+            vk::WriteDescriptorSet{.dstBinding = 2, .descriptorCount = 1,
+                                   .descriptorType = vk::DescriptorType::eSampler, .pImageInfo = &sampler_info},
+        };
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+        cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, writes);
+        cmd.pushConstants(layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), push.data());
+        cmd.dispatch((out_size.width + 7) / 8, (out_size.height + 7) / 8, 1);
+        const vk::ImageMemoryBarrier2 to_read{
+            .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
+            .oldLayout = vk::ImageLayout::eGeneral, .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+            .image = image, .subresourceRange = range};
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
+    });
+    out->layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    return Target{image, HdrView(image, out->views, info), vk::ImageLayout::eShaderReadOnlyOptimal,
+                  out->image.image_ci.usage};
 }
 vk::Pipeline SceneTargets::HdrCopyPipeline(vk::Format format) {
     for (const auto& [f, pipeline] : hdr_copy_pipelines) {

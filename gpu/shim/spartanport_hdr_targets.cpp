@@ -126,4 +126,35 @@ void LogOnce(uint64_t key, const char* what, uint64_t pgm_hash) {
     }
 }
 
+namespace {
+std::array<std::atomic<uint64_t>, 16> video_frames{};
+std::atomic<uint32_t> video_next{0};
+std::mutex video_mutex;
+} // namespace
+
+void TagVideoFrame(uint64_t address) {
+    if (address == 0 || IsVideoFrame(address)) {
+        return;
+    }
+    std::scoped_lock lock{video_mutex};
+    if (IsVideoFrame(address)) {
+        return;
+    }
+    const uint32_t slot = video_next.fetch_add(1, std::memory_order_relaxed) % video_frames.size();
+    video_frames[slot].store(address, std::memory_order_relaxed);
+    std::printf("HDR: video frame image %#llx\n", static_cast<unsigned long long>(address));
+}
+
+bool IsVideoFrame(uint64_t address) {
+    if (address == 0) {
+        return false;
+    }
+    for (const auto& slot : video_frames) {
+        if (slot.load(std::memory_order_relaxed) == address) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace SpartanHdr

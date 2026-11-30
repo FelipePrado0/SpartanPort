@@ -28,12 +28,16 @@ public:
         float picture_contrast = 1.0f;
         float picture_brightness = 0.0f;
         u32 picture_adjust = 0; // 0: the shader skips all three
-        // spartanport: hdr 2 only: nits of the SDR picture's white (offset 48) and the peak the
-        // highlights roll off towards (offset 52).
+        // spartanport: hdr 2: nits of the SDR picture's white (offset 48); hdr 3: UI Brightness. The
+        // peak the highlights roll off towards (offset 52).
         float hdr_paper_white = 200.0f;
         float hdr_peak = 1000.0f;
+        // spartanport: hdr 3 (native HDR): the scene's white in UI-white units (Game / UI Brightness;
+        // offset 56) and RenoDX's gamma correction (0 none, 1 2.2, 2 2.4; offset 60).
+        float hdr_scene_white = 1.0f;
+        float hdr_gamma_correction = 1.0f;
     };
-    static_assert(sizeof(Settings) == 56);
+    static_assert(sizeof(Settings) == 64);
 
     void Create(vk::Device device, vk::Format surface_format);
 

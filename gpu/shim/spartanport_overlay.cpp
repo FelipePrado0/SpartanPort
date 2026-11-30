@@ -632,6 +632,114 @@ void GameTab() {
     }
 }
 
+// spartanport: one native-HDR setting (spartanport_hdr_settings.h): its label, slider or choice, range,
+// format and tooltip, as RenoDX's own menus show it.
+void HdrSettingRow(SpartanHdrSettings::Values& values, SpartanHdrSettings::Id id) {
+    const auto& setting = SpartanHdrSettings::Settings[id];
+    Row(setting.label);
+    if (setting.IsChoice()) {
+        const int count = setting.ChoiceCount();
+        const int current = std::clamp(int(std::lround(values[id])), 0, count - 1);
+        if (ImGui::BeginCombo("##value", Tr(setting.labels[current]))) {
+            for (int i = 0; i < count; ++i) {
+                if (ImGui::Selectable(Tr(setting.labels[i]), i == current)) {
+                    values.value[id] = float(i);
+                    dirty = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    } else {
+        float v = values[id];
+        // A typed "nan" passes ImGui's clamp, so a value that is not finite keeps the current setting.
+        if (ImGui::SliderFloat("##value", &v, setting.min, setting.max, setting.format,
+                               ImGuiSliderFlags_AlwaysClamp) &&
+            std::isfinite(v)) {
+            values.value[id] = SpartanHdrSettings::Clamp(setting, v);
+            dirty = true;
+        }
+    }
+    Help(setting.tooltip[0] ? setting.tooltip : nullptr);
+    ImGui::PopID();
+}
+
+// spartanport: everything HDR on one page (docs/HDR.md): the output, its brightness, and native HDR's
+// RenoDX settings (Vanilla+ tone mapping, the game's grade, colour grading, the cutscene videos).
+void HdrTab() {
+    namespace G = SpartanGraphics;
+    namespace H = SpartanHdrSettings;
+    auto& s = SpartanSettings::Get();
+    const bool hdr = s.hdr_active;
+    const bool native = s.hdr_native_active;
+    Separator("HDR output");
+    if (!hdr) DisabledText("HDR output is off: turn on HDR in the launcher and in Windows, then restart.");
+    if (BeginRows("##hdr")) {
+        ImGui::BeginDisabled(!hdr);
+        // Native HDR (docs/HDR.md): kept in float from the scene on, instead of the SDR picture expanded.
+        CheckRow("Native HDR", s.hdr_native,
+                 "The game's own highlights (fire, sky, light, magic) above white, with RenoDX's Vanilla+ "
+                 "tone mapping, instead of the SDR picture expanded. White and everything below look as in "
+                 "SDR. Applies on restart.");
+        CheckRow("Match Windows HDR settings", s.hdr_auto,
+                 "HDR brightness and UI Brightness follow Windows' SDR content brightness and HDR peak "
+                 "brightness the display's own peak, as Windows reports them; a value Windows does not report "
+                 "stays on its slider. Turned on, it applies on restart.");
+        ImGui::BeginDisabled(s.hdr_auto && s.hdr_peak_known);
+        SliderRow("HDR peak brightness", s.hdr_peak, G::HdrPeakMin, G::HdrPeakMax, "%d nits",
+                  "Set it to your display's peak brightness, so the brightest parts keep their detail. "
+                  "Seen when this menu closes, or at once with Pause game off.");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(s.hdr_auto && s.hdr_paper_white_known);
+        SliderRow("HDR brightness", s.hdr_paper_white, G::HdrPaperWhiteMin, G::HdrPaperWhiteMax, "%d nits",
+                  "Where the game's white is shown, in nits: higher is brighter. 200 suits most rooms. "
+                  "Seen when this menu closes, or at once with Pause game off.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        ImGui::EndTable();
+    }
+    if (hdr && s.startup_hdr_native) {
+        using Off = SpartanHdr::TargetsOff;
+        const Off off = SpartanHdr::TargetsOffReason();
+        if (off == Off::Upscaler) {
+            DisabledText("Native HDR: highlights are limited to white while an upscaler runs. For full HDR set "
+                         "Upscaler to Off (Image page).");
+        } else if (off == Off::ReducedScene) {
+            DisabledText("Native HDR: highlights are limited to white below the native render resolution.");
+        }
+    } else if (hdr) {
+        DisabledText("Native HDR is off: the SDR picture is expanded to HDR. The settings below need Native HDR "
+                     "(restart after turning it on); Video Upscaling works either way.");
+    }
+    for (int section = 0; section <= int(H::Section::Video); ++section) {
+        Separator(H::SectionNames[section]);
+        if (section == int(H::Section::ToneMapping)) {
+            DisabledText("Tone mapper: Vanilla+, the game's own tone map without its SDR clip, rolled off to "
+                         "HDR peak brightness.");
+        }
+        ImGui::PushID(section);
+        if (BeginRows("##hdr_settings")) {
+            for (std::size_t id = 0; id < H::Count; ++id) {
+                const auto& setting = H::Settings[id];
+                if (int(setting.section) != section) {
+                    continue;
+                }
+                const bool ui_follows = id == H::ToneMapUINits && s.hdr_auto && s.hdr_paper_white_known;
+                ImGui::BeginDisabled((setting.native && !native) || ui_follows);
+                HdrSettingRow(s.hdr_values, H::Id(id));
+                ImGui::EndDisabled();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::PopID();
+    }
+    if (Button("Reset")) {
+        // As RenoDX's reset: brightness and peak stay the player's (they are on their own sliders above).
+        s.hdr_values.Reset();
+        dirty = true;
+    }
+    Help("Every setting on this page back to its default, except HDR brightness and peak brightness.");
+}
+
 void ImageTab() {
     namespace G = SpartanGraphics;
     auto& s = SpartanSettings::Get();
@@ -653,44 +761,7 @@ void ImageTab() {
     // each slider is greyed out while it is on and Windows reported its value, and turning it off
     // starts from them.
     Separator("HDR");
-    const bool hdr = s.hdr_active;
-    if (!hdr) DisabledText("HDR output is off: turn on HDR in the launcher and in Windows, then restart.");
-    if (BeginRows("##hdr")) {
-        namespace G = SpartanGraphics;
-        ImGui::BeginDisabled(!hdr);
-        // Native HDR (docs/HDR.md): kept in float from the scene on, instead of the SDR picture expanded.
-        CheckRow("Native HDR", s.hdr_native,
-                 "Shows the game's own highlights (fire, sky, light, magic) above white instead of expanding "
-                 "the SDR picture. White and everything below look as in SDR. Applies on restart.");
-        if (hdr && s.startup_hdr_native) {
-            using Off = SpartanHdr::TargetsOff;
-            const Off off = SpartanHdr::TargetsOffReason();
-            if (off == Off::Upscaler || off == Off::ReducedScene) {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                DisabledText(off == Off::Upscaler ? "Native HDR: highlights are limited to white while an upscaler "
-                                                    "runs."
-                                                  : "Native HDR: highlights are limited to white below the "
-                                                    "native render resolution.");
-            }
-        }
-        CheckRow("Match Windows HDR settings", s.hdr_auto,
-                 "HDR brightness follows Windows' SDR content brightness and HDR peak brightness the display's "
-                 "own peak, as Windows reports them; a value Windows does not report stays on its slider. "
-                 "Turned on, it applies on restart.");
-        ImGui::BeginDisabled(s.hdr_auto && s.hdr_paper_white_known);
-        SliderRow("HDR brightness", s.hdr_paper_white, G::HdrPaperWhiteMin, G::HdrPaperWhiteMax, "%d nits",
-                  "Where the game's white is shown, in nits: higher is brighter. 200 suits most rooms. "
-                  "Seen when this menu closes, or at once with Pause game off.");
-        ImGui::EndDisabled();
-        ImGui::BeginDisabled(s.hdr_auto && s.hdr_peak_known);
-        SliderRow("HDR peak brightness", s.hdr_peak, G::HdrPeakMin, G::HdrPeakMax, "%d nits",
-                  "Set it to your display's peak brightness, so the brightest parts keep their detail. "
-                  "Seen when this menu closes, or at once with Pause game off.");
-        ImGui::EndDisabled();
-        ImGui::EndDisabled();
-        ImGui::EndTable();
-    }
+    DisabledText("HDR output and its settings are on the HDR page.");
     const int iw = s.image_width, ih = s.image_height, ww = s.window_width, wh = s.window_height;
     const bool downscaling = iw > ww || ih > wh;
     // With an upscaler the switch also controls the upscaler's own sharpening, so it stays usable; the
@@ -1131,7 +1202,7 @@ void Menu() {
     }
     HeadingRule();
 
-    constexpr int TabCount = 4;
+    constexpr int TabCount = 5;
     const ImGuiIO& io = ImGui::GetIO();
     if (!io.WantTextInput) {
         const int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
@@ -1142,7 +1213,7 @@ void Menu() {
             requested_tab = (s.menu_tab + step + TabCount) % TabCount;
         }
     }
-    static const char* const tabs[TabCount] = {"Game", "Image", "Performance", "Overlay"};
+    static const char* const tabs[TabCount] = {"Game", "Image", "HDR", "Performance", "Overlay"};
     if (requested_tab >= 0) {
         s.menu_tab = requested_tab;
         dirty = true;
@@ -1162,7 +1233,8 @@ void Menu() {
         switch (s.menu_tab.load()) {
         case 0: GameTab(); break;
         case 1: ImageTab(); break;
-        case 2: PerformanceTab(); break;
+        case 2: HdrTab(); break;
+        case 3: PerformanceTab(); break;
         default: OverlayTab(); break;
         }
     }

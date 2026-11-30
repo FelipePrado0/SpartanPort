@@ -79,7 +79,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     }
     if (key == "menu_tab") {
-        v.menu_tab = i >= 0 && i <= 3 ? i : 0;
+        v.menu_tab = i >= 0 && i <= 4 ? i : 0;
         return;
     }
     if (key == "ui_language") {
@@ -171,6 +171,11 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.hdr_auto = value.empty() || i != 0;
     } else if (key == "hdr_native") {
         v.hdr_native = !value.empty() && i != 0;
+    } else if (const auto id = SpartanHdrSettings::FromIniKey(key); id != SpartanHdrSettings::Count) {
+        const auto& setting = SpartanHdrSettings::Settings[id];
+        const float parsed = std::strtof(value.c_str(), nullptr);
+        v.hdr_values.value[id] =
+            value.empty() || !std::isfinite(parsed) ? setting.default_value : SpartanHdrSettings::Clamp(setting, parsed);
     } else if (key == "rcas_strength") {
         v.rcas_strength = SpartanGraphics::ParseRcasStrength(value.empty() ? -1 : i);
     } else if (key == "taa_static") {
@@ -605,6 +610,9 @@ void Save() {
                  v.picture_brightness.load(), v.picture_contrast.load(), v.picture_gamma.load());
     std::fprintf(file, "hdr_paper_white=%d\nhdr_peak=%d\nhdr_auto=%d\nhdr_native=%d\n", v.hdr_paper_white.load(),
                  v.hdr_peak.load(), int(v.hdr_auto.load()), int(v.hdr_native.load()));
+    for (std::size_t h = 0; h < SpartanHdrSettings::Count; ++h) {
+        std::fprintf(file, "hdr_%s=%g\n", SpartanHdrSettings::Settings[h].key, v.hdr_values[h]);
+    }
     std::fprintf(file, "taa_static=%d\ntaa_moving=%d\ntaa_tolerance=%d\ntaa_objects=%d\ntaa_sharpen=%d\n"
                  "taa_lod=%d\ntaa_spatial=%d\n",
                  v.taa_static.load(), v.taa_moving.load(), v.taa_tolerance.load(), v.taa_objects.load(),

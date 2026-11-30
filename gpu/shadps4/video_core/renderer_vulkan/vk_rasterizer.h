@@ -216,6 +216,9 @@ private:
     /// have (the draw is dropped, logged).
     bool hdr_skip = false;
     VideoCore::ImageId hdr_draw_target{};
+    /// spartanport: the size of the image this graphics draw renders into (the prerendered videos'
+    /// upscaling, SceneTargets::VideoFrame); zero for compute and draws without a colour target.
+    vk::Extent2D video_target_size{};
     u64 begin_memo_hits = 0, begin_memo_misses = 0;
     void Resolve();
     void DepthStencilCopy(bool is_depth, bool is_stencil);

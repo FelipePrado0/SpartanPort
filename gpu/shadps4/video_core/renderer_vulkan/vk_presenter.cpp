@@ -879,10 +879,22 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // spartanport: HDR output's paper white and peak (live), and whether the menu's HDR rows act.
     pp_settings.hdr_paper_white = float(graphics.hdr_paper_white);
     pp_settings.hdr_peak = float(graphics.hdr_peak);
+    // spartanport: native HDR. From a float display buffer the scene was scaled to UI Brightness units
+    // when the game copied it in (hdr_scene.comp mode 2), so white is UI Brightness and the scene's white
+    // is Game / UI. From the 8-bit buffer nothing was scaled: scene and HUD at Game Brightness.
+    pp_settings.hdr_scene_white = 1.0f;
+    pp_settings.hdr_gamma_correction = graphics.hdr_values.Parsed(SpartanHdrSettings::ToneMapGammaCorrection);
+    if (pp_settings.hdr == 3 && display_encoded) {
+        const float ui_nits = SpartanSettings::HdrUiNits(graphics);
+        pp_settings.hdr_scene_white = pp_settings.hdr_paper_white / ui_nits;
+        pp_settings.hdr_paper_white = ui_nits;
+    }
+    SpartanSettings::Get().hdr_native_active = pp_settings.hdr == 3;
+    SpartanSettings::Get().hdr_native_float = pp_settings.hdr == 3 && display_encoded;
     // spartanport: native HDR (3) uses the same two values. Its roll-off is not undone for screenshots
     // (a peak of 10000 nits: nothing to invert), so the PNG shows white as white and clips above it.
     SpartanSettings::Get().hdr_active = pp_settings.hdr == 2 || pp_settings.hdr == 3;
-    frame->sdr_white_nits = pp_settings.hdr >= 2 ? pp_settings.hdr_paper_white : 0.0f;
+    frame->sdr_white_nits = pp_settings.hdr >= 2 ? pp_settings.hdr_paper_white : 0.0f; // native: UI white
     frame->sdr_peak_nits = pp_settings.hdr == 2 ? pp_settings.hdr_peak : pp_settings.hdr == 3 ? 10000.0f : 0.0f;
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
     if (generated_image) {
