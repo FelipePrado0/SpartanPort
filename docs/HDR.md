@@ -14,7 +14,7 @@ Everything HDR is on the menu's **HDR** page. Native HDR is switched there (ini 
 | Setting | ini key | Default | What it does |
 |---|---|---|---|
 | Native HDR | `hdr_native` | off | Native HDR instead of the SDR expansion (restart). |
-| Match Windows HDR settings | `hdr_auto` | on | HDR brightness and UI Brightness follow Windows' SDR content brightness, peak the display's peak. |
+| Match Windows HDR settings | `hdr_auto` | on | HDR brightness and UI Brightness follow Windows' SDR content brightness, peak the display's peak. Windows' values are read once at start, so turning it on (or changing them in Windows) applies on restart; turning it off frees the sliders at once, starting from Windows' values. A value Windows does not report stays on its slider. |
 | HDR peak brightness | `hdr_peak` | 1000 | Where the highlights roll off to (RenoDX's Peak Brightness). |
 | HDR brightness | `hdr_paper_white` | 200 | The game's white in nits (RenoDX's Game Brightness). |
 | UI Brightness | `hdr_ToneMapUINits` | 200 | The HUD's white in nits. |
@@ -28,7 +28,8 @@ Everything HDR is on the menu's **HDR** page. Native HDR is switched there (ini 
 The keys, labels, ranges, defaults and parse rules of the RenoDX settings are RenoDX's own
 (`gpu/shim/spartanport_hdr_settings.h`). RenoDRT's own controls (scaling, working colour space, hue
 processor, white clip, hue correction, highlight saturation, blowout, flare) do nothing for Vanilla+ and
-are not offered. "Reset" sets every RenoDX setting back to its default, keeping the two brightness sliders.
+are not offered. The defaults are the existing HDR output's (200 and 1000 nits) and RenoDX's for the rest; the
+RenoDX mod this comes from used 203 nits for Game and UI Brightness. "Reset" sets every RenoDX setting back to its default, keeping the two brightness sliders.
 
 Changing any of these is a value the passes read; nothing is recompiled, so no setting causes a stutter.
 
