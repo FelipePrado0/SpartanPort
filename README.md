@@ -732,6 +732,9 @@ This project is a fork of Supermedo's Windows port, which builds on deadinside28
 - **[WilkPrintes](https://github.com/WilkPrintes)**: designed and built the
   [SpartanPort website](https://spartanport.com/en). Special thanks for giving the project its home.
 - **IFreemz** (eFMann on GitHub): [shadPS4 Bloodborne DLSS & FSR](https://github.com/eFMann/shadPS4-Bloodborne-DLSS-FSR). The temporal upscaler integration this port's FSR 3.1 and FSR 4 are based on.
+- **Carlos Lopez Jr. (clshortfuse) and the RenoDX contributors**: [RenoDX](https://github.com/clshortfuse/renodx)
+  (MIT). Native HDR's tone mapping, colour grading, grade upgrade and video AutoHDR are GLSL ports of
+  RenoDX's shader library ([docs/HDR.md](docs/HDR.md); licence in `gpu/third_party/renodx/LICENSE`).
 
 Patches: kvicken and cuesta4 (resolution, texture fix, 120 FPS and skip videos, building on the
 PS3 patches by illusion0001), published for shadPS4 in

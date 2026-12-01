@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: Copyright 2026 SpartanPort contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// spartanport: native HDR (docs/HDR.md), the passes on God of War III's float scene targets, done the way
+// RenoDX does them in its game mods (GLSL ports in hdr/renodx.glsl, MIT, gpu/third_party/renodx/LICENSE).
+// Values are sRGB-encoded as the 8-bit images store them; `bgr`: the image's byte order is B, G, R (proxy
+// channel k is byte k).
+//
+// The game grades its finished frame with a 32x32x32 colour LUT (program a8c2265fd27a6203). A LUT ends at
+// 1.0, so on a float target the game's own pass would cut every highlight back to the LUT's white.
+//   mode 0, before the game's LUT draw: the scene the draw samples (a snapshot of the float target) gets
+//          the player's colour grading (RenoDX's UserColorGrading, as RenoDX's tone-map pass applies it
+//          for Vanilla+; at its defaults nothing changes), is saved unclipped (`scene`), and is clamped to
+//          0..1 in place, so the game's draw indexes its LUT with exactly what the 8-bit image would hold;
+//   mode 1, after that draw: the target holds the LUT's colour for the clipped scene. RenoDX's
+//          ComputeUntonemappedGraded moves that grade onto the unclipped scene (UpgradeToneMap: the graded
+//          colour plus the luminance the clip removed, with the graded hue), by Scene Grading Strength.
+//          Where the scene is within 0..1 and the strength is 1, the result is the LUT's colour;
+//   mode 2, after the game copies the finished scene into the display buffer (6d2dc8a47f6d9c23), before
+//          the HUD: the scene from Game Brightness to UI Brightness units (RenoDX's RenderIntermediatePass),
+//          so the display pass can show the HUD at UI Brightness.
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "hdr/renodx.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, rgba16f) uniform image2D target; // mode 0: the snapshot; 1, 2: the float target
+layout(binding = 1, rgba16f) uniform image2D scene;  // modes 0, 1: the unclipped scene
+
+layout(push_constant) uniform Push {
+    uint mode;
+    uint bgr;
+    float strength;   // Scene Grading Strength (mode 1)
+    float exposure;   // the colour grading (mode 0), RenoDX's parsed values: 1 is neutral
+    float highlights;
+    float shadows;
+    float contrast;
+    float saturation;
+    float scaling;    // Game / UI Brightness (mode 2)
+    float gamma_correction; // RenoDX's gamma correction (mode 2): 0 none, 1 2.2, 2 2.4
+} push;
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(target)))) {
+        return;
+    }
+    const vec4 t = imageLoad(target, p);
+    const vec3 t_rgb = push.bgr != 0u ? t.bgr : t.rgb;
+    vec3 result;
+    if (push.mode == 0u) {
+        const vec3 graded = renodx_user_color_grading(renodx_srgb_decode_safe(t_rgb), push.exposure,
+                                                      push.highlights, push.shadows, push.contrast,
+                                                      push.saturation);
+        const vec3 e = renodx_srgb_encode_safe(graded);
+        const vec4 saved = vec4(push.bgr != 0u ? e.bgr : e, t.a);
+        imageStore(scene, p, saved);
+        imageStore(target, p, clamp(saved, 0.0, 1.0));
+        return;
+    } else if (push.mode == 1u) {
+        const vec4 s = imageLoad(scene, p);
+        const vec3 scene_rgb = push.bgr != 0u ? s.bgr : s.rgb;
+        const vec3 hdr = renodx_srgb_decode_safe(scene_rgb);
+        const vec3 sdr = renodx_srgb_decode_safe(clamp(scene_rgb, 0.0, 1.0));
+        const vec3 lut = renodx_srgb_decode_safe(t_rgb);
+        result = renodx_srgb_encode_safe(renodx_compute_untonemapped_graded(hdr, lut, sdr, push.strength));
+    } else {
+        result = renodx_srgb_encode_safe(
+            renodx_render_intermediate(renodx_srgb_decode_safe(t_rgb), push.scaling, push.gamma_correction));
+    }
+    imageStore(target, p, vec4(push.bgr != 0u ? result.bgr : result, t.a));
+}

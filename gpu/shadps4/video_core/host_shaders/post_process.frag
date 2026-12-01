@@ -6,12 +6,16 @@
 layout (location = 0) in vec2 uv;
 layout (location = 0) out vec4 color;
 
+#extension GL_GOOGLE_include_directive : require
+#include "hdr/renodx.glsl"
+
 layout (binding = 0) uniform sampler2D texSampler;
 
 layout (push_constant) uniform settings {
     float gamma;
     // spartanport: 0 SDR; 1 the game's own HDR10, passed through; 2 the game's SDR picture expanded to
-    // HDR10 by sdr_to_hdr10() below (HDR output on an SDR game).
+    // HDR10 by sdr_to_hdr10() below (HDR output on an SDR game); 3 native HDR: the game's picture from
+    // its float scene targets, unclipped, to HDR10 by native_hdr10() below (docs/HDR.md).
     uint hdr;
     bool srgb_input;
     vec4 picture; // spartanport: x0, y0, x1, y1 of the part shown; the rest is black (cutscene bars)
@@ -20,8 +24,10 @@ layout (push_constant) uniform settings {
     float picture_contrast;   // around mid grey: 1 as made
     float picture_brightness; // black level, -0.125 to 0.125 of the range: 0 as made
     bool picture_adjust;      // false: none of the three runs, so the neutral picture is unchanged
-    float hdr_paper_white;    // spartanport: hdr 2: nits of the SDR picture's white
-    float hdr_peak;           // spartanport: hdr 2: nits the highlights roll off towards
+    float hdr_paper_white;    // spartanport: hdr 2: nits of the SDR picture's white; 3: UI Brightness
+    float hdr_peak;           // spartanport: hdr 2, 3: nits the highlights roll off towards
+    float hdr_scene_white;    // spartanport: hdr 3: the scene's white in UI-white units (Game / UI Brightness)
+    float hdr_gamma_correction; // spartanport: hdr 3: RenoDX's gamma correction (0 none, 1 2.2, 2 2.4)
 } pp;
 
 const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
@@ -130,6 +136,34 @@ vec3 sdr_to_hdr10(vec3 lin) {
     return pq_encode(to2020 * nits);
 }
 
+// spartanport: native HDR (hdr 3; docs/HDR.md). `encoded` is the game's picture as its 8-bit display
+// buffer would hold it (sRGB-encoded), but from float targets: highlights above white are kept. Its white
+// is UI Brightness: the scene in it was scaled from Game Brightness when the game copied it into the
+// display buffer (hdr_intermediate.comp), before the HUD was drawn. The steps are RenoDX's SwapChainPass
+// for an HDR10 output (draw.hlsl), with RenoDX's "Vanilla+" highlight roll-off in front of its scaling:
+//   1. sRGB decode, then the selected gamma correction (2.2 by default: mid tones as on a PC monitor);
+//   2. above the scene's white, luminance rolls off towards the peak (ExponentialRollOff), one factor
+//      per pixel, so hue and saturation stay; the scene's white and everything below are untouched;
+//   3. to Rec.2020, RenoDX's gamut compression and its clamp of the brightest channel to the peak; PQ.
+// GLSL ports of the RenoDX functions: hdr/renodx.glsl (MIT, gpu/third_party/renodx/LICENSE).
+vec3 native_hdr10(vec3 encoded) {
+    vec3 lin = renodx_correct_gamma(renodx_srgb_decode_safe(encoded), pp.hdr_gamma_correction);
+    // The scene's white in UI-white units, corrected like the picture (never below the UI's white).
+    const float game_white =
+        max(1.0, renodx_correct_gamma(vec3(pp.hdr_scene_white), pp.hdr_gamma_correction).x);
+    const float peak = pp.hdr_peak / pp.hdr_paper_white;
+    const float y = dot(lin, RENODX_BT709_Y);
+    if (peak <= game_white) {
+        lin *= y > peak ? peak / y : 1.0;
+    } else if (y > game_white) {
+        lin *= renodx_exponential_roll_off(y, game_white, peak) / y;
+    }
+    vec3 nits = renodx_gamut_compress_bt2020(lin * RENODX_BT709_TO_BT2020) * pp.hdr_paper_white;
+    const float max_channel = max(max(nits.r, max(nits.g, nits.b)), pp.hdr_peak);
+    nits *= pp.hdr_peak / max_channel;
+    return pq_encode(nits);
+}
+
 void main() {
     if (any(lessThan(uv, pp.picture.xy)) || any(greaterThan(uv, pp.picture.zw))) {
         color = vec4(0.0, 0.0, 0.0, 1.0);
@@ -138,6 +172,12 @@ void main() {
     vec4 color_linear = texture(texSampler, uv);
     if (pp.hdr == 1u) {
         color = color_linear;
+    } else if (pp.hdr == 3u) {
+        // spartanport: native HDR. srgb_input: the texel holds the encoded value (a float target, or a
+        // 10-bit sRGB buffer through a UNORM view); otherwise an sRGB view decoded it. The picture
+        // controls work on a clipped SDR value, so they do not apply here.
+        const vec3 encoded = pp.srgb_input ? color_linear.rgb : renodx_srgb_encode_safe(color_linear.rgb);
+        color = vec4(native_hdr10(encoded), 1.0);
     } else if (pp.hdr == 2u) {
         // spartanport: encoded as for an SDR display, with the game's own gamma and the player's
         // picture controls (no dither: the output has 10 bits), then decoded with the 2.2 power of a

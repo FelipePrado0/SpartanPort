@@ -321,6 +321,10 @@ GraphicsPipeline::GraphicsPipeline(
                         vk::to_string(color_format));
         }
         color_formats[i] = color_format;
+        // spartanport: a native-HDR float scene target (PipelineCache::RefreshGraphicsKey).
+        if (key.hdr_targets & (1u << i)) {
+            color_formats[i] = vk::Format::eR16G16B16A16Sfloat;
+        }
     }
 
     std::array<vk::SampleCountFlagBits, AmdGpu::NUM_COLOR_BUFFERS> color_samples;

@@ -540,6 +540,56 @@ int main() {
     }
 
     {
+        // Native HDR (docs/HDR.md): off by default; its RenoDX sliders (hdr_<Key>) at RenoDX's defaults,
+        // parsed as RenoDX parses them, clamped, kept by Save(); UI Brightness follows HDR brightness only
+        // with "Match Windows HDR settings" and a value from Windows.
+        namespace H = SpartanHdrSettings;
+        const SpartanSettings::Values fresh{};
+        assert(!fresh.hdr_native);
+        assert(fresh.hdr_values[H::ToneMapUINits] == 200.0f && fresh.hdr_values.Parsed(H::SceneGradeStrength) == 1.0f);
+        for (const H::Id id : {H::ColorGradeExposure, H::ColorGradeHighlights, H::ColorGradeShadows,
+                               H::ColorGradeContrast, H::ColorGradeSaturation}) {
+            assert(fresh.hdr_values.Parsed(id) == 1.0f); // neutral: the game's colours untouched
+        }
+        assert(fresh.hdr_values[H::VideoUpscaling] == 0.0f && fresh.hdr_values[H::VideoAutoHDR] == 0.0f);
+        assert(H::FromIniKey("hdr_ToneMapUINits") == H::ToneMapUINits && H::FromIniKey("hdr_native") == H::Count &&
+               H::FromIniKey("hdr_paper_white") == H::Count && H::FromIniKey("ToneMapUINits") == H::Count);
+        {
+            std::ofstream out(path);
+            out << "hdr_native=1\nhdr_ToneMapUINits=300\nhdr_SceneGradeStrength=40\nhdr_ColorGradeSaturation=75\n"
+                   "hdr_VideoUpscaling=2\nhdr_ToneMapVideoNits=99999\nhdr_ColorGradeExposure=nan\n";
+        }
+        SpartanSettings::Load();
+        assert(v.hdr_native && v.startup_hdr_native);
+        assert(v.hdr_values[H::ToneMapUINits] == 300.0f && v.hdr_values[H::VideoUpscaling] == 2.0f);
+        assert(std::fabs(v.hdr_values.Parsed(H::SceneGradeStrength) - 0.4f) < 1e-6f);
+        assert(std::fabs(v.hdr_values.Parsed(H::ColorGradeSaturation) - 1.5f) < 1e-6f);
+        assert(v.hdr_values[H::ToneMapVideoNits] == 1000.0f);  // clamped
+        assert(v.hdr_values[H::ColorGradeExposure] == 1.0f);   // not a number: the default
+        SpartanSettings::Save();
+        const std::string native_ini = Read(path);
+        assert(native_ini.find("hdr_native=1\n") != std::string::npos);
+        assert(native_ini.find("hdr_ToneMapUINits=300\n") != std::string::npos);
+        assert(native_ini.find("hdr_VideoUpscaling=2\n") != std::string::npos);
+        SpartanSettings::Load();  // what Save() wrote reads back the same
+        assert(v.hdr_values[H::ToneMapUINits] == 300.0f && v.hdr_values[H::SceneGradeStrength] == 40.0f);
+        v.hdr_auto = false;
+        v.hdr_paper_white = 250;
+        assert(SpartanSettings::HdrUiNits(v) == 300.0f);
+        v.hdr_auto = true;
+        v.hdr_paper_white_known = false;
+        assert(SpartanSettings::HdrUiNits(v) == 300.0f);  // Windows reported nothing: the slider
+        v.hdr_paper_white_known = true;
+        assert(SpartanSettings::HdrUiNits(v) == 250.0f);  // follows HDR brightness, as Windows' SDR content
+        v.hdr_paper_white_known = false;
+        {
+            std::ofstream out(path);
+            out << "hdr_native=0\n";
+        }
+        SpartanSettings::Load();
+    }
+
+    {
         // HDR output's paper white and peak: their defaults, clamped, kept by Save(), env overrides.
         const SpartanSettings::Values fresh{};
         assert(fresh.hdr_paper_white == G::HdrPaperWhiteDefault && fresh.hdr_peak == G::HdrPeakDefault);

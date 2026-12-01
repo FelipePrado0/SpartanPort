@@ -60,6 +60,11 @@ public:
         return *upscaler;
     }
 
+    /// spartanport: reduced scene proxies and native-HDR float scene targets (the presenter samples them).
+    [[nodiscard]] SceneTargets& GetSceneTargets() noexcept {
+        return *scene_targets;
+    }
+
     [[nodiscard]] VideoCore::TextureCache& GetTextureCache() noexcept {
         return texture_cache;
     }
@@ -194,6 +199,7 @@ private:
         u32 depth_control = 0;
         bool depth_valid = false;
         bool stencil_valid = false;
+        u32 hdr_targets = 0; ///< spartanport: the pipeline's native-HDR float targets (attachment formats)
         bool operator==(const BeginSignature&) const = default;
     };
     BeginSignature MakeBeginSignature(const GraphicsPipeline* pipeline) const;
@@ -204,6 +210,15 @@ private:
         u32 scene_size = 0;
         std::array<float, 2> target_scale{};
     } begin_memo;
+    /// spartanport: native-HDR float scene targets (spartanport_hdr_targets.h, SceneTargets).
+    /// hdr_draw_target is the image this draw renders into through its float proxy (sampled while
+    /// drawn: a snapshot of the proxy); hdr_skip: the pipeline has a float attachment the image cannot
+    /// have (the draw is dropped, logged).
+    bool hdr_skip = false;
+    VideoCore::ImageId hdr_draw_target{};
+    /// spartanport: the size of the image this graphics draw renders into (the prerendered videos'
+    /// upscaling, SceneTargets::VideoFrame); zero for compute and draws without a colour target.
+    vk::Extent2D video_target_size{};
     u64 begin_memo_hits = 0, begin_memo_misses = 0;
     void Resolve();
     void DepthStencilCopy(bool is_depth, bool is_stencil);

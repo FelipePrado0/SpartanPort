@@ -7,6 +7,7 @@
 
 #include "../../src/cheat_hook.h"
 #include "spartanport_graphics.h"
+#include "spartanport_hdr_settings.h"
 
 #include <atomic>
 #include <cstdint>
@@ -192,6 +193,17 @@ struct Values {
     /// Match Windows HDR settings (ini key hdr_auto): at start the presenter replaces the two values
     /// above with the display's (SpartanGraphics::HdrFromDisplay), when Windows reports them.
     std::atomic<bool> hdr_auto{true};
+    /// Native HDR (ini key hdr_native; docs/HDR.md): with HDR output, the game's scene targets are kept
+    /// in float (spartanport_hdr_targets.h) and the picture is shown by the native-HDR display pass
+    /// (post_process.frag hdr 3) instead of the SDR expansion. Takes effect at the next start.
+    std::atomic<bool> hdr_native{false};
+    bool startup_hdr_native = false;
+    /// Native HDR's sliders (SpartanHdrSettings::Settings; ini keys hdr_<Key>). Live.
+    SpartanHdrSettings::Values hdr_values;
+    /// Set by the presenter: the last frame went through the native-HDR display pass (hdr 3), and
+    /// whether its picture came from a float scene target.
+    std::atomic<bool> hdr_native_active{false};
+    std::atomic<bool> hdr_native_float{false};
     /// Set by the presenter at start: Windows reported the display's paper white and peak
     /// (SpartanGraphics::HdrNits), so hdr_auto uses them and their sliders are greyed out.
     std::atomic<bool> hdr_paper_white_known{false};
@@ -302,6 +314,13 @@ struct Values {
 };
 
 Values& Get();
+
+/// Native HDR: the nits of the HUD's white (UI Brightness). With "Match Windows HDR settings" and a
+/// value from Windows it follows HDR brightness (the game's white), as Windows' SDR content does.
+[[nodiscard]] inline float HdrUiNits(const Values& v) {
+    return v.hdr_auto && v.hdr_paper_white_known ? float(v.hdr_paper_white.load())
+                                                 : v.hdr_values[SpartanHdrSettings::ToneMapUINits];
+}
 
 /// Reads the file, then the environment overrides. Called once at start.
 void Load();

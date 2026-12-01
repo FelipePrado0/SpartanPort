@@ -4,6 +4,7 @@
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "spartanport_depth_of_field.h"
+#include "spartanport_hdr_targets.h"
 #include "spartanport_settings.h"
 #include "spartanport_toggles.h"
 #include "spartanport_vertex_table.h"
@@ -1764,6 +1765,14 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     const auto state = BeginRendering(pipeline);
     StageLap(SpartanStageProfile::Begin);
+    // spartanport: native-HDR float scene targets: a pipeline with a float attachment the image
+    // could not have is not drawn (BeginRenderingFull logged it).
+    if (hdr_skip) {
+        if (resolve_guard.owns_lock()) {
+            resolve_guard.unlock();
+        }
+        return;
+    }
     // Vertex and index inputs only reach the shared caches through ObtainBuffer, which takes
     // the lock itself.
     if (resolve_guard.owns_lock()) {
@@ -1938,6 +1947,17 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             draw();
         }
     });
+    // spartanport: native HDR: the game's colour-grading LUT drew into a float scene target; its grade
+    // moves onto the unclipped scene (SceneTargets::HdrLutGrade), so highlights stay above white.
+    // The frame copy into a float display buffer: the scene from Game to UI Brightness, before the HUD.
+    if (hdr_draw_target) {
+        const auto* ps_grade = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        const u64 ps_hash = ps_grade ? ps_grade->pgm_hash : 0;
+        if ((ps_hash == SpartanHdr::GradeLutProgram && scene_targets->HdrLutGrade(hdr_draw_target)) ||
+            (ps_hash == SpartanHdr::FrameCopyProgram && scene_targets->HdrIntermediate(hdr_draw_target))) {
+            begin_memo.valid = false; // the pass ended the rendering: the next draw begins it again
+        }
+    }
     if (FrameCapture::Active()) {
         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         FrameCapture::Draw(vs_info.pgm_hash, ps ? ps->pgm_hash : 0, num_indices, num_instances);
@@ -2018,6 +2038,9 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         return;
     }
     const auto state = BeginRendering(pipeline);
+    if (hdr_skip) {
+        return;
+    }
 
     BindVertexBuffers(pipeline);
     if (is_indexed) {
@@ -2389,6 +2412,49 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     set_writes.clear();
     buffer_infos.clear();
     image_infos.clear();
+    // spartanport: native-HDR float scene targets: the image this draw renders into through its float
+    // proxy, for a texture of the same image (BindTextures); the shader, for the one-time logs.
+    hdr_draw_target = {};
+    SpartanHdr::SetCurrentShader(
+        pipeline->IsCompute() ? pipeline->GetStage(Shader::SwStage::Compute).pgm_hash
+        : static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().mrt_mask
+            ? pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash
+            : 0);
+    if (!pipeline->IsCompute() &&
+        (static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().hdr_targets & 1u)) {
+        hdr_draw_target = cb_descs[0].first;
+        // The native-HDR menu's values for the scene passes around the colour grade and the frame copy
+        // (hdr_scene.comp), read on this thread before those draws.
+        const auto* ps_pass = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        const u64 ps_hash = ps_pass ? ps_pass->pgm_hash : 0;
+        if (ps_hash == SpartanHdr::GradeLutProgram || ps_hash == SpartanHdr::FrameCopyProgram) {
+            const auto& s = SpartanSettings::Get();
+            const auto& hs = s.hdr_values;
+            namespace H = SpartanHdrSettings;
+            SceneTargets::HdrPassSettings pass{};
+            pass.strength = hs.Parsed(H::SceneGradeStrength);
+            pass.exposure = hs.Parsed(H::ColorGradeExposure);
+            pass.highlights = hs.Parsed(H::ColorGradeHighlights);
+            pass.shadows = hs.Parsed(H::ColorGradeShadows);
+            pass.contrast = hs.Parsed(H::ColorGradeContrast);
+            pass.saturation = hs.Parsed(H::ColorGradeSaturation);
+            pass.scaling = float(s.hdr_paper_white.load()) / SpartanSettings::HdrUiNits(s);
+            pass.gamma_correction = hs.Parsed(H::ToneMapGammaCorrection);
+            scene_targets->SetHdrPassSettings(pass);
+        }
+    }
+    // spartanport: the prerendered videos (docs/HDR.md): the YUV conversion's target is the video frame;
+    // a draw that samples it shows the video, at the size of the image it draws into.
+    video_target_size = {};
+    if (!pipeline->IsCompute() && cb_descs[0].first) {
+        const auto& target = texture_cache.GetImage(cb_descs[0].first);
+        // A depth-only pipeline has no fragment stage (null).
+        const auto* ps_video = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        if (ps_video && ps_video->pgm_hash == SpartanHdr::VideoConvertProgram) {
+            SpartanHdr::TagVideoFrame(target.info.guest_address);
+        }
+        video_target_size = vk::Extent2D{target.info.size.width, target.info.size.height};
+    }
     // spartanport: G-buffer passes sample material textures for a scene rendered below the output
     // size; the temporal upscaler restores the detail of the output's mip level (FSR guide:
     // log2(render / output)). Shadows, post-processing and UI keep the guest's bias.
@@ -3237,8 +3303,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     // SampleSceneProxies: bindings that may read a reduced scene proxy instead of the native
     // image (normalized sampling only; see Shader::ImageResource::needs_native).
     boost::container::small_vector<bool, 16> binding_proxy_ok;
+    // spartanport: also the native-HDR float scene targets (same size as the image: integer loads are fine).
     const bool sample_proxies = !SpartanToggle::Disabled(SpartanToggle::SampleSceneProxies) &&
-                                !on_helper && scene_targets->Reduced();
+                                !on_helper && (scene_targets->Reduced() || scene_targets->HasHdr());
 
     for (u32 image_index = 0; image_index < stage.images.size(); ++image_index) {
         const auto& image_desc = stage.images[image_index];
@@ -3291,7 +3358,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         }
 
         const bool proxy_candidate = sample_proxies && num_bindings == 1 &&
-                                     !image_desc.needs_native && !image_desc.is_written &&
+                                     (!image_desc.needs_native || !scene_targets->Reduced()) &&
+                                     !image_desc.is_written &&
                                      mip_fallback_mode == Shader::MipStorageFallbackMode::None;
 
         auto& desc_entry =
@@ -3405,11 +3473,38 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             const auto binding = image.binding;
 
             // spartanport: a proxied scene image sampled with normalized coordinates reads the proxy:
-            // no resample to the native size (the native image is not touched).
+            // no resample to the native size (the native image is not touched). Native HDR: the float
+            // scene target this draw renders into is read from a snapshot of its proxy.
+            // spartanport: the prerendered video frame, filtered and expanded as the video options say.
+            if (video_target_size.width && !is_storage && !binding.is_target && !binding.force_general &&
+                SpartanHdr::IsVideoFrame(image.info.guest_address)) {
+                const auto& hs = SpartanSettings::Get().hdr_values;
+                SceneTargets::VideoPassSettings video{};
+                video.upscaling = u32(std::lround(hs[SpartanHdrSettings::VideoUpscaling]));
+                // AutoHDR only where the result is kept: drawn into a float scene target.
+                video.auto_hdr = hs[SpartanHdrSettings::VideoAutoHDR] >= 0.5f && bool(hdr_draw_target);
+                video.peak_nits = hs.Parsed(SpartanHdrSettings::ToneMapVideoNits);
+                video.diffuse_nits = float(SpartanSettings::Get().hdr_paper_white.load());
+                video.gamma_correction = hs.Parsed(SpartanHdrSettings::ToneMapGammaCorrection);
+                if (const auto frame =
+                        scene_targets->VideoFrame(image_id, desc.view_info, video_target_size, video)) {
+                    image.usage.texture = 1u;
+                    image_infos.emplace_back(VK_NULL_HANDLE, frame->view, frame->layout);
+                    set_ok = false; // made anew for each draw: never memoized
+                    continue;
+                }
+            }
+            const bool hdr_feedback = binding.is_target && image_id == hdr_draw_target;
             if (binding_proxy_ok[binding_index] && !is_storage && !binding.force_general &&
-                !binding.is_target &&
+                (!binding.is_target || hdr_feedback) &&
                 !(upscaler->Enabled() && upscaler->RedirectsSampled(image_id))) {
-                if (const auto proxy = scene_targets->SampleProxy(image, desc.view_info)) {
+                const auto proxy =
+                    hdr_feedback ? scene_targets->HdrSnapshot(image_id, desc.view_info, stage.pgm_hash)
+                                 : scene_targets->SampleProxy(image, desc.view_info, stage.pgm_hash);
+                if (proxy) {
+                    if (hdr_feedback) {
+                        set_ok = false;
+                    }
                     image.usage.texture = 1u;
                     image_infos.emplace_back(VK_NULL_HANDLE, proxy->view, proxy->layout);
                     if (set_ok && binding_index < resolved.size()) {
@@ -3546,6 +3641,7 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
     std::memcpy(&sig.depth_control, &regs.depth_control, sizeof(u32));
     sig.depth_valid = regs.depth_buffer.DepthValid();
     sig.stencil_valid = regs.depth_buffer.StencilValid();
+    sig.hdr_targets = key.hdr_targets;
     return sig;
 }
 
@@ -3682,13 +3778,14 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             attachment_feedback_loop = false;
             push_data.scene_size = begin_memo.scene_size;
             target_scale = begin_memo.target_scale;
+            hdr_skip = false;
             return begin_memo.state;
         }
         ++begin_memo_misses;
     }
     begin_memo.valid = false;
     RenderState state = BeginRenderingFull(pipeline);
-    if (memo_on && !attachment_feedback_loop) {
+    if (memo_on && !attachment_feedback_loop && !hdr_skip) {
         // (is_clear of the depth attachment shares its bytes with has_depth.)
         bool clears = state.depth_stencil_attachment.depth_clear ||
                       state.depth_stencil_attachment.stencil_clear;
@@ -3706,6 +3803,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 
 RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     attachment_feedback_loop = false;
+    hdr_skip = false;
     // spartanport: frame analyzer census of this pass (sample counts and path, stencil, clears).
     const bool census_on = FrameCapture::Active();
     PassCensus::State census;
@@ -3720,7 +3818,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         scene_targets->EligibleScene(texture_cache.GetImage(db_desc.first))) scene_started = true;
     // A proxy attachment cannot represent MSAA or a feedback loop that reads the
     // same image through the guest's native descriptor during this draw.
-    bool reduced = scene_started && upscaler->RasterScaling() && key.num_samples == 1;
+    bool reduced = scene_started && upscaler->RasterScaling() && key.num_samples == 1 &&
+                   !key.hdr_targets; // spartanport: native-HDR float targets are native-size proxies
     // SPARTAN_SCENE_DEBUG=<file>: once the file exists, why the passes of one frame keep the
     // native size (see NoteFrameStart).
     const bool debug_pass = scene_debug_frame && scene_started;
@@ -3807,7 +3906,38 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         const bool is_clear = texture_cache.IsMetaCleared(col_buf.CmaskAddress(), slice);
         texture_cache.TouchMeta(col_buf.CmaskAddress(), slice, false);
 
-        if (reduced) {
+        // spartanport: native-HDR float scene targets (spartanport_hdr_targets.h). The pipeline was
+        // made for an RGBA16F first attachment exactly when this draw goes to the image's float proxy;
+        // the native image is then not touched (no transition: that would resolve and drop the proxy).
+        const u64 ps_hash = key.mrt_mask ? pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash : 0;
+        bool hdr_attach = false;
+        if (cb == 0 && (key.hdr_targets & 1u)) {
+            hdr_attach = scene_targets->HdrEligible(*image) && slice == 0 && mip == 0;
+            if (!hdr_attach) {
+                hdr_skip = true;
+                SpartanHdr::LogOnce(1,
+                                    "HDR: a draw made for a float scene target found an image that "
+                                    "cannot have one (not drawn)",
+                                    ps_hash);
+            }
+        } else if (cb == 0 && SpartanHdr::TargetsActive() && scene_targets->HdrEligible(*image)) {
+            // The scene resolve, the frame copy or the motion blur draws into its target: from the next
+            // pipeline selection on, such draws take its float proxy. This draw stays 8-bit.
+            const auto kind = SpartanHdr::TagsTarget(ps_hash);
+            if (kind != SpartanHdr::TargetKind::None) {
+                SpartanHdr::TagTarget(image->info.guest_address, image->info.size.width,
+                                      image->info.size.height, kind);
+            }
+        }
+        // (The bloom's draws into a motion blur target stay 8-bit by design.)
+        if (!hdr_attach && scene_targets->IsHdr(*image) &&
+            SpartanHdr::TargetKindOf(image->info.guest_address) == SpartanHdr::TargetKind::Scene) {
+            SpartanHdr::LogOnce(
+                2, "HDR: a draw into a float scene target stays 8-bit (its proxy is resolved and refilled)",
+                ps_hash);
+        }
+
+        if (reduced || hdr_attach) {
             // The native image is resolved lazily when a shader/copy actually reads it.
         } else if (image->binding.is_bound) {
             ASSERT_MSG(!image->binding.force_general,
@@ -3846,9 +3976,21 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             const auto target = scene_targets->Attachment(image_id, desc.view_info);
             attachment.image_view = target.view;
             attachment.image_layout = target.layout;
+        } else if (hdr_attach) {
+            const auto target = scene_targets->HdrAttachment(image_id);
+            attachment.image_view = target.view;
+            attachment.image_layout = target.layout;
+            if (key.color_buffers[0].num_format == AmdGpu::NumberFormat::Srgb && is_clear) {
+                // The float target holds what the 8-bit image would: an sRGB colour buffer's clear
+                // colour stored encoded.
+                for (u32 c = 0; c < 3; ++c) {
+                    attachment.clear_value[c] = std::bit_cast<u32>(
+                        SceneTargets::EncodeSrgb(std::bit_cast<float>(attachment.clear_value[c])));
+                }
+            }
         }
         image->usage.render_target = 1u;
-        if (cb == 0 && upscaler->Enabled()) {
+        if (cb == 0 && upscaler->Enabled() && !hdr_attach) {
             const auto& blend = key.blend_controls[0];
             const bool replaces_color = !blend.enable ||
                 (blend.color_src_factor == AmdGpu::BlendControl::BlendFactor::One &&

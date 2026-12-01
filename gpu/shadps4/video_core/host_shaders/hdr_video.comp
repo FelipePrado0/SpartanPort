@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: Copyright 2026 SpartanPort contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// spartanport: the prerendered videos (docs/HDR.md, SceneTargets::VideoFrame). The game decodes a video
+// frame, converts it to a 1920x1080 RGBA8 image (program c4ac8e54) and stretches that image over the
+// scene with a general textured-quad shader. When a video option is on, that quad samples this pass's
+// output instead of the frame:
+//   upscaling 0: the frame at its own size, as the game's bilinear stretch would read it;
+//             1: Lanczos-2 to the size the quad covers (4x4 taps, clamped to the nearest 2x2 texels so it
+//                cannot ring); 2: AMD FidelityFX FSR 1 EASU (fsr/ffx_fsr1.h, MIT) to that size;
+//   auto_hdr: RenoDX's UpscaleVideoPass (Video AutoHDR, peak at Video Brightness; hdr/renodx.glsl), only
+//             into a float scene target. 1.0 is Game Brightness, as the rest of the scene.
+// The frame is read through a UNORM view of its sRGB-encoded bytes, so both filters work on encoded values,
+// as FSR 1 asks for (perceptual space); the output keeps the frame's byte order (`bgr`).
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#define A_GPU 1
+#define A_GLSL 1
+#include "fsr/ffx_a.h"
+#include "hdr/renodx.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D frame_image;
+layout(binding = 1, rgba16f) uniform image2D output_image;
+layout(binding = 2) uniform sampler frame_sampler; // linear, clamp to edge
+
+layout(push_constant) uniform Push {
+    uint upscaling;
+    uint auto_hdr;
+    uint bgr;
+    float peak_nits;    // Video Brightness
+    float diffuse_nits; // Game Brightness
+    float gamma_correction;
+} push;
+
+#define FSR_EASU_F 1
+AF4 FsrEasuRF(AF2 p) { return textureGather(sampler2D(frame_image, frame_sampler), p, 0); }
+AF4 FsrEasuGF(AF2 p) { return textureGather(sampler2D(frame_image, frame_sampler), p, 1); }
+AF4 FsrEasuBF(AF2 p) { return textureGather(sampler2D(frame_image, frame_sampler), p, 2); }
+#include "fsr/ffx_fsr1.h"
+
+float lanczos2(float x) {
+    x = abs(x);
+    if (x < 1e-5) {
+        return 1.0;
+    }
+    if (x >= 2.0) {
+        return 0.0;
+    }
+    const float px = 3.14159265358979 * x;
+    return 2.0 * sin(px) * sin(px * 0.5) / (px * px);
+}
+
+vec4 video_lanczos(vec2 uv) {
+    const ivec2 size = textureSize(sampler2D(frame_image, frame_sampler), 0);
+    const vec2 p = uv * vec2(size) - 0.5;
+    const vec2 f = fract(p);
+    const ivec2 base = ivec2(floor(p)) - 1;
+    vec4 sum = vec4(0.0);
+    float weights = 0.0;
+    vec4 lo = vec4(1e9), hi = vec4(-1e9);
+    for (int j = 0; j < 4; ++j) {
+        const float wy = lanczos2(float(j - 1) - f.y);
+        for (int i = 0; i < 4; ++i) {
+            const vec4 t = texelFetch(sampler2D(frame_image, frame_sampler),
+                                      clamp(base + ivec2(i, j), ivec2(0), size - 1), 0);
+            const float w = lanczos2(float(i - 1) - f.x) * wy;
+            sum += t * w;
+            weights += w;
+            if (i >= 1 && i <= 2 && j >= 1 && j <= 2) {
+                lo = min(lo, t);
+                hi = max(hi, t);
+            }
+        }
+    }
+    return clamp(sum / weights, lo, hi);
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 out_size = imageSize(output_image);
+    if (any(greaterThanEqual(p, out_size))) {
+        return;
+    }
+    const vec2 uv = (vec2(p) + 0.5) / vec2(out_size);
+    vec4 color = texture(sampler2D(frame_image, frame_sampler), uv);
+    if (push.upscaling == 2u) {
+        const vec2 in_size = vec2(textureSize(sampler2D(frame_image, frame_sampler), 0));
+        AU4 con0, con1, con2, con3;
+        FsrEasuCon(con0, con1, con2, con3, in_size.x, in_size.y, in_size.x, in_size.y, float(out_size.x),
+                   float(out_size.y));
+        AF3 easu;
+        FsrEasuF(easu, AU2(p), con0, con1, con2, con3);
+        color.rgb = easu;
+    } else if (push.upscaling == 1u) {
+        color.rgb = video_lanczos(uv).rgb;
+    }
+    if (push.auto_hdr != 0u) {
+        const vec3 rgb = push.bgr != 0u ? color.bgr : color.rgb;
+        const vec3 hdr = renodx_upscale_video(clamp(rgb, 0.0, 1.0), push.peak_nits, push.diffuse_nits,
+                                              push.gamma_correction);
+        color.rgb = push.bgr != 0u ? hdr.bgr : hdr;
+    }
+    imageStore(output_image, p, color);
+}
