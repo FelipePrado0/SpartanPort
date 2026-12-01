@@ -1629,7 +1629,7 @@ void PipelineCache::StartDiskPrefetch() {
     for (u32 t = 0; t < num_threads; ++t) {
         disk_prefetch->threads.emplace_back([prefetch = disk_prefetch, shared_work, next_index,
                                              active_workers, total, started, t, num_threads](std::stop_token stop) {
-            Common::SetCurrentThreadName(fmt::format("spartanport:Prefetch{}", t));
+            Common::SetCurrentThreadName(fmt::format("spartanport:Prefetch{}", t).c_str());
             Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
             auto& db = Storage::DataBase::Instance();
             while (!stop.stop_requested()) {
