@@ -35,6 +35,8 @@ public:
     void Close();
     // spartanport: wait for queued and active writes; false if the timeout expires first.
     bool Flush(std::chrono::milliseconds timeout);
+    bool Flush(std::chrono::milliseconds timeout,
+               const std::function<bool(u32 done, u32 total)>& progress);
     [[nodiscard]] bool IsOpened() const {
         return opened;
     }
@@ -47,6 +49,8 @@ public:
 
     void Load(BlobType type, const std::string& name, std::vector<u8>& data);
     void Load(BlobType type, const std::string& name, std::vector<u32>& data);
+    /// spartanport: stream a blob into OS disk cache without heap allocations or file_size queries.
+    void Prefetch(BlobType type, const std::string& name);
 
     /// spartanport: `stop` returning true ends the walk early (background warm-up at exit).
     void ForEachBlob(BlobType type, const std::function<void(std::vector<u8>&& data)>& func,
