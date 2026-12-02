@@ -28,13 +28,18 @@ const VULKAN_LAYERS_DISABLE: (&str, &str) = (
 );
 
 /// What the launcher changes in its own environment before anything reads it: on Windows, the AMD
-/// switchable-graphics layer is disabled unless the player set the variable. The game and the
-/// probes inherit it.
+/// switchable-graphics layer is disabled unless the player set the variable; under RecompLauncher
+/// (`RECOMPLAUNCHER_DATA`) the data folder is the one it gives, unless `SPARTAN_DATA_DIR` is set.
+/// The game and the probes inherit it.
 pub fn start_up_environment(env: &mut IndexMap<String, String>, windows: bool) {
     if windows {
         let (key, value) = VULKAN_LAYERS_DISABLE;
         env.entry(key.to_string())
             .or_insert_with(|| value.to_string());
+    }
+    let given = |key: &str| env.get(key).filter(|value| !value.is_empty()).cloned();
+    if let (None, Some(data)) = (given("SPARTAN_DATA_DIR"), given("RECOMPLAUNCHER_DATA")) {
+        env.insert("SPARTAN_DATA_DIR".to_string(), data);
     }
 }
 
@@ -417,6 +422,24 @@ mod tests {
             start_up_environment(&mut env, windows);
             assert_eq!(env.get("SPARTAN_DATA_DIR"), None, "{windows}");
             assert_eq!(env.get("GOW3_DATA_DIR").map(String::as_str), Some("/old"));
+        }
+    }
+
+    #[test]
+    fn recomplauncher_data_is_the_data_folder_unless_one_is_set() {
+        for windows in [true, false] {
+            let mut env = variables(&[("RECOMPLAUNCHER_DATA", "/game/recompdata")]);
+            start_up_environment(&mut env, windows);
+            assert_eq!(env["SPARTAN_DATA_DIR"], "/game/recompdata", "{windows}");
+            let mut env = variables(&[
+                ("RECOMPLAUNCHER_DATA", "/game/recompdata"),
+                ("SPARTAN_DATA_DIR", "/mine"),
+            ]);
+            start_up_environment(&mut env, windows);
+            assert_eq!(env["SPARTAN_DATA_DIR"], "/mine", "{windows}");
+            let mut env = variables(&[("RECOMPLAUNCHER_DATA", "")]);
+            start_up_environment(&mut env, windows);
+            assert_eq!(env.get("SPARTAN_DATA_DIR"), None, "{windows}");
         }
     }
 

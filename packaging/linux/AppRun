@@ -7,7 +7,8 @@ here=$(dirname -- "$(readlink -f -- "$0")")
 share=$here/usr/share/spartanport
 
 export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export SPARTAN_DATA_DIR=${SPARTAN_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/spartanport}
+# RecompLauncher gives the game a data folder of its own (RECOMPLAUNCHER_DATA); SPARTAN_DATA_DIR still wins.
+export SPARTAN_DATA_DIR=${SPARTAN_DATA_DIR:-${RECOMPLAUNCHER_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/spartanport}}
 export SPARTAN_USER_DIR=${SPARTAN_USER_DIR:-$SPARTAN_DATA_DIR/user}
 mkdir -p "$SPARTAN_DATA_DIR" "$SPARTAN_USER_DIR"
 
