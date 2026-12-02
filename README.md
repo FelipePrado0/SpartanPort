@@ -264,6 +264,10 @@ The menu follows the launcher's language (see [Menu language](#menu-language)).
 The port folder is the one with `SpartanPort.exe`; `user\` is next to it. With a custom **Saves
 folder**, the saves and the log go there.
 
+Started from RecompLauncher, all of these are in the game's `recompdata` folder instead, on Windows
+and Linux (`SPARTAN_DATA_DIR` still wins when it is set). Saves from before stay in the old folder:
+copy `user\savedata` from there into `recompdata\user\` by hand.
+
 **GUI Scale:** choose **Auto (fits the screen)** (the default), **1x** or **1.5x** under
 **Advanced → Launcher**, then click **Save**. Text, controls and layout resize together, without
 changing game resolution. Auto follows the desktop scale the window system reports, lowered when
