@@ -12,7 +12,8 @@ added by the port (`src/dualsense.h`, `src/runtime_pad.c`).
 
 ## Extras: the in-game menu or `SPARTAN_DUALSENSE`
 
-Everything here needs a DualSense (SDL's PS5 gamepad type) and is on by default. While a
+Everything here needs a DualSense (SDL's PS5 gamepad type) and is on by default, except
+`triggers`, which starts off (`dualsense_triggers=1` turns it on). While a
 DualSense is connected, the in-game menu (Insert / R3+L2) shows a **DualSense** group under
 **Controller** with a switch for each one and the speaker gain; they are saved in `spartanport.ini`
 (`dualsense_speaker=1`, `dualsense_speaker_gain=4`, ...); a `0` turns one off.

@@ -230,7 +230,8 @@ struct Values {
     bool menu_confirm_swap_explicit{false};
     /// DualSense extras (src/dualsense.h), shown in the menu while a DualSense is connected.
     /// Live, except the speaker, which is taken when the game opens its audio ports at start.
-    std::atomic<bool> dualsense_triggers{true}, dualsense_hitflash{true}, dualsense_qte{true};
+    /// The trigger click starts off (#1376): a saved dualsense_triggers=1 keeps it on.
+    std::atomic<bool> dualsense_triggers{false}, dualsense_hitflash{true}, dualsense_qte{true};
     std::atomic<bool> dualsense_speaker{true}, dualsense_motion{true}, dualsense_gyroaim{true};
     /// The pad speaker's preamp gain, 0 to 7.
     std::atomic<int> dualsense_speaker_gain{4};

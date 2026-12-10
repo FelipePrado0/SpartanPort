@@ -310,6 +310,20 @@ int main() {
     assert(v.render_resolution == 4 && v.engine_fps == 240 && !v.deferred_readback && v.stale_readback);
     // FSR 1 left the menus in 2.2.0: a saved fsr1=1 (or SPARTAN_FSR1) no longer turns it on.
     assert(!v.fsr1 && !v.rcas && v.rcas_strength == 40 && v.frames_queued == 2);
+    // The DualSense trigger click starts off without the line (#1376); a saved 1 keeps it on.
+    assert(!v.dualsense_triggers && v.dualsense_hitflash && v.dualsense_qte);
+    {
+        const char* saved = "graphics-settings-test-triggers.ini";
+        std::ofstream(saved) << "dualsense_triggers=1\n";
+        SetEnvironment("SPARTAN_CONFIG", saved);
+        SpartanSettings::Load();
+        assert(v.dualsense_triggers);
+        std::ofstream(saved) << "dualsense_triggers=0\n";
+        SpartanSettings::Load();
+        assert(!v.dualsense_triggers);
+        std::remove(saved);
+        SetEnvironment("SPARTAN_CONFIG", path);
+    }
     SetEnvironment("SPARTAN_FSR1", "1");
     SpartanSettings::Load();
     assert(!v.fsr1);
