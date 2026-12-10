@@ -90,10 +90,12 @@ struct BuildStats {
     u32 stale_keys{};     ///< Pipeline keys naming a permutation nobody saved.
 };
 
-/// Joins recorded caches. Nothing on error, with the reason in error. Same input, same result.
+/// Joins recorded caches, and the entries of base when given, as if base's recordings were passed
+/// before the caches. Nothing on error, with the reason in error. Same input, same result.
 std::optional<Manifest> Build(const std::string& serial, const std::filesystem::path& game_dir,
                               std::span<const std::filesystem::path> caches,
-                              const Translator& translator, BuildStats& stats, std::string& error);
+                              const Translator& translator, BuildStats& stats, std::string& error,
+                              const Manifest* base = nullptr);
 
 std::vector<u8> Encode(const Manifest& manifest);
 

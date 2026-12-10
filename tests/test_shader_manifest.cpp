@@ -196,6 +196,36 @@ int main() {
     Manifest::BuildStats second_stats;
     assert(Manifest::Encode(*BuildFrom(game, {a, b}, second_stats, error, SameSpirv)) == bytes);
 
+    // A shipped list plus a new recording gives the list of both recordings, byte for byte.
+    Manifest::BuildStats base_stats;
+    const auto only_a = Manifest::Decode(
+        Manifest::Encode(*BuildFrom(game, {a}, base_stats, error, SameSpirv)));
+    assert(only_a);
+    const auto plus_b = Manifest::Build("TEST00000", game, std::vector<fs::path>{b}, SameSpirv,
+                                        base_stats, error, &*only_a);
+    assert(plus_b && Manifest::Encode(*plus_b) == bytes);
+    // An entry of the base keeps its priority even when a recording saved it in its title window;
+    // what only the recording has keeps the recording's.
+    auto game_only_a = *only_a;
+    for (auto& permutation : game_only_a.permutations) {
+        permutation.priority = Manifest::PriorityGame;
+    }
+    const auto keeps = Manifest::Build("TEST00000", game, std::vector<fs::path>{b}, SameSpirv,
+                                       base_stats, error, &game_only_a);
+    assert(keeps && keeps->permutations.size() == 3);
+    for (const auto& permutation : keeps->permutations) {
+        assert(permutation.priority == (permutation.program == 0 ? Manifest::PriorityGame
+                                                                  : Manifest::PriorityTitle));
+    }
+    // Nothing added, nothing changed.
+    const auto alone = Manifest::Build("TEST00000", game, {}, SameSpirv, base_stats, error, &*back);
+    assert(alone && Manifest::Encode(*alone) == bytes);
+    // A list made for another shader format is refused.
+    auto other_format = *back;
+    ++other_format.versions.meta;
+    assert(!Manifest::Build("TEST00000", game, {}, SameSpirv, base_stats, error, &other_format));
+    assert(error.find("another shader format") != std::string::npos);
+
     const auto payload_has_marker = [&] {
         Serialization::Archive ar;
         Serialization::Writer writer{ar};
