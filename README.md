@@ -265,9 +265,11 @@ The port folder is the one with `SpartanPort.exe`; `user\` is next to it. With a
 folder**, the saves and the log go there.
 
 Started from RecompLauncher, all of these are in the game's `recompdata` folder instead, on Windows
-and Linux (`SPARTAN_DATA_DIR` still wins when it is set). Saves from before stay in the old folder:
-copy `user\savedata` from there into `recompdata\user\` by hand. On Linux, an older RecompLauncher
-backup is restored the same way: copy its `savedata` folder into `recompdata/user/` by hand.
+and Linux (`SPARTAN_DATA_DIR` still wins when it is set). While `recompdata` has no saves yet,
+the saves from before (`user\savedata` and the trophies) are copied over once, with `settings.json`
+and `spartanport.ini` when `recompdata` has none of its own; the old folder is left as it is. On
+Linux, an older RecompLauncher backup is restored by hand: copy its `savedata` folder into
+`recompdata/user/`.
 
 **GUI Scale:** choose **Auto (fits the screen)** (the default), **1x** or **1.5x** under
 **Advanced → Launcher**, then click **Save**. Text, controls and layout resize together, without
