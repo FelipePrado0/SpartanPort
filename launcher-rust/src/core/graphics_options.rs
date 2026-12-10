@@ -460,15 +460,17 @@ const PRESET_SCALES: [f64; 6] = [1.0, 1.5, 1.7, 2.0, 3.0, 1.3];
 /// straight into the display buffer, before the upscaler can run, so it is 2 pixels short instead.
 /// Near 1920x1080 that is not enough: a scene that rounds up to 1920x1080 (width to 16, height to
 /// 8, 1918x1078 for one) played the pre-rendered cutscenes black (#1184), so 1920x1080 renders at
-/// 1904x1072, still 16:9. None for an unknown preset. The 640 wide floor is meant for landscape:
-/// a portrait output past 1.5x (1080x1920 at Balanced and above) hits it and renders wider than
-/// its shape, so the upscaler stretches it (beta, unfixed; the game's menus mirror this).
+/// 1904x1072, still 16:9. None for an unknown preset. The floor and ceiling swap axes for a
+/// portrait output, so it keeps its shape (360 wide at the smallest).
 pub fn upscale_render_size(preset: &str, output: (u32, u32)) -> Option<(u32, u32)> {
     let scale = *PRESET_SCALES.get(preset.trim().parse::<usize>().ok()?)?;
     let even = |value: f64| ((value / 2.0).round() * 2.0) as u32;
+    // The 640x360 floor and 7680x4320 ceiling follow the output's orientation.
+    let ((min_w, min_h), (max_w, max_h)) =
+        if output.0 >= output.1 { ((640, 360), (7680, 4320)) } else { ((360, 360), (4320, 7680)) };
     let size = (
-        even(f64::from(output.0) / scale).clamp(640, 7680),
-        even(f64::from(output.1) / scale).clamp(360, 4320),
+        even(f64::from(output.0) / scale).clamp(min_w, max_w),
+        even(f64::from(output.1) / scale).clamp(min_h, max_h),
     );
     if size == (1920, 1080) {
         return Some((1904, 1072));

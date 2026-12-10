@@ -420,6 +420,14 @@ class SteamDeckTest(unittest.TestCase):
         self.assertIsNone(g.upscale_render_size(9, (1920, 1080)))
         self.assertIsNone(g.upscale_render_size('x', (1920, 1080)))
 
+    def test_upscale_render_size_matches_the_shared_table(self):
+        # tests/upscale_render_sizes.txt: the launcher (Rust) and the game's menus (C++) read it too.
+        table = Path(__file__).with_name('upscale_render_sizes.txt').read_text().splitlines()
+        rows = [list(map(int, line.split())) for line in table if line.strip() and not line.startswith('#')]
+        self.assertGreaterEqual(len(rows), 10)
+        for preset, ow, oh, rw, rh in rows:
+            self.assertEqual(g.upscale_render_size(preset, (ow, oh)), (rw, rh), (preset, ow, oh))
+
     def test_upscale_render_size_goes_above_the_games_1080p(self):
         self.assertEqual(g.upscale_render_size(5, (2560, 1440)), (1970, 1108))
         self.assertEqual(g.upscale_render_size(1, (3840, 2160)), (2560, 1440))

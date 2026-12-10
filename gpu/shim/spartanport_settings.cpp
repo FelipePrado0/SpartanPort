@@ -660,7 +660,10 @@ float PresetScale(int preset) {
 std::pair<int, int> UpscaleRenderSize(int preset, int width, int height) {
     const double scale = PresetScale(preset);
     const auto even = [](double value) { return int(std::round(value / 2.0) * 2.0); };
-    const int w = std::clamp(even(width / scale), 640, 7680), h = std::clamp(even(height / scale), 360, 4320);
+    // The floor and ceiling swap axes for a portrait output, so it keeps its shape.
+    const bool landscape = width >= height;
+    const int w = std::clamp(even(width / scale), landscape ? 640 : 360, landscape ? 7680 : 4320);
+    const int h = std::clamp(even(height / scale), 360, landscape ? 4320 : 7680);
     // Near 1920x1080 a scene rounding up to it played the pre-rendered cutscenes black (#1184).
     if (w == 1920 && h == 1080) return {1904, 1072};
     if (w == width && h == height) return {w - 2, h - 2};

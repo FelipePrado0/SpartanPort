@@ -119,11 +119,14 @@ def upscale_render_size(preset, output):
     except (ValueError, TypeError, IndexError):
         return None
     even = lambda value: 2 * round(value / 2)
-    size = (min(max(even(output[0] / scale), 640), 7680), min(max(even(output[1] / scale), 360), 4320))
+    (min_w, min_h), (max_w, max_h) = ((640, 360), (7680, 4320)) if output[0] >= output[1] else ((360, 360), (4320, 7680))
+    size = (min(max(even(output[0] / scale), min_w), max_w), min(max(even(output[1] / scale), min_h), max_h))
     if size == SIZES['native']:
         size = (1904, 1072)  # a scene rounding up to 1920x1080 played cutscenes black (#1184)
     elif size == tuple(output):
         size = (size[0] - 2, size[1] - 2)
+    elif size[1] == 480:
+        size = (size[0], 478)  # at this height the game shows a third of the frame, zoomed in
     return size
 
 
