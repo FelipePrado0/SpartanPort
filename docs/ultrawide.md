@@ -90,6 +90,19 @@ There is no room for a multiplication in place. Each of the four sites becomes a
 multiplies by `k` and jumps back), and a ninth pad holds the constant `k`. Every site and pad is found
 by a signature (`Pattern`/`At`) like the built-in patches; a build that does not match skips the patch.
 
+## Field of view scale (`fov_scale`)
+
+`fov_scale` in `spartanport.ini` (percent, 50 to 150, default 100; the environment variable `SPARTAN_FOV_SCALE`
+overrides it and also takes `1.1`) **multiplies** the factor `k` of the ultrawide sizes: the entry's own
+`(WIDTH/HEIGHT) / (16/9)` stays and the scale goes on top, so 110 widens the view by 10% of the tangent, both
+horizontally and vertically. It is applied while the patches are compiled, so it takes effect **when the game
+starts** (`scripts/patches.py`, `--fov-scale`, called by `run.py`). It only acts on entries that have camera caves
+(the sizes wider than 16:9); 16:9 and 16:10 sizes have no `k` to scale. The built-in Rust launcher compiles the
+patches itself and has to read the same key and apply the same product to the `K` constant (the 4 bytes of the line
+the `Target Name="K"` points at); until it does, only starts through `run.py` (for example the menu's Apply and
+restart) honour it. For any size, including 16:9, `python tools/make_ultrawide_patch.py ... --fov-scale 1.1`
+writes an entry with `k` multiplied (on a size not wider than 16:9 the scale alone is `k` and the caves are added).
+
 ## Other resolutions
 
 `tools/make_ultrawide_patch.py` writes the entries of the mod (it needs the 6e72 `eboot.bin` and capstone):

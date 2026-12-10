@@ -325,6 +325,7 @@ def main():
         run_script('patches.py', '--out', out, '--extra', env.get('SPARTAN_PATCHES', ''), '--game-dir', game,
                    '--patches-dir', env.get('SPARTAN_PATCHES_DIR', data / 'patches'),
                    '--patches-config', env.get('SPARTAN_PATCHES_CONFIG', data / 'patches.json'),
+                   '--fov-scale', graphics_options.fov_scale(graphics_options.read_ini(env['SPARTAN_CONFIG']), env),
                    *[arg for f in mod_patch_files for arg in ('--mod-patches', f)])
         if profile:
             # Only the patches found in this eboot.bin count: a frame rate patch that was skipped

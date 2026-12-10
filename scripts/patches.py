@@ -124,12 +124,28 @@ def encode(line):
     raise ValueError(f'unsupported patch type {kind!r}')
 
 
-def compile_patches(xml, names, app_version, segments, image=None, skipped=None):
+FOV_SCALE_MIN, FOV_SCALE_MAX = 0.5, 1.5
+
+
+def clamp_fov_scale(scale):
+    """The scale kept within FOV_SCALE_MIN..FOV_SCALE_MAX; NaN is no change."""
+    return 1.0 if scale!=scale else min(max(scale,FOV_SCALE_MIN),FOV_SCALE_MAX)
+
+
+def scaled_fov_constant(data, scale):
+    """The 4 bytes of the field of view factor k (an ultrawide entry's Target "K") times the player's scale,
+    rounded to a float32 like the original. The ultrawide's own k = (WIDTH/HEIGHT) / (16/9) stays in it."""
+    if len(data)!=4: raise ValueError('the field of view constant is not a float32')
+    return struct.pack('<f',struct.unpack('<f',data)[0]*clamp_fov_scale(scale))
+
+
+def compile_patches(xml, names, app_version, segments, image=None, skipped=None, fov_scale=1.0):
     """Writes of the named patches. With the game's image, each site is found by its signature
     (any build); without it, at the reference build's Address. A Line with a Target writes at that
     Target instead: data the code points to, such as a .bss variable (no bytes of its own to find).
     A patch whose sites are not all found is left out whole, with the reason in skipped[name].
-    app_version None: any version."""
+    app_version None: any version. fov_scale: multiplies the field of view factor k of an entry that has
+    one (the camera caves of the ultrawide sizes, Target "K"); the other entries have no such factor."""
     found={}
     for meta in ET.parse(xml).getroot().iter('Metadata'):
         if meta.get('Name') in names and app_version in (None,meta.get('AppVer')) and meta.get('AppElf','eboot.bin')=='eboot.bin':
@@ -149,8 +165,10 @@ def compile_patches(xml, names, app_version, segments, image=None, skipped=None)
             if skipped is None: raise ValueError(f'{name}: {error}')
             skipped[name]=str(error)
             continue
-        for line,offset in zip(lines,sites):
+        fov_line=next((int(t.get('Line')) for t in found[name].iter('Target') if t.get('Name')=='K' and t.get('Line')),None)
+        for index,(line,offset) in enumerate(zip(lines,sites)):
             data=fill(line.get('Value'),offset,targets) if '{' in line.get('Value','') else encode(line)
+            if index==fov_line and fov_scale!=1.0: data=scaled_fov_constant(data,fov_scale)
             if not any(start<=offset and offset+len(data)<=end for start,end in segments):
                 raise ValueError(f'{name}: address {offset+EBOOT_BASE:#x} is outside the eboot')
             writes.append((offset,data))
@@ -394,6 +412,8 @@ def main():
     p.add_argument('--mod-patches',type=Path,action='append',default=[],
                    help='patch file of an enabled mod (repeat; in load order)')
     p.add_argument('--extra',default='',help='additional patch names, separated by ";"')
+    p.add_argument('--fov-scale',type=float,default=1.0,
+                   help='multiplies the field of view of the ultrawide sizes (%s to %s; spartanport.ini fov_scale)'%(FOV_SCALE_MIN,FOV_SCALE_MAX))
     p.add_argument('--out',type=Path,default=Path(__file__).resolve().parent.parent/'out')
     p.add_argument('--game-dir',type=Path,default=Path(os.environ.get('SPARTAN_GAME_DIR','../CUSA01623')))
     a=p.parse_args()
@@ -412,7 +432,8 @@ def main():
     elf=(a.out/'eboot.elf').read_bytes()
     segments=eboot_segments(elf)
     skipped={}
-    writes=compile_patches(xml,names,None,segments,eboot_image(elf),skipped)
+    writes=compile_patches(xml,names,None,segments,eboot_image(elf),skipped,a.fov_scale)
+    if a.fov_scale!=1.0: print(f'Patches: field of view x{clamp_fov_scale(a.fov_scale):g} (ultrawide sizes only)')
     for name,reason in skipped.items():
         print(f'Patches: {name} skipped ({reason} in this eboot.bin)')
     if a.patches_dir and sha==REFERENCE_SHA256:

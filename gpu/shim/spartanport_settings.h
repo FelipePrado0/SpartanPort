@@ -196,6 +196,9 @@ struct Values {
     std::atomic<int> picture_brightness{SpartanGraphics::PictureBrightnessNeutral};
     std::atomic<int> picture_contrast{SpartanGraphics::PictureContrastNeutral};
     std::atomic<int> picture_gamma{SpartanGraphics::PictureGammaNeutral};
+    /// Field of view multiplier of the ultrawide sizes, percent (fov_scale). The game does not read it: it is
+    /// kept so Save() does not drop it, and scripts/patches.py applies it at the next start.
+    std::atomic<int> fov_scale{SpartanGraphics::FovScaleNeutral};
     /// Colour strength (picture_saturation, percent; 100 as made). Live, SDR only.
     std::atomic<int> picture_saturation{SpartanGraphics::PictureSaturationNeutral};
     /// HDR output's paper white and peak, in nits (SpartanGraphics::Hdr*; ini keys hdr_paper_white,

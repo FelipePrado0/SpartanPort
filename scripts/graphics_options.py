@@ -306,6 +306,20 @@ def applied_engine_fps(names):
     return max((int(n.split(' - ')[1].split()[0]) for n in names if n.startswith(f'{FPS_PREFIX} - ')), default=60)
 
 
+def fov_scale(ini, environment):
+    """The player's field of view multiplier (spartanport.ini fov_scale, or SPARTAN_FOV_SCALE: percent \"110\" or
+    plain \"1.1\"), 1.0 when unset or not a number. Applied to the ultrawide sizes' k at the next start
+    (scripts/patches.py); patches.clamp_fov_scale bounds it."""
+    text = (environment.get('SPARTAN_FOV_SCALE') or ini.get('fov_scale') or '').strip()
+    try:
+        value = float(text)
+    except ValueError:
+        return 1.0
+    if not math.isfinite(value) or value <= 0:
+        return 1.0
+    return value / 100 if value >= 10 else value
+
+
 def environment(options):
     return {'SPARTAN_DEFERRED_READBACK': options['deferred_readback'],
             'SPARTAN_STALE_READBACK': options['stale_readback'],

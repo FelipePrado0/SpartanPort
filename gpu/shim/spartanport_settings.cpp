@@ -162,6 +162,9 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.picture_saturation = value.empty() ? SpartanGraphics::PictureSaturationNeutral
                                              : std::clamp(i, SpartanGraphics::PictureSaturationMin,
                                                           SpartanGraphics::PictureSaturationMax);
+    } else if (key == "fov_scale") {
+        v.fov_scale = value.empty() ? SpartanGraphics::FovScaleNeutral
+                                    : std::clamp(i, SpartanGraphics::FovScaleMin, SpartanGraphics::FovScaleMax);
     } else if (key == "picture_gamma") {
         v.picture_gamma = SpartanGraphics::ParsePictureGamma(value);
     } else if (key == "hdr_paper_white") {
@@ -361,6 +364,7 @@ void Load() {
         {"SPARTAN_FREE_CAMERA", "free_camera"},
         {"SPARTAN_PICTURE_BRIGHTNESS", "picture_brightness"}, {"SPARTAN_PICTURE_CONTRAST", "picture_contrast"},
         {"SPARTAN_PICTURE_GAMMA", "picture_gamma"}, {"SPARTAN_PICTURE_SATURATION", "picture_saturation"},
+        {"SPARTAN_FOV_SCALE", "fov_scale"},
         {"SPARTAN_HDR_PAPER_WHITE", "hdr_paper_white"}, {"SPARTAN_HDR_PEAK", "hdr_peak"},
         {"SPARTAN_HDR_AUTO", "hdr_auto"}, {"SPARTAN_HDR_NATIVE", "hdr_native"},
         {"SPARTAN_MONITOR", "monitor"}, {"SPARTAN_HDR", "hdr"},
@@ -613,6 +617,7 @@ void Save() {
     std::fprintf(file, "picture_brightness=%d\npicture_contrast=%d\npicture_gamma=%d\npicture_saturation=%d\n",
                  v.picture_brightness.load(), v.picture_contrast.load(), v.picture_gamma.load(),
                  v.picture_saturation.load());
+    std::fprintf(file, "fov_scale=%d\n", v.fov_scale.load());
     std::fprintf(file, "hdr_paper_white=%d\nhdr_peak=%d\nhdr_auto=%d\nhdr_native=%d\n", v.hdr_paper_white.load(),
                  v.hdr_peak.load(), int(v.hdr_auto.load()), int(v.hdr_native.load()));
     for (std::size_t h = 0; h < SpartanHdrSettings::Count; ++h) {

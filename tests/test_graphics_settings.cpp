@@ -1,5 +1,6 @@
 // spartanport.ini graphics keys (spartanport_settings.cpp, spartanport_graphics.h).
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -273,6 +274,12 @@ int main() {
     assert(G::PictureNeutral(0, 100, 220, 100) && !G::PictureNeutral(1, 100, 220, 100) &&
            !G::PictureNeutral(0, 99, 220, 100) && !G::PictureNeutral(0, 100, 240, 100) &&
            !G::PictureNeutral(0, 100, 220, 99) && !G::PictureNeutral(0, 100, 220, 101));
+    // Field of view scale: the ultrawide k times the player's, clamped.
+    assert(G::FovScale(100) == 1.0f && G::FovScale(110) == 1.1f && G::FovScale(0) == 0.5f && G::FovScale(900) == 1.5f);
+    assert(std::fabs(G::FovFactor(3440, 1440, 100) - 1.34375) < 1e-12);  // 21.5:9 at 16:9's height: the shape's k
+    assert(std::fabs(G::FovFactor(3440, 1440, 110) - 1.34375 * double(1.1f)) < 1e-12);
+    assert(std::fabs(G::FovFactor(1920, 1080, 100) - 1.0) < 1e-12);
+    assert(std::fabs(G::FovFactor(5120, 1440, 50) - 2.0 * 0.5) < 1e-12);
     assert(G::PictureSaturation(100) == 1.0f && G::PictureSaturation(0) == 0.0f && G::PictureSaturation(200) == 2.0f);
     assert(G::PictureSaturation(-5) == 0.0f && G::PictureSaturation(900) == 2.0f && G::PictureSaturation(50) == 0.5f);
     assert(G::PicturePower(220) == 1.0f && G::PicturePower(180) == 180.0f / 220.0f && G::PicturePower(280) == 280.0f / 220.0f);
@@ -540,6 +547,38 @@ int main() {
         assert(v.picture_brightness == 10 && v.picture_contrast == 90 && v.picture_gamma == 260);
         assert(v.picture_saturation == 40);
         SetEnvironment("SPARTAN_PICTURE_SATURATION", "");
+        // fov_scale: neutral by default, clamped, kept by Save(), settable by the environment.
+        assert(v.fov_scale == 100);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=115\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 115);
+        SpartanSettings::Save();
+        assert(Read(path).find("fov_scale=115\n") != std::string::npos);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=900\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 150);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=0\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 50);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 100);
+        SetEnvironment("SPARTAN_FOV_SCALE", "120");
+        SpartanSettings::Load();
+        assert(v.fov_scale == 120);
+        SetEnvironment("SPARTAN_FOV_SCALE", "");
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "");
