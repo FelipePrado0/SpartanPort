@@ -12,11 +12,15 @@ use crate::core::options::{
     ANISOTROPY, ANTI_ALIASING, DISPLAY_MODES, FRAME_GENERATION, PRESETS, UPSCALERS,
 };
 use crate::ui::app::{Message, State};
+use crate::ui::pages::controls::ini_number;
 use crate::ui::theme;
-use crate::ui::widgets::{checkbox, choice_pairs, row, section, select, select_pairs};
+use crate::ui::widgets::{checkbox, choice_pairs, row, section, select, select_pairs, slider};
 
 /// The hint of the Anti-aliasing row: FXAA / SMAA here, and the port's own TAA under Upscaler.
 pub const AA_HINT: &str = "Smooths jagged edges. FXAA is cheap and a little soft; SMAA keeps the picture sharper and costs a bit more. Both also touch the HUD slightly. For temporal anti-aliasing at native resolution choose TAA under Upscaler (Native AA preset): the port's own, tuned for this game. Its default values are the optimized ones, and every setting can be adjusted to your taste in the in-game menu (Insert / R3+L2) > Image. Use TAA with this set to Off.";
+
+/// The hint of the Field of view row.
+pub const FOV_HINT: &str = "Multiplies the field of view of the ultrawide render sizes; 100% is the game's own. Also in the in-game menu (Insert / R3+L2) > Image.";
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let lang = state.lang.as_str();
@@ -64,6 +68,8 @@ pub fn view(state: &State) -> Element<'_, Message> {
         tr(lang, "Anisotropic filtering"),
         tr(lang, "restart")
     );
+
+    let fov_label = format!("{}  ·  {}", tr(lang, "Field of view"), tr(lang, "restart"));
 
     let shots = button(text(tr(lang, "Open the screenshots folder")))
         .style(theme::button_flat)
@@ -159,6 +165,12 @@ pub fn view(state: &State) -> Element<'_, Message> {
             &tr(lang, "Anti-aliasing"),
             select("anti_aliasing", ANTI_ALIASING, &ini("anti_aliasing"), lang),
             Some(&hint(AA_HINT)),
+        ),
+        row(
+            state.rtl,
+            &fov_label,
+            slider("fov_scale", 50.0, 150.0, "%", ini_number(state, "fov_scale")),
+            Some(&hint(FOV_HINT)),
         ),
         section(state.rtl, &tr(lang, "Textures")),
         row(
