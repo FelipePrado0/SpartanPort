@@ -378,13 +378,14 @@ int main() {
         // ones and keep their names through a load and a save; repeated or built-in names are not added twice.
         SetEnvironment("SPARTAN_EXTRA_RESOLUTIONS", "3840x1080;2880x1200;;2880x1200;4K;3440x1440");
         const auto names = G::ResolutionNames();
-        assert(names.size() == 28 && names[25] == "8K" && names[26] == "3840x1080" && names[27] == "2880x1200");
+        assert(names.size() == 31 && names[25] == "8K" && names[28] == "1080x1440" && names[29] == "3840x1080" &&
+               names[30] == "2880x1200");
         {
             std::ofstream out(path);
             out << "render_resolution=2880x1200\n";
         }
         SpartanSettings::Load();
-        assert(v.render_resolution == 27);
+        assert(v.render_resolution == 30);
         SpartanSettings::Save();
         assert(Read(path).find("render_resolution=2880x1200\n") != std::string::npos);
         SetEnvironment("SPARTAN_EXTRA_RESOLUTIONS", "");  // the mod is off: its resolution is unknown, so native
@@ -579,6 +580,38 @@ int main() {
         SpartanSettings::Load();
         assert(v.fov_scale == 120);
         SetEnvironment("SPARTAN_FOV_SCALE", "");
+        // A change of fov_scale needs a restart (the launcher's patch compiler reads it).
+        {
+            std::ofstream out(path);
+            out << "fov_scale=100\n";
+        }
+        SpartanSettings::Load();
+        assert(!SpartanSettings::GraphicsNeedRestart());
+        v.fov_scale = 120;
+        assert(SpartanSettings::GraphicsNeedRestart());
+        v.fov_scale = 100;
+        assert(!SpartanSettings::GraphicsNeedRestart());
+        // hud_hidden (F7): false when the ini lacks it, kept by Save(), read back.
+        {
+            std::ofstream out(path);
+            out << "show_fps=1\n";
+        }
+        SpartanSettings::Load();
+        assert(!v.hud_hidden);
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_hidden=0\n") != std::string::npos);
+        v.hud_hidden = true;
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_hidden=1\n") != std::string::npos);
+        v.hud_hidden = false;
+        SpartanSettings::Load();
+        assert(v.hud_hidden);
+        {
+            std::ofstream out(path);
+            out << "hud_hidden=0\n";
+        }
+        SpartanSettings::Load();
+        assert(!v.hud_hidden);
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "");
@@ -991,6 +1024,17 @@ int main() {
     v.rcas = false;
     assert(std::string(text(0xf93)) == "-" && v.rcas_strength == 0);
     assert(spartanportgpu_native_setting(0xfc8) == 0);
+    // Pause menu, Graphics row 9, Field of View: 0xf79 reads, 0xf89 / 0xf99 step by 5 and stop at 50 and 150.
+    v.fov_scale = 100;
+    assert(std::string(text(0xf79)) == "100%" && v.fov_scale == 100);
+    assert(std::string(text(0xf99)) == "105%" && v.fov_scale == 105);
+    assert(std::string(text(0xf89)) == "100%" && std::string(text(0xf89)) == "95%" && v.fov_scale == 95);
+    assert(Read(path).find("fov_scale=95\n") != std::string::npos);
+    v.fov_scale = 148;
+    assert(std::string(text(0xf99)) == "150%" && std::string(text(0xf99)) == "150%" && v.fov_scale == 150);
+    v.fov_scale = 52;
+    assert(std::string(text(0xf89)) == "50%" && std::string(text(0xf89)) == "50%" && v.fov_scale == 50);
+    v.fov_scale = 130;
     v.fps_limit = 144;
     v.engine_fps = 180;
     v.render_resolution = 4;
@@ -1002,6 +1046,7 @@ int main() {
     assert(v.frames_queued == 1 && v.async_shaders && v.rcas && v.rcas_strength == 75);
     assert(v.fps_limit == 144 && v.engine_fps == 180 && v.render_resolution == 4 && !v.vsync);
     assert(v.anisotropy == 0 && v.cheats[0] && v.damage_dealt == 2.0f);
+    assert(v.fov_scale == 100);
     v.rcas_strength = 0;
     SpartanSettings::Load();
     assert(v.rcas_strength == 75 && v.async_shaders && v.frames_queued == 1 && v.rcas);

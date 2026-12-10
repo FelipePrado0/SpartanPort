@@ -45,7 +45,7 @@ use crate::core::python::python_json;
 use crate::runner::glyphs::{entries, Entry};
 
 /// Of the patch: a change rebuilds the cached copy.
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 27;
 pub const WAD: &str = "EXEC/WAD/PS4_LE/R_UI.WAD";
 
 /// The Exit to Desktop row's text in one language.
@@ -280,7 +280,7 @@ fn control_change(index: usize, direction: i32) -> usize {
 struct Texts {
     /// The Graphics Settings page: its title, its nine controls, Restore Defaults and Apply.
     graphics_title: &'static str,
-    graphics_names: [&'static str; 11],
+    graphics_names: [&'static str; 12],
     /// The question Restore Defaults asks, and its answers.
     restore_graphics: &'static str,
     yes_no: [&'static str; 2],
@@ -308,6 +308,7 @@ static ENGLISH: Texts = Texts {
         "Shadows",
         "Motion Blur",
         "Bloom",
+        "Field of View (Restart)",
         "Restore Graphics Defaults",
         "Apply and Restart",
     ],
@@ -355,6 +356,7 @@ static PORTUGUESE: Texts = Texts {
         "Sombras",
         "Desfoque de movimento",
         "Bloom",
+        "Campo de visão (reiniciar)",
         "Restaurar padrões gráficos",
         "Aplicar e reiniciar",
     ],
@@ -1718,7 +1720,7 @@ impl Emitter<'_, '_> {
                 .ok_or_else(|| script("list index out of range"))?;
             self.string(name.as_bytes())?;
             self.assign(1 + slot)?;
-            if row < 9 {
+            if row < 10 {
                 let read = match change {
                     Some(change) if selected == Some(row) => change,
                     _ => 0xf70 + row,
@@ -1733,7 +1735,7 @@ impl Emitter<'_, '_> {
             self.slider(3, Some(0xfa3))?;
         }
         self.bars(first == 0, &[3])?;
-        self.scrollbar(13, first, 11, 8)
+        self.scrollbar(13, first, 12, 8)
     }
 
     fn selection(
@@ -1986,8 +1988,8 @@ fn kept_labels(
 }
 
 /// The Graphics Settings controls that move left and right (Frames Queued, Sharpening Strength,
-/// Anisotropic Filtering, Texture Quality); the others toggle.
-const SLIDING_GRAPHICS: [usize; 4] = [0, 3, 4, 5];
+/// Anisotropic Filtering, Texture Quality, Field of View); the others toggle.
+const SLIDING_GRAPHICS: [usize; 5] = [0, 3, 4, 5, 9];
 
 /// Native Options > Graphics Settings and Options > Cheats > Multipliers, and the port's display
 /// and control settings after the game's rows of Display and Controls (both pages scroll), sharing
@@ -2057,7 +2059,7 @@ pub fn native_cheats(
         link(),
     ));
     specs.push(Spec::new("NativeGraphics", "pause", back()));
-    for i in 0..9 {
+    for i in 0..10 {
         let events = if SLIDING_GRAPHICS.contains(&i) {
             vec![left.clone(), right.clone(), up.clone(), down.clone()]
         } else {
@@ -2331,11 +2333,12 @@ pub fn native_cheats(
         }
     }
 
-    // Graphics Settings: nine controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i
-    // change them; Texture Quality, Shadows, Motion Blur and Bloom apply live), Restore Defaults
+    // Graphics Settings: ten controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i
+    // change them; Texture Quality, Shadows, Motion Blur and Bloom apply live, Field of View
+    // waits for a restart), Restore Defaults
     // behind a Yes/No question (0xfb0 restores) and Apply and Restart, which asks only when a
     // change waits for a restart (0xfc9); eight rows show at a time.
-    let graphics_rows: Vec<String> = (0..9)
+    let graphics_rows: Vec<String> = (0..10)
         .map(|i| format!("NativeGraphic{i}"))
         .chain(["NativeGraphicsReset", "NativeGraphicsApply"].map(String::from))
         .collect();
@@ -2383,7 +2386,7 @@ pub fn native_cheats(
         e.end();
         let targets = new_states(rows);
         for (index, name) in rows.iter().enumerate() {
-            let control = graphics && index < 9;
+            let control = graphics && index < 10;
             let first = index.saturating_sub(7);
             if graphics {
                 e.begin(name, "entry");
@@ -4628,24 +4631,48 @@ mod tests {
     }
 
     #[test]
+    fn graphics_field_of_view_steps_by_builtins_and_is_in_both_languages() {
+        for (language, label) in [
+            ("en", "Field of View (Restart)"),
+            ("pt", "Campo de visão (reiniciar)"),
+        ] {
+            let data = native(language);
+            let s = Script::parse(&data).unwrap();
+            assert!(SLIDING_GRAPHICS.contains(&9));
+            let row = s.one("NativeGraphic9").unwrap();
+            assert!(calls(&block(&s, row, 1, None)).contains(&0xf79));
+            let left = calls(&block(&s, row, 3, Some(&[0xe6, 0xf2])));
+            let right = calls(&block(&s, row, 3, Some(&[0xe2, 0xee])));
+            assert!(left.contains(&0xf89) && !left.contains(&0xf99));
+            assert!(right.contains(&0xf99) && !right.contains(&0xf89));
+            // The page shows rows 2 to 9 here: Field of View is the eighth, local 8.
+            // The script keeps the text as UTF-8 bytes, which `string` reads one char per byte.
+            let stored: String = label.bytes().map(char::from).collect();
+            assert_eq!(assignments(&s, &block(&s, row, 1, None))[&8], stored);
+        }
+    }
+
+    #[test]
     fn graphics_scrolls_and_hides_the_slider_and_its_scrollbar() {
         let data = native("en");
         let s = Script::parse(&data).unwrap();
         let entry = |name: &str| block(&s, s.one(name).unwrap(), 1, None);
-        // The eight first rows fit; Bloom, Restore Defaults and Apply scroll the page by one row
-        // each.
+        // The eight first rows fit; Bloom, Field of View, Restore Defaults and Apply scroll the
+        // page by one row each.
         let tops = [
             "Frames Queued",
             "Async Shader Compilation",
             "RCAS Sharpening",
             "Sharpening Strength",
+            "Anisotropic Filtering",
         ];
         for (name, first) in [
             ("NativeGraphic0", 0),
             ("NativeGraphic7", 0),
             ("NativeGraphic8", 1),
-            ("NativeGraphicsReset", 2),
-            ("NativeGraphicsApply", 3),
+            ("NativeGraphic9", 2),
+            ("NativeGraphicsReset", 3),
+            ("NativeGraphicsApply", 4),
         ] {
             let code = entry(name);
             let shown = assignments(&s, &code);
@@ -4672,7 +4699,7 @@ mod tests {
         let names = ["NativeGraphics", "NativeGraphicsReset"]
             .map(String::from)
             .into_iter()
-            .chain((0..9).map(|i| format!("NativeGraphic{i}")));
+            .chain((0..10).map(|i| format!("NativeGraphic{i}")));
         for name in names {
             let record = s.one(&name).unwrap();
             for b in Script::blocks(record) {

@@ -405,6 +405,35 @@ pub fn applied_engine_fps(names: &[String]) -> u32 {
         .unwrap_or(DEFAULT_VBLANK_HZ)
 }
 
+/// The player's field of view multiplier from `ini` (`fov_scale`) or `environment`
+/// (`SPARTAN_FOV_SCALE`, which wins): percent `110` or plain `1.1`; 1.0 when unset or not a number.
+/// As `graphics_options.fov_scale` of the Python; `patches::clamp_fov_scale` bounds it.
+pub fn fov_scale_from(
+    ini: &IndexMap<String, String>,
+    environment: &IndexMap<String, String>,
+) -> f64 {
+    let text = environment
+        .get("SPARTAN_FOV_SCALE")
+        .filter(|text| !text.is_empty())
+        .or_else(|| ini.get("fov_scale"))
+        .map_or("", |text| text.trim());
+    match text.parse::<f64>() {
+        Ok(value) if value.is_finite() && value > 0.0 => {
+            if value >= 10.0 {
+                value / 100.0
+            } else {
+                value
+            }
+        }
+        _ => 1.0,
+    }
+}
+
+/// `fov_scale_from` for the keys of the ini file at `config`.
+pub fn fov_scale(config: &Path, environment: &IndexMap<String, String>) -> f64 {
+    fov_scale_from(&read_file_values(config), environment)
+}
+
 /// The environment variables the game reads the options from.
 pub fn environment(options: &Options) -> IndexMap<String, String> {
     [
@@ -695,6 +724,30 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn fov_scale_reads_percent_or_plain_and_the_environment_wins() {
+        let none = map(&[]);
+        for (ini, expected) in [("110", 1.1), ("1.25", 1.25), ("100", 1.0), (" 90 ", 0.9)] {
+            assert_eq!(
+                fov_scale_from(&map(&[("fov_scale", ini)]), &none),
+                expected,
+                "{ini}"
+            );
+        }
+        let env = map(&[("SPARTAN_FOV_SCALE", "90")]);
+        assert_eq!(fov_scale_from(&map(&[("fov_scale", "110")]), &env), 0.9);
+        let empty = map(&[("SPARTAN_FOV_SCALE", "")]);
+        assert_eq!(fov_scale_from(&map(&[("fov_scale", "110")]), &empty), 1.1);
+        for bad in ["", "wide", "nan", "inf", "-5", "0"] {
+            assert_eq!(
+                fov_scale_from(&map(&[("fov_scale", bad)]), &none),
+                1.0,
+                "{bad}"
+            );
+        }
+        assert_eq!(fov_scale_from(&none, &none), 1.0);
     }
 
     fn startup(pairs: &[(&str, &str)]) -> Options {

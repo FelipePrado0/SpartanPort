@@ -125,9 +125,9 @@ struct Values {
     std::atomic<uint32_t> cheats_supported{0};
     /// Damage hook (src/actor_hook.h): enemy health bar, off by default.
     std::atomic<bool> enemy_health_bar{false};
-    /// Hide the HUD (F7; spartanport_hud_rule.h). Not saved: a player who left it hidden would not
-    /// know why the next start has no HUD. hud_context_blocked: a game menu or prompt is up (set by
-    /// the pad, src/runtime_pad.c), which makes the HUD show regardless.
+    /// Hide the HUD (F7; spartanport_hud_rule.h). Saved as hud_hidden (a key the ini lacks is false, so a
+    /// player who never touched it keeps the HUD). hud_context_blocked: a game menu or prompt is up (set
+    /// by the pad, src/runtime_pad.c), which makes the HUD show regardless.
     std::atomic<bool> hud_hidden{false};
     std::atomic<bool> hud_context_blocked{false};
     bool HudHidden() const {
@@ -196,9 +196,10 @@ struct Values {
     std::atomic<int> picture_brightness{SpartanGraphics::PictureBrightnessNeutral};
     std::atomic<int> picture_contrast{SpartanGraphics::PictureContrastNeutral};
     std::atomic<int> picture_gamma{SpartanGraphics::PictureGammaNeutral};
-    /// Field of view multiplier of the ultrawide sizes, percent (fov_scale). The game does not read it: it is
-    /// kept so Save() does not drop it, and scripts/patches.py applies it at the next start.
+    /// Field of view multiplier of the ultrawide sizes, percent (fov_scale). The game does not read it: the launcher's
+    /// patch compiler (and scripts/patches.py) applies it at the next start, so a change needs a restart.
     std::atomic<int> fov_scale{SpartanGraphics::FovScaleNeutral};
+    int startup_fov_scale = SpartanGraphics::FovScaleNeutral; // this launch's: a change needs a restart
     /// Colour strength (picture_saturation, percent; 100 as made). Live, SDR only.
     std::atomic<int> picture_saturation{SpartanGraphics::PictureSaturationNeutral};
     /// HDR output's paper white and peak, in nits (SpartanGraphics::Hdr*; ini keys hdr_paper_white,

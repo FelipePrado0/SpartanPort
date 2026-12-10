@@ -132,6 +132,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.debug_view = std::clamp(i, 0, DebugViewCount - 1);
     } else if (key == "show_fps") {
         v.show_fps = i != 0;
+    } else if (key == "hud_hidden") {
+        v.hud_hidden = i != 0;
     } else if (key == "display_mode") {
         v.display_mode = SpartanGraphics::ParseDisplayMode(value);
     } else if (key == "vsync") {
@@ -401,6 +403,7 @@ void Load() {
     v.startup_deferred_readback = v.deferred_readback;
     v.startup_stale_readback = v.stale_readback;
     v.startup_anisotropy = v.anisotropy;
+    v.startup_fov_scale = v.fov_scale;
 }
 
 // "update,repeat": the prompt kinds of a bit set, in src/qte_hook.h's SPARTAN_QTE_KIND_* order.
@@ -497,6 +500,7 @@ bool GraphicsNeedRestart() {
            v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback ||
            v.anisotropy != v.startup_anisotropy || v.glyph_style != v.startup_glyph_style ||
+           v.fov_scale != v.startup_fov_scale ||
            // The launcher patches the render size of the preset (or none without an upscaler).
            v.preset != v.startup_preset ||
            (v.upscaler == UpscalerOff) != (v.startup_upscaler == UpscalerOff) ||
@@ -617,7 +621,7 @@ void Save() {
     std::fprintf(file, "picture_brightness=%d\npicture_contrast=%d\npicture_gamma=%d\npicture_saturation=%d\n",
                  v.picture_brightness.load(), v.picture_contrast.load(), v.picture_gamma.load(),
                  v.picture_saturation.load());
-    std::fprintf(file, "fov_scale=%d\n", v.fov_scale.load());
+    std::fprintf(file, "fov_scale=%d\nhud_hidden=%d\n", v.fov_scale.load(), int(v.hud_hidden.load()));
     std::fprintf(file, "hdr_paper_white=%d\nhdr_peak=%d\nhdr_auto=%d\nhdr_native=%d\n", v.hdr_paper_white.load(),
                  v.hdr_peak.load(), int(v.hdr_auto.load()), int(v.hdr_native.load()));
     for (std::size_t h = 0; h < SpartanHdrSettings::Count; ++h) {
@@ -976,8 +980,22 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             v.shadows = true;
             v.motion_blur = true;
             v.bloom = true;
+            v.fov_scale = SpartanGraphics::FovScaleNeutral;
             SpartanSettings::Save();
             return 0;
+        }
+        // Row 9, Field of View: 0xf79 reads it, 0xf89 and 0xf99 step it by 5 (left, right). Applied on
+        // restart by the launcher's patch compiler (GraphicsNeedRestart).
+        if (index == 9 && group < 0xfa0) {
+            const int step = group == 0xf80 ? -5 : group == 0xf90 ? 5 : 0;
+            if (step) {
+                v.fov_scale = std::clamp(v.fov_scale.load() + step, SpartanGraphics::FovScaleMin,
+                                         SpartanGraphics::FovScaleMax);
+                SpartanSettings::Save();
+            }
+            static thread_local char fov[8];
+            std::snprintf(fov, sizeof(fov), "%d%%", v.fov_scale.load());
+            return text(fov);
         }
         // Rows 5..8 apply live (src/graphics_hook.h ids, offset by 5): Texture Quality steps and
         // stops at both ends (0xf85 toward High, 0xf95 toward Very Low); the others toggle.
