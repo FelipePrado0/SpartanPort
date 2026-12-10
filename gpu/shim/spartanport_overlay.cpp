@@ -636,7 +636,7 @@ void GameTab() {
     if (BeginRows("##hud")) {
         CheckRow("Hide HUD (F7)", s.hud_hidden,
                  "Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a "
-                 "menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Not saved.");
+                 "menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.");
         ImGui::BeginDisabled(!s.actor_watch_supported.load());
         CheckRow("Enemy health bar", s.enemy_health_bar,
                  s.actor_watch_supported.load() ? "A bar at the top for the last enemy hit." : Unsupported);
@@ -3268,6 +3268,7 @@ bool HandleEvent(const SDL_Event& event) {
                 const bool hidden = !hud.load();
                 hud = hidden;
                 ShowNotice(hidden ? "HUD hidden (F7)" : "HUD shown", 2000);
+                SpartanSettings::Save(); // the menu is closed here: nothing else would write it
             }
             return true; // F7 never reaches the game
         }

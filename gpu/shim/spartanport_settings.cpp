@@ -132,6 +132,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.debug_view = std::clamp(i, 0, DebugViewCount - 1);
     } else if (key == "show_fps") {
         v.show_fps = i != 0;
+    } else if (key == "hud_hidden") {
+        v.hud_hidden = i != 0;
     } else if (key == "display_mode") {
         v.display_mode = SpartanGraphics::ParseDisplayMode(value);
     } else if (key == "vsync") {
@@ -619,7 +621,7 @@ void Save() {
     std::fprintf(file, "picture_brightness=%d\npicture_contrast=%d\npicture_gamma=%d\npicture_saturation=%d\n",
                  v.picture_brightness.load(), v.picture_contrast.load(), v.picture_gamma.load(),
                  v.picture_saturation.load());
-    std::fprintf(file, "fov_scale=%d\n", v.fov_scale.load());
+    std::fprintf(file, "fov_scale=%d\nhud_hidden=%d\n", v.fov_scale.load(), int(v.hud_hidden.load()));
     std::fprintf(file, "hdr_paper_white=%d\nhdr_peak=%d\nhdr_auto=%d\nhdr_native=%d\n", v.hdr_paper_white.load(),
                  v.hdr_peak.load(), int(v.hdr_auto.load()), int(v.hdr_native.load()));
     for (std::size_t h = 0; h < SpartanHdrSettings::Count; ++h) {

@@ -591,6 +591,27 @@ int main() {
         assert(SpartanSettings::GraphicsNeedRestart());
         v.fov_scale = 100;
         assert(!SpartanSettings::GraphicsNeedRestart());
+        // hud_hidden (F7): false when the ini lacks it, kept by Save(), read back.
+        {
+            std::ofstream out(path);
+            out << "show_fps=1\n";
+        }
+        SpartanSettings::Load();
+        assert(!v.hud_hidden);
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_hidden=0\n") != std::string::npos);
+        v.hud_hidden = true;
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_hidden=1\n") != std::string::npos);
+        v.hud_hidden = false;
+        SpartanSettings::Load();
+        assert(v.hud_hidden);
+        {
+            std::ofstream out(path);
+            out << "hud_hidden=0\n";
+        }
+        SpartanSettings::Load();
+        assert(!v.hud_hidden);
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "");
