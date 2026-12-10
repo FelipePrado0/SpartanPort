@@ -63,7 +63,7 @@ pub fn list_backups(user_dir: &Path) -> Vec<String> {
     names
 }
 
-fn has_saves(folder: &Path) -> bool {
+pub(crate) fn has_saves(folder: &Path) -> bool {
     let Ok(entries) = fs::read_dir(folder) else {
         return false;
     };
@@ -83,7 +83,7 @@ fn prune(user_dir: &Path, keep: usize) {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
