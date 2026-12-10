@@ -978,8 +978,22 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             v.shadows = true;
             v.motion_blur = true;
             v.bloom = true;
+            v.fov_scale = SpartanGraphics::FovScaleNeutral;
             SpartanSettings::Save();
             return 0;
+        }
+        // Row 9, Field of View: 0xf79 reads it, 0xf89 and 0xf99 step it by 5 (left, right). Applied on
+        // restart by the launcher's patch compiler (GraphicsNeedRestart).
+        if (index == 9 && group < 0xfa0) {
+            const int step = group == 0xf80 ? -5 : group == 0xf90 ? 5 : 0;
+            if (step) {
+                v.fov_scale = std::clamp(v.fov_scale.load() + step, SpartanGraphics::FovScaleMin,
+                                         SpartanGraphics::FovScaleMax);
+                SpartanSettings::Save();
+            }
+            static thread_local char fov[8];
+            std::snprintf(fov, sizeof(fov), "%d%%", v.fov_scale.load());
+            return text(fov);
         }
         // Rows 5..8 apply live (src/graphics_hook.h ids, offset by 5): Texture Quality steps and
         // stops at both ends (0xf85 toward High, 0xf95 toward Very Low); the others toggle.

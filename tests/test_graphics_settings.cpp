@@ -1003,6 +1003,17 @@ int main() {
     v.rcas = false;
     assert(std::string(text(0xf93)) == "-" && v.rcas_strength == 0);
     assert(spartanportgpu_native_setting(0xfc8) == 0);
+    // Pause menu, Graphics row 9, Field of View: 0xf79 reads, 0xf89 / 0xf99 step by 5 and stop at 50 and 150.
+    v.fov_scale = 100;
+    assert(std::string(text(0xf79)) == "100%" && v.fov_scale == 100);
+    assert(std::string(text(0xf99)) == "105%" && v.fov_scale == 105);
+    assert(std::string(text(0xf89)) == "100%" && std::string(text(0xf89)) == "95%" && v.fov_scale == 95);
+    assert(Read(path).find("fov_scale=95\n") != std::string::npos);
+    v.fov_scale = 148;
+    assert(std::string(text(0xf99)) == "150%" && std::string(text(0xf99)) == "150%" && v.fov_scale == 150);
+    v.fov_scale = 52;
+    assert(std::string(text(0xf89)) == "50%" && std::string(text(0xf89)) == "50%" && v.fov_scale == 50);
+    v.fov_scale = 130;
     v.fps_limit = 144;
     v.engine_fps = 180;
     v.render_resolution = 4;
@@ -1014,6 +1025,7 @@ int main() {
     assert(v.frames_queued == 1 && v.async_shaders && v.rcas && v.rcas_strength == 75);
     assert(v.fps_limit == 144 && v.engine_fps == 180 && v.render_resolution == 4 && !v.vsync);
     assert(v.anisotropy == 0 && v.cheats[0] && v.damage_dealt == 2.0f);
+    assert(v.fov_scale == 100);
     v.rcas_strength = 0;
     SpartanSettings::Load();
     assert(v.rcas_strength == 75 && v.async_shaders && v.frames_queued == 1 && v.rcas);
