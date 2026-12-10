@@ -17,7 +17,7 @@ use crate::core::settings::Settings;
 use crate::core::store::Store;
 use crate::core::trophies::{
     earned, read_trp_icons, read_unlocked_trophies, reset_trophies, sorted, tier_color, tier_label,
-    trophy_tier, Order, Rarity, Tier,
+    trophy_tier, unlock_trophy, Order, Rarity, Tier,
 };
 use crate::ui::app::{Message, State};
 use crate::ui::follow::{self, View};
@@ -79,6 +79,11 @@ pub enum TrophiesMessage {
     Loaded(Box<TrophiesView>),
     /// The reset finished: how many trophies were locked, or why it failed.
     ResetDone(Result<usize, String>),
+    /// Mark a locked trophy (not the platinum) as earned, after a confirmation.
+    Unlock(u32),
+    UnlockConfirmed(u32),
+    /// The unlock finished, or why it failed.
+    UnlockDone(Result<(), String>),
 }
 
 /// The icon in grey at half brightness; `None` when the PNG cannot be decoded.
@@ -190,8 +195,47 @@ pub fn update(state: &mut State, message: TrophiesMessage) -> Task<Message> {
             }
             return refresh(state);
         }
+        // The button is off while the game runs; the game could start before the confirmation.
+        TrophiesMessage::Unlock(id) => {
+            if refuse_while_live(state, LiveAction::UnlockTrophy) {
+                return Task::none();
+            }
+            let body = tr_fmt(
+                &lang,
+                "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.",
+                &[&trophy_name(&lang, id)],
+            );
+            let yes = Message::Trophies(TrophiesMessage::UnlockConfirmed(id));
+            state.modal = Some(Modal::confirm(body, yes));
+        }
+        TrophiesMessage::UnlockConfirmed(id) => {
+            state.modal = None;
+            if refuse_while_live(state, LiveAction::UnlockTrophy) {
+                return Task::none();
+            }
+            let path = trophies_dat(state);
+            return blocking(move || unlock_trophy(&path, id).map_err(|error| error.to_string()))
+                .map(|result| Message::Trophies(TrophiesMessage::UnlockDone(result)));
+        }
+        TrophiesMessage::UnlockDone(result) => {
+            if let Err(error) = result {
+                let body = tr_fmt(&lang, "Could not unlock the trophy: {}", &[&error]);
+                state.modal = Some(Modal::error(body));
+            }
+            return refresh(state);
+        }
     }
     Task::none()
+}
+
+/// The trophy's name in `lang`, or "Trophy <id>" when the list has none.
+fn trophy_name(lang: &str, id: u32) -> String {
+    let (name, _) = trophy_text(lang, id as usize);
+    if name.is_empty() {
+        tr_fmt(lang, "Trophy {}", &[&id.to_string()])
+    } else {
+        name
+    }
 }
 
 /// `#rrggbb` as a colour; the muted grey when the text is odd.
@@ -286,12 +330,8 @@ fn card<'a>(state: &State, id: u32) -> Option<Element<'a, Message>> {
     } else {
         view.locked_icons.get(&id).or_else(|| view.icons.get(&id))
     }?;
-    let (name, description) = trophy_text(lang, id as usize);
-    let name = if name.is_empty() {
-        tr_fmt(lang, "Trophy {}", &[&id.to_string()])
-    } else {
-        name
-    };
+    let (_, description) = trophy_text(lang, id as usize);
+    let name = trophy_name(lang, id);
     let ink = if got { palette::TEXT } else { palette::MUTED };
     let tier = view.tiers.get(&id).copied().flatten();
     let id_line = match tier {
@@ -329,6 +369,12 @@ fn card<'a>(state: &State, id: u32) -> Option<Element<'a, Message>> {
                     .size(12)
                     .color(palette::MUTED),
             );
+    }
+    // The platinum is left to the game, which gives it once the others are in.
+    if !got && id != 0 {
+        let unlock = button(text(tr(lang, "Unlock")).size(12)).style(theme::button_flat);
+        let message = Message::Trophies(TrophiesMessage::Unlock(id));
+        side = side.push(unlock.on_press_maybe((!state.game.is_live()).then_some(message)));
     }
     let edge = if got { palette::RED } else { palette::LINE };
     let body = row![

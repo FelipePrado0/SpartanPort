@@ -149,6 +149,33 @@ pub fn reset_trophies(path: &Path) -> io::Result<usize> {
     Ok(unlocked)
 }
 
+/// Marks trophy `id` as unlocked, for one earned before (on a PlayStation or an older install).
+/// The file is copied to `<name>.bak` first, then written in one step. The platinum (id 0) is
+/// refused: the game gives it once the others are in. The game must be closed, as for the reset.
+pub fn unlock_trophy(path: &Path, id: u32) -> io::Result<()> {
+    if id == 0 || id >= 128 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("trophy {id} cannot be unlocked by hand"),
+        ));
+    }
+    let mut data = match fs::read(path) {
+        Ok(data) => {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".bak");
+            fs::write(path.with_file_name(name), &data)?;
+            data
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    if data.len() < 16 {
+        data.resize(16, 0);
+    }
+    data[(id / 8) as usize] |= 1 << (id % 8);
+    super::fs::atomic_write(path, &data)
+}
+
 /// The name of a tier in `lang`.
 pub fn tier_label(tier: Tier, lang: &str) -> String {
     let en = match tier {
@@ -431,6 +458,29 @@ mod tests {
         let empty = write(&dir, "empty.dat", &[0, 0, 0, 0]);
         assert_eq!(reset_trophies(&empty).unwrap(), 0);
         assert!(empty.exists());
+    }
+
+    #[test]
+    fn unlock_sets_one_bit_and_keeps_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut flags = [0u8; 16];
+        flags[0] = 0b1001;
+        let path = write(&dir, "trophies.dat", &flags);
+        unlock_trophy(&path, 34).unwrap();
+        assert_eq!(read_unlocked_trophies(&path), BTreeSet::from([0, 3, 34]));
+        let bak = dir.path().join("trophies.dat.bak");
+        assert_eq!(read_unlocked_trophies(&bak), BTreeSet::from([0, 3]));
+        assert_eq!(fs::read(&path).unwrap().len(), 16);
+
+        // The platinum is the game's to give; the file is left alone.
+        assert!(unlock_trophy(&path, 0).is_err());
+        assert!(unlock_trophy(&path, 128).is_err());
+        assert_eq!(read_unlocked_trophies(&path), BTreeSet::from([0, 3, 34]));
+
+        // No file yet: it is created with the one trophy.
+        let fresh = dir.path().join("new").join("trophies.dat");
+        unlock_trophy(&fresh, 5).unwrap();
+        assert_eq!(read_unlocked_trophies(&fresh), BTreeSet::from([5]));
     }
 
     #[test]

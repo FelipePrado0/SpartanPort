@@ -2646,7 +2646,11 @@
    "{} · {} files · {} bytes · Game IDs: {}": "{} · {} arquivos · {} bytes · IDs do jogo: {}",
    "This backup is for a different game ID and may be incompatible. Game IDs will not be changed.": "Este backup pertence a outro ID de jogo e pode ser incompatível. Os IDs não serão alterados.",
    "Wait for the save restore to finish before starting the game.": "Espere a restauração dos saves terminar antes de iniciar o jogo.",
-   "Automatic backups keep the last {} starts. Before-restore backups are kept separately and are never automatically deleted.": "Os backups automáticos guardam as últimas {} inicializações. Backups anteriores à restauração ficam separados e nunca são apagados automaticamente."
+   "Automatic backups keep the last {} starts. Before-restore backups are kept separately and are never automatically deleted.": "Os backups automáticos guardam as últimas {} inicializações. Backups anteriores à restauração ficam separados e nunca são apagados automaticamente.",
+   "Unlock": "Desbloquear",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "Marcar \"{}\" como desbloqueado? Uma cópia fica em trophies.dat.bak.",
+   "Could not unlock the trophy: {}": "Não foi possível desbloquear o troféu: {}",
+   "Close the game before unlocking a trophy.": "Feche o jogo antes de desbloquear um troféu."
   },
   "es": {
    "The launcher cannot write to {}, so it cannot replace itself there. Open the releases page to download the new version by hand?": "El launcher no puede escribir en {}, así que no puede reemplazarse ahí. ¿Abrir la página de releases para descargar la versión nueva a mano?",
@@ -3041,7 +3045,11 @@
    "Generated frames": "Fotogramas generados",
    "AMD FSR (every GPU)": "AMD FSR (cualquier GPU)",
    "A generated frame between game frames: up to twice the frames on screen. Needs an upscaler. AMD FSR: any graphics card.": "Un fotograma generado entre los fotogramas del juego: hasta el doble de fotogramas en pantalla. Requiere un escalador. AMD FSR: cualquier tarjeta gráfica.",
-   "Off (default): no temporal upscaling. On: the selected upscaler and preset. Animated characters can still show some ghosting.": "Desactivado (predeterminado): sin escalado temporal. Activado: usa el escalador y el ajuste seleccionados. Los personajes animados aún pueden mostrar estelas."
+   "Off (default): no temporal upscaling. On: the selected upscaler and preset. Animated characters can still show some ghosting.": "Desactivado (predeterminado): sin escalado temporal. Activado: usa el escalador y el ajuste seleccionados. Los personajes animados aún pueden mostrar estelas.",
+   "Unlock": "Desbloquear",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "¿Marcar \"{}\" como desbloqueado? Se guarda una copia como trophies.dat.bak.",
+   "Could not unlock the trophy: {}": "No se pudo desbloquear el trofeo: {}",
+   "Close the game before unlocking a trophy.": "Cierra el juego antes de desbloquear un trofeo."
   },
   "pl": {
    "Polish": "Polski",
@@ -3095,7 +3103,11 @@
    "Automatic": "Automatycznie",
    "restart": "restart",
    "High Frame Rate Physics Fix": "Poprawka fizyki przy wysokim FPS",
-   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "Przy wysokim FPS silnik działa w 60 FPS, gdy na ekranie jest QTE lub podczas przyciągania ostrzami na Kronosie, a potem wraca do liczby klatek silnika."
+   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "Przy wysokim FPS silnik działa w 60 FPS, gdy na ekranie jest QTE lub podczas przyciągania ostrzami na Kronosie, a potem wraca do liczby klatek silnika.",
+   "Unlock": "Odblokuj",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "Oznaczyć \"{}\" jako zdobyte? Kopia zostanie zachowana jako trophies.dat.bak.",
+   "Could not unlock the trophy: {}": "Nie udało się odblokować trofeum: {}",
+   "Close the game before unlocking a trophy.": "Zamknij grę przed odblokowaniem trofeum."
   },
   "fr": {
    "Polish": "Polonais",
@@ -3149,7 +3161,11 @@
    "Automatic": "Automatique",
    "restart": "redémarrage",
    "High Frame Rate Physics Fix": "Correctif physique à FPS élevé",
-   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "À FPS élevé, le moteur tourne à 60 tant qu'un QTE est à l'écran ou pendant la traction aux lames sur Cronos, puis revient à la fréquence du moteur."
+   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "À FPS élevé, le moteur tourne à 60 tant qu'un QTE est à l'écran ou pendant la traction aux lames sur Cronos, puis revient à la fréquence du moteur.",
+   "Unlock": "Débloquer",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "Marquer « {} » comme débloqué ? Une copie est conservée dans trophies.dat.bak.",
+   "Could not unlock the trophy: {}": "Impossible de débloquer le trophée : {}",
+   "Close the game before unlocking a trophy.": "Fermez le jeu avant de débloquer un trophée."
   },
   "de": {
    "Polish": "Polnisch",
@@ -3203,7 +3219,11 @@
    "Automatic": "Automatisch",
    "restart": "Neustart",
    "High Frame Rate Physics Fix": "Physik-Fix bei hoher Bildrate",
-   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "Bei hoher Bildrate läuft die Engine mit 60, solange ein QTE auf dem Bildschirm ist oder während des Klingenzugs auf Kronos, und kehrt danach zur Engine-Bildrate zurück."
+   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "Bei hoher Bildrate läuft die Engine mit 60, solange ein QTE auf dem Bildschirm ist oder während des Klingenzugs auf Kronos, und kehrt danach zur Engine-Bildrate zurück.",
+   "Unlock": "Freischalten",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "\"{}\" als freigeschaltet markieren? Eine Kopie wird als trophies.dat.bak aufbewahrt.",
+   "Could not unlock the trophy: {}": "Die Trophäe konnte nicht freigeschaltet werden: {}",
+   "Close the game before unlocking a trophy.": "Schließe das Spiel, bevor du eine Trophäe freischaltest."
   },
   "it": {
    "Polish": "Polacco",
@@ -3257,7 +3277,11 @@
    "Automatic": "Automatico",
    "restart": "riavvio",
    "High Frame Rate Physics Fix": "Correzione fisica ad alto framerate",
-   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "Ad alto framerate il motore gira a 60 finché un QTE è sullo schermo o durante la trazione con le lame su Crono, poi torna alla frequenza del motore."
+   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "Ad alto framerate il motore gira a 60 finché un QTE è sullo schermo o durante la trazione con le lame su Crono, poi torna alla frequenza del motore.",
+   "Unlock": "Sblocca",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "Segnare \"{}\" come sbloccato? Una copia viene conservata come trophies.dat.bak.",
+   "Could not unlock the trophy: {}": "Impossibile sbloccare il trofeo: {}",
+   "Close the game before unlocking a trophy.": "Chiudi il gioco prima di sbloccare un trofeo."
   },
   "tr": {
    "Polish": "Lehçe",
@@ -3311,7 +3335,11 @@
    "Automatic": "Otomatik",
    "restart": "yeniden başlatma",
    "High Frame Rate Physics Fix": "Yüksek FPS fizik düzeltmesi",
-   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "Yüksek FPS'de motor, ekranda bir QTE varken veya Kronos'taki bıçak çekişi sırasında 60'ta çalışır, sonra motor kare hızına geri döner."
+   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "Yüksek FPS'de motor, ekranda bir QTE varken veya Kronos'taki bıçak çekişi sırasında 60'ta çalışır, sonra motor kare hızına geri döner.",
+   "Unlock": "Kilidi aç",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "\"{}\" kazanıldı olarak işaretlensin mi? Bir kopya trophies.dat.bak olarak saklanır.",
+   "Could not unlock the trophy: {}": "Kupanın kilidi açılamadı: {}",
+   "Close the game before unlocking a trophy.": "Bir kupanın kilidini açmadan önce oyunu kapatın."
   },
   "ar": {
    "Polish": "البولندية",
@@ -3364,7 +3392,11 @@
    "Automatic": "تلقائي",
    "restart": "إعادة التشغيل",
    "High Frame Rate Physics Fix": "إصلاح الفيزياء عند معدل إطارات مرتفع",
-   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "عند معدل إطارات مرتفع يعمل المحرك بـ 60 أثناء ظهور حدث QTE على الشاشة أو أثناء السحب بالنصلين في كرونوس، ثم يعود إلى معدل إطارات المحرك."
+   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "عند معدل إطارات مرتفع يعمل المحرك بـ 60 أثناء ظهور حدث QTE على الشاشة أو أثناء السحب بالنصلين في كرونوس، ثم يعود إلى معدل إطارات المحرك.",
+   "Unlock": "فتح",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "هل تريد وضع علامة \"{}\" كمفتوح؟ يتم الاحتفاظ بنسخة باسم trophies.dat.bak.",
+   "Could not unlock the trophy: {}": "تعذّر فتح الكأس: {}",
+   "Close the game before unlocking a trophy.": "أغلق اللعبة قبل فتح كأس."
   },
   "zh": {
    "Polish": "波兰语",
@@ -3824,7 +3856,11 @@
    "Lets Kratos cross the Realm of Hades wall seam at high engine FPS: a ledge ray miss right after a hit reuses that hit. Swaps an equivalent xor encoding that SpartanPort turns into the fix. Validated on the first Realm of Hades wall at 240 FPS.": "修复高引擎帧率下奎托斯无法通过冥界墙面接缝的问题：攀爬射线在刚命中后出现短暂未命中时，沿用上次命中结果。通过替换等效的 xor 编码，由 SpartanPort 识别并应用修复。上游已在 240 FPS 下验证冥界第一段墙面。",
    "Skip Intro": "跳过开场标志",
    "Skip Any Video With X Button": "使用叉键跳过过场动画",
-   "Bug Fix - Startup Black Screen": "启动黑屏修复"
+   "Bug Fix - Startup Black Screen": "启动黑屏修复",
+   "Unlock": "解锁",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "将“{}”标记为已解锁？会保留一份副本为 trophies.dat.bak。",
+   "Could not unlock the trophy: {}": "无法解锁奖杯：{}",
+   "Close the game before unlocking a trophy.": "解锁奖杯前请先关闭游戏。"
   },
   "ja": {
    "Polish": "ポーランド語",
@@ -3878,7 +3914,11 @@
    "Automatic": "自動",
    "restart": "再起動",
    "High Frame Rate Physics Fix": "高フレームレート物理修正",
-   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "高フレームレート時、QTE の表示中やクロノスでのブレードの引き寄せ中はエンジンを 60 で動かし、その後エンジンのフレームレートに戻します。"
+   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "高フレームレート時、QTE の表示中やクロノスでのブレードの引き寄せ中はエンジンを 60 で動かし、その後エンジンのフレームレートに戻します。",
+   "Unlock": "獲得済みにする",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "「{}」を獲得済みにしますか？コピーが trophies.dat.bak として保存されます。",
+   "Could not unlock the trophy: {}": "トロフィーを獲得済みにできませんでした: {}",
+   "Close the game before unlocking a trophy.": "トロフィーを獲得済みにする前にゲームを終了してください。"
   },
   "ko": {
    "Polish": "폴란드어",
@@ -3932,7 +3972,11 @@
    "Automatic": "자동",
    "restart": "재시작",
    "High Frame Rate Physics Fix": "고프레임 물리 수정",
-   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "고프레임에서 QTE가 화면에 있는 동안이나 크로노스에서 블레이드로 당겨질 때 엔진은 60으로 동작하고, 이후 엔진 프레임레이트로 돌아갑니다."
+   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "고프레임에서 QTE가 화면에 있는 동안이나 크로노스에서 블레이드로 당겨질 때 엔진은 60으로 동작하고, 이후 엔진 프레임레이트로 돌아갑니다.",
+   "Unlock": "획득 처리",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "\"{}\"을(를) 획득한 것으로 표시할까요? 복사본이 trophies.dat.bak으로 보관됩니다.",
+   "Could not unlock the trophy: {}": "트로피를 획득 처리하지 못했습니다: {}",
+   "Close the game before unlocking a trophy.": "트로피를 획득 처리하기 전에 게임을 종료하세요."
   },
   "id": {
    "Polish": "Polandia",
@@ -4301,7 +4345,11 @@
    "Generated frames": "Frame yang dibuat",
    "AMD FSR (every GPU)": "AMD FSR (semua GPU)",
    "A generated frame between game frames: up to twice the frames on screen. Needs an upscaler. AMD FSR: any graphics card.": "Frame buatan di antara frame game: hingga dua kali frame di layar. Memerlukan upscaler. AMD FSR: semua kartu grafis.",
-   "Off (default): no temporal upscaling. On: the selected upscaler and preset. Animated characters can still show some ghosting.": "Mati (bawaan): tanpa upscaling temporal. Nyala: memakai upscaler dan preset pilihan. Karakter yang bergerak masih dapat berbayang."
+   "Off (default): no temporal upscaling. On: the selected upscaler and preset. Animated characters can still show some ghosting.": "Mati (bawaan): tanpa upscaling temporal. Nyala: memakai upscaler dan preset pilihan. Karakter yang bergerak masih dapat berbayang.",
+   "Unlock": "Buka",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "Tandai \"{}\" sebagai terbuka? Salinannya disimpan sebagai trophies.dat.bak.",
+   "Could not unlock the trophy: {}": "Tidak dapat membuka trofi: {}",
+   "Close the game before unlocking a trophy.": "Tutup game sebelum membuka trofi."
   },
   "cs": {
    "Trophies": "Trofeje",
@@ -4729,7 +4777,11 @@
    "Generated frames": "Generované snímky",
    "AMD FSR (every GPU)": "AMD FSR (každá GPU)",
    "A generated frame between game frames: up to twice the frames on screen. Needs an upscaler. AMD FSR: any graphics card.": "Generovaný snímek mezi snímky hry: až dvojnásobek snímků na obrazovce. Vyžaduje upscaler. AMD FSR: libovolná grafická karta.",
-   "Off (default): no temporal upscaling. On: the selected upscaler and preset. Animated characters can still show some ghosting.": "Vypnuto (výchozí): bez časového upscalingu. Zapnuto: vybraný upscaler a předvolba. Animované postavy mohou stále vykazovat určité duchy."
+   "Off (default): no temporal upscaling. On: the selected upscaler and preset. Animated characters can still show some ghosting.": "Vypnuto (výchozí): bez časového upscalingu. Zapnuto: vybraný upscaler a předvolba. Animované postavy mohou stále vykazovat určité duchy.",
+   "Unlock": "Odemknout",
+   "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "Označit \"{}\" jako získanou? Kopie se uloží jako trophies.dat.bak.",
+   "Could not unlock the trophy: {}": "Trofej se nepodařilo odemknout: {}",
+   "Close the game before unlocking a trophy.": "Před odemknutím trofeje zavřete hru."
   }
  },
  "ru": {
@@ -4906,7 +4958,11 @@
   "High Frame Rate Physics Fix": "Исправление физики при высоком FPS",
   "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate.": "При высоком FPS движок работает на 60, пока на экране QTE или во время рывка на клинках на Кроносе, затем возвращается к частоте движка.",
   "Upscaler": "Апскейлер",
-  "Quality preset": "Пресет"
+  "Quality preset": "Пресет",
+  "Unlock": "Получить",
+  "Mark \"{}\" as unlocked? A copy is kept as trophies.dat.bak.": "Отметить «{}» как полученный? Копия сохранится как trophies.dat.bak.",
+  "Could not unlock the trophy: {}": "Не удалось получить трофей: {}",
+  "Close the game before unlocking a trophy.": "Закройте игру, прежде чем получать трофей."
  },
  "windows_languages": {
   "25": "ru",

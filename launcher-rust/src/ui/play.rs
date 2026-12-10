@@ -116,6 +116,7 @@ impl GameState {
 pub enum LiveAction {
     RestoreSaves,
     ResetTrophies,
+    UnlockTrophy,
     ClearShaderCache,
     Update,
     SetUpController,
@@ -130,6 +131,7 @@ pub fn refuse_while_live(state: &mut State, action: LiveAction) -> bool {
     let english = match action {
         LiveAction::RestoreSaves => "Close the game before restoring saves.",
         LiveAction::ResetTrophies => "Close the game before resetting the trophies.",
+        LiveAction::UnlockTrophy => "Close the game before unlocking a trophy.",
         LiveAction::ClearShaderCache => "Close the game before deleting the shader cache.",
         LiveAction::Update => "Close the game before updating.",
         LiveAction::SetUpController => "Stop the game before setting up a controller.",
