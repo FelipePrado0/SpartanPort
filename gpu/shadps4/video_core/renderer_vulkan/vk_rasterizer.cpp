@@ -94,6 +94,7 @@ struct Rasterizer::Owned {
     std::unique_ptr<ObjectMotion> object_motion;
     bool in_display_pass = false;
     SpartanMotionBlur::Rule motion_blur_rule;
+    SpartanHud::Rule hud_rule;
     std::unique_ptr<TemporalUpscaler> upscaler;
     bool fault_process_pending = false;
     bool pipe_synced = false;
@@ -194,6 +195,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       object_motion{owned->object_motion},
       in_display_pass{owned->in_display_pass},
       motion_blur_rule{owned->motion_blur_rule},
+      hud_rule{owned->hud_rule},
       upscaler{owned->upscaler},
       host_markers_enabled{EmulatorSettings.IsVkHostMarkersEnabled()},
       guest_markers_enabled{EmulatorSettings.IsVkGuestMarkersEnabled()},
@@ -259,6 +261,7 @@ Rasterizer::Rasterizer(Rasterizer& owner, ResolverTag)
       object_motion{owner.owned->object_motion},
       in_display_pass{owner.owned->in_display_pass},
       motion_blur_rule{owner.owned->motion_blur_rule},
+      hud_rule{owner.owned->hud_rule},
       upscaler{owner.owned->upscaler},
       host_markers_enabled{owner.host_markers_enabled},
       guest_markers_enabled{owner.guest_markers_enabled},
@@ -1584,6 +1587,29 @@ bool Rasterizer::MotionBlurSkipped(const GraphicsPipeline& pipeline) {
     return true;
 }
 
+bool Rasterizer::HudSkipped(const GraphicsPipeline& pipeline) {
+    const auto* ps = pipeline.GetStages()[u32(Shader::SwStage::Fragment)];
+    if (!ps) {
+        return false;
+    }
+    const auto& color = Regs().color_buffers[0];
+    const bool display = color && FrameCapture::IsDisplayBuffer(color.Address());
+    const bool hidden = SpartanSettings::Get().HudHidden();
+    if (!hud_rule.Skip(ps->pgm_hash, display, hidden)) {
+        return false;
+    }
+    static bool logged = false;
+    if (!std::exchange(logged, true)) {
+        std::printf("HUD: hidden, skipping the draws into the display buffer after the frame copy (ps %016llx)\n",
+                    static_cast<unsigned long long>(ps->pgm_hash));
+    }
+    return true;
+}
+
+void Rasterizer::NoteFlip() {
+    hud_rule.EndFrame();
+}
+
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* prepared) {
     RENDERER_TRACE;
     SpartanStats::draws.fetch_add(1, std::memory_order_relaxed);
@@ -1623,6 +1649,10 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     }
     // spartanport: the game's motion blur is switched off in the settings.
     if (MotionBlurSkipped(*pipeline)) {
+        return;
+    }
+    // spartanport: the game's HUD is hidden (F7).
+    if (HudSkipped(*pipeline)) {
         return;
     }
     if (pipelined && FilterDrawPasses()) {

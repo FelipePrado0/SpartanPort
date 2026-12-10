@@ -704,6 +704,10 @@ extern "C" void spartanportgpu_engine_fps_cap(int fps) {
     SpartanSettings::Get().engine_fps_cap.store(fps > 0 ? fps : 0, std::memory_order_relaxed);
 }
 
+extern "C" void spartanportgpu_hud_blocked(int blocked) {
+    SpartanSettings::Get().hud_context_blocked.store(blocked != 0, std::memory_order_relaxed);
+}
+
 extern "C" void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type) {
     auto& v = SpartanSettings::Get();
     v.engine_fps_cap_kinds.store(kinds, std::memory_order_relaxed);

@@ -634,6 +634,9 @@ void GameTab() {
 
     Separator("HUD");
     if (BeginRows("##hud")) {
+        CheckRow("Hide HUD (F7)", s.hud_hidden,
+                 "Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a "
+                 "menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Not saved.");
         ImGui::BeginDisabled(!s.actor_watch_supported.load());
         CheckRow("Enemy health bar", s.enemy_health_bar,
                  s.actor_watch_supported.load() ? "A bar at the top for the last enemy hit." : Unsupported);
@@ -1334,7 +1337,7 @@ void HealthDisplay() {
         }
         seen[i] = {slot[i].seq, now};
     }
-    if (!s.enemy_health_bar || !recent(1) || !SpartanActors::Valid(slot[1].health, slot[1].max_health)) {
+    if (!s.enemy_health_bar || s.HudHidden() || !recent(1) || !SpartanActors::Valid(slot[1].health, slot[1].max_health)) {
         return;
     }
     const float since = ms(now - seen[1].at);
@@ -3250,6 +3253,15 @@ bool HandleEvent(const SDL_Event& event) {
         if (down && !event.key.repeat && capture_key && event.key.key == SDLK_F11) {
             Vulkan::FrameCapture::Request();
             return true;
+        }
+        if (event.key.key == SDLK_F7) {
+            if (down && !event.key.repeat && !is_open && !text_entry_active) {
+                auto& hud = SpartanSettings::Get().hud_hidden;
+                const bool hidden = !hud.load();
+                hud = hidden;
+                ShowNotice(hidden ? "HUD hidden (F7)" : "HUD shown", 2000);
+            }
+            return true; // F7 never reaches the game
         }
         if (down && !event.key.repeat && event.key.key == SDLK_F8 && !is_open && !text_entry_active && trophy_ready) {
             SetTrophyView(true); // the trophy list
