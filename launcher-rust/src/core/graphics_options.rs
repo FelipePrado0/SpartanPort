@@ -431,7 +431,9 @@ const PRESET_SCALES: [f64; 6] = [1.0, 1.5, 1.7, 2.0, 3.0, 1.3];
 /// straight into the display buffer, before the upscaler can run, so it is 2 pixels short instead.
 /// Near 1920x1080 that is not enough: a scene that rounds up to 1920x1080 (width to 16, height to
 /// 8, 1918x1078 for one) played the pre-rendered cutscenes black (#1184), so 1920x1080 renders at
-/// 1904x1072, still 16:9. None for an unknown preset.
+/// 1904x1072, still 16:9. None for an unknown preset. The 640 wide floor is meant for landscape:
+/// a portrait output past 1.5x (1080x1920 at Balanced and above) hits it and renders wider than
+/// its shape, so the upscaler stretches it (beta, unfixed; the game's menus mirror this).
 pub fn upscale_render_size(preset: &str, output: (u32, u32)) -> Option<(u32, u32)> {
     let scale = *PRESET_SCALES.get(preset.trim().parse::<usize>().ok()?)?;
     let even = |value: f64| ((value / 2.0).round() * 2.0) as u32;
@@ -1224,6 +1226,37 @@ mod tests {
         found.sort();
         expected.sort();
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn the_game_lists_the_launcher_resolutions_in_order() {
+        // gpu/shim/spartanport_graphics.h Resolutions is an index in the game (window.cpp,
+        // spartanport.ini keeps names): the order and the count match RESOLUTIONS.
+        let header = fs::read_to_string(repo("gpu/shim/spartanport_graphics.h")).unwrap();
+        let rest = header.split("Resolutions = {").nth(1).unwrap();
+        let (list, _) = rest.split_once("};").unwrap();
+        let found: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert_eq!(found, RESOLUTIONS);
+        assert!(header.contains(&format!(
+            "std::string_view, {}> Resolutions",
+            RESOLUTIONS.len()
+        )));
+    }
+
+    #[test]
+    fn a_portrait_resolution_is_kept_and_patched() {
+        let startup = |name: &str| startup(&[("render_resolution", name)]).render_resolution;
+        assert_eq!(startup("1080x1920"), "1080x1920");
+        let xml = fs::read_to_string(repo("patches/CUSA01623.xml")).unwrap();
+        // A 9:16 output rendered below its size takes the display aspect, with no Hor+ hooks.
+        let made = resolution_patch_xml(&xml, 720, 1280, (1080, 1920)).unwrap();
+        assert!(made.contains("Address=\"0x005f0b57\" Value=\"0000103f0000103f\""));
+        assert!(!made.contains("0x005cbeff"));
+        let built_in = &xml[xml.find("Name=\"Resolution Patch - 1080x1920\"").unwrap()..];
+        let built_in = &built_in[..built_in.find("</Metadata>").unwrap()];
+        assert!(built_in.contains("Address=\"0x005f0b57\" Value=\"0000103f0000103f\""));
+        assert!(built_in.contains("Address=\"0x005f0b3b\" Value=\"38040000\""));
+        assert!(built_in.contains("Address=\"0x005f0b43\" Value=\"80070000\""));
     }
 
     fn dmi(vendor: &str, product: &str) -> tempfile::TempDir {

@@ -999,7 +999,8 @@ void PerformanceTab() {
             "1280 × 960 · 4:3", "1440 × 1080 · 4:3 (beta)", "1920 × 1440 · 4:3",
             "2048 × 1536 · 4:3 (beta)", "2560 × 1920 · 4:3 (beta)", "5120 × 2160 · 21:9",
             "2880 × 1800 · 16:10 (beta)", "5120 × 2880 · 16:9 (beta)", "11520 × 2160 · 48:9 (beta)",
-            "8K · 7680 × 4320 · 16:9 (beta)"};
+            "8K · 7680 × 4320 · 16:9 (beta)",
+            "1080 × 1920 · 9:16 (beta)", "1200 × 1920 · 5:8 (beta)", "1080 × 1440 · 3:4 (beta)"};
         static_assert(std::size(builtin_labels) == G::Resolutions.size());
         const std::vector<std::string> resolution_names = G::ResolutionNames();
         std::vector<const char*> resolution_labels;
