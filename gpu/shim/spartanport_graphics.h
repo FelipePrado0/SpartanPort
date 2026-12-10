@@ -145,9 +145,11 @@ inline float RcasAttenuation(int strength) {
 /// leaves the picture as the game made it, 2.40 is the TVs the game was made for. Contrast scales
 /// the encoded value around mid grey, in percent. Brightness sets the black level like a TV's
 /// Brightness, at 1/400 of the range per step: +50 lifts black to 12.5% of the range and -50 crushes
-/// the darkest 12.5% to black, while white stays white.
+/// the darkest 12.5% to black, while white stays white. Saturation blends each pixel with its own luma
+/// in percent: 0 is grey, 100 is as made, 200 doubles the colour.
 inline constexpr int PictureBrightnessMin = -50, PictureBrightnessMax = 50, PictureBrightnessNeutral = 0;
 inline constexpr int PictureContrastMin = 50, PictureContrastMax = 150, PictureContrastNeutral = 100;
+inline constexpr int PictureSaturationMin = 0, PictureSaturationMax = 200, PictureSaturationNeutral = 100;
 inline constexpr int PictureGammaMin = 180, PictureGammaMax = 280, PictureGammaNeutral = 220;
 /// An ini or environment gamma: hundredths ("240") or the plain value ("2.4"); empty is neutral.
 inline int ParsePictureGamma(std::string_view text) {
@@ -165,14 +167,17 @@ inline float PicturePower(int gamma) {
 inline float PictureContrast(int contrast) {
     return float(std::clamp(contrast, PictureContrastMin, PictureContrastMax)) / 100.0f;
 }
+inline float PictureSaturation(int saturation) {
+    return float(std::clamp(saturation, PictureSaturationMin, PictureSaturationMax)) / 100.0f;
+}
 inline float PictureBrightness(int brightness) {
     return float(std::clamp(brightness, PictureBrightnessMin, PictureBrightnessMax)) / 400.0f;
 }
-/// Whether the three controls leave the picture as the game made it. The post pass then skips
+/// Whether the four controls leave the picture as the game made it. The post pass then skips
 /// them, so the default picture is the same, bit for bit, as without the controls.
-inline bool PictureNeutral(int brightness, int contrast, int gamma) {
+inline bool PictureNeutral(int brightness, int contrast, int gamma, int saturation) {
     return PictureBrightness(brightness) == 0.0f && PictureContrast(contrast) == 1.0f &&
-           PicturePower(gamma) == 1.0f;
+           PicturePower(gamma) == 1.0f && PictureSaturation(saturation) == 1.0f;
 }
 
 /// HDR output (post_process.frag, pp.hdr 2), in nits. Live. Paper white is where the SDR picture's

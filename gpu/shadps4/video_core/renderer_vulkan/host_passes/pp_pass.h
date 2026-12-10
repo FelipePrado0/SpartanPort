@@ -36,8 +36,10 @@ public:
         // offset 56) and RenoDX's gamma correction (0 none, 1 2.2, 2 2.4; offset 60).
         float hdr_scene_white = 1.0f;
         float hdr_gamma_correction = 1.0f;
+        // spartanport: the player's Saturation (offset 64); 1 leaves the colours as made.
+        float picture_saturation = 1.0f;
     };
-    static_assert(sizeof(Settings) == 64);
+    static_assert(sizeof(Settings) == 68);
 
     void Create(vk::Device device, vk::Format surface_format);
 

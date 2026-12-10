@@ -422,24 +422,34 @@ void PictureRows(SpartanSettings::Values& s) {
     SliderRow("Contrast", s.picture_contrast, G::PictureContrastMin, G::PictureContrastMax, "%d%%",
               "Spreads or narrows the tones around mid grey. 100% is the game as made. Seen when this menu "
               "closes, or at once with Pause game off.");
+    // Native HDR draws from the unclipped float scene, where the SDR picture controls do not act.
+    ImGui::BeginDisabled(s.hdr_native_active.load());
+    SliderRow("Saturation", s.picture_saturation, G::PictureSaturationMin, G::PictureSaturationMax, "%d%%",
+              s.hdr_native_active.load()
+                  ? "Not used in native HDR: use the colour grading settings on the HDR page."
+                  : "Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this "
+                    "menu closes, or at once with Pause game off.");
+    ImGui::EndDisabled();
     PictureGammaRow(s.picture_gamma,
                     "The display gamma the picture is shaped for: 2.20 is a PC monitor and the game as made, 2.40 "
                     "the TVs the game was made for (darker mid tones). Seen when this menu closes, or at once "
                     "with Pause game off.");
 }
 
-// Brightness 0, contrast 100% and gamma 2.20 again; greyed out while they already are.
+// Brightness 0, contrast 100%, saturation 100% and gamma 2.20 again; greyed out while they already are.
 void PictureResetButton(SpartanSettings::Values& s) {
     namespace G = SpartanGraphics;
-    const bool neutral = G::PictureNeutral(s.picture_brightness, s.picture_contrast, s.picture_gamma);
+    const bool neutral = G::PictureNeutral(s.picture_brightness, s.picture_contrast, s.picture_gamma,
+                                         s.picture_saturation);
     if (neutral) ImGui::BeginDisabled();
     if (Button("Picture as made")) {
         Store(s.picture_brightness, G::PictureBrightnessNeutral, true);
         Store(s.picture_contrast, G::PictureContrastNeutral, true);
         Store(s.picture_gamma, G::PictureGammaNeutral, true);
+        Store(s.picture_saturation, G::PictureSaturationNeutral, true);
     }
     if (neutral) ImGui::EndDisabled();
-    Help("Brightness 0, contrast 100% and gamma 2.20: the picture exactly as the game draws it.");
+    Help("Brightness 0, contrast 100%, saturation 100% and gamma 2.20: the picture exactly as the game draws it.");
 }
 
 const char* UpscalerLabel(int upscaler) {

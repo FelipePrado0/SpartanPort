@@ -879,15 +879,16 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // spartanport: black bars around a cutscene when the render resolution is not 16:9 (movie_bars.h).
     pp_settings.picture = MovieBars::Cutscenes().Bars(image_size.width, image_size.height,
                                                       MovieBars::NowMs());
-    // spartanport: the player's brightness, contrast and gamma, read once for the real and the
+    // spartanport: the player's brightness, contrast, gamma and saturation, read once for the real and the
     // generated frame. Neutral values skip the adjustment in the shader.
     {
         const int brightness = graphics.picture_brightness, contrast = graphics.picture_contrast;
-        const int gamma = graphics.picture_gamma;
+        const int gamma = graphics.picture_gamma, saturation = graphics.picture_saturation;
         pp_settings.picture_power = SpartanGraphics::PicturePower(gamma);
         pp_settings.picture_contrast = SpartanGraphics::PictureContrast(contrast);
         pp_settings.picture_brightness = SpartanGraphics::PictureBrightness(brightness);
-        pp_settings.picture_adjust = !SpartanGraphics::PictureNeutral(brightness, contrast, gamma);
+        pp_settings.picture_saturation = SpartanGraphics::PictureSaturation(saturation);
+        pp_settings.picture_adjust = !SpartanGraphics::PictureNeutral(brightness, contrast, gamma, saturation);
     }
     // spartanport: HDR output's paper white and peak (live), and whether the menu's HDR rows act.
     pp_settings.hdr_paper_white = float(graphics.hdr_paper_white);

@@ -186,6 +186,8 @@ struct Values {
     std::atomic<int> picture_brightness{SpartanGraphics::PictureBrightnessNeutral};
     std::atomic<int> picture_contrast{SpartanGraphics::PictureContrastNeutral};
     std::atomic<int> picture_gamma{SpartanGraphics::PictureGammaNeutral};
+    /// Colour strength (picture_saturation, percent; 100 as made). Live, SDR only.
+    std::atomic<int> picture_saturation{SpartanGraphics::PictureSaturationNeutral};
     /// HDR output's paper white and peak, in nits (SpartanGraphics::Hdr*; ini keys hdr_paper_white,
     /// hdr_peak). Live.
     std::atomic<int> hdr_paper_white{SpartanGraphics::HdrPaperWhiteDefault};

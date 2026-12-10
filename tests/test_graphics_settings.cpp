@@ -270,8 +270,11 @@ int main() {
     assert(G::ParseRcasStrength(100) == 100 && G::ParseRcasStrength(101) == 75 && G::ParseRcasStrength(-1) == 75);
     assert(G::RcasAttenuation(100) == 0.0f && G::RcasAttenuation(0) == 2.0f && G::RcasAttenuation(75) == 0.5f);
     // Picture controls: only the neutral triple leaves the picture alone, and the mappings hold their ends.
-    assert(G::PictureNeutral(0, 100, 220) && !G::PictureNeutral(1, 100, 220) && !G::PictureNeutral(0, 99, 220) &&
-           !G::PictureNeutral(0, 100, 240));
+    assert(G::PictureNeutral(0, 100, 220, 100) && !G::PictureNeutral(1, 100, 220, 100) &&
+           !G::PictureNeutral(0, 99, 220, 100) && !G::PictureNeutral(0, 100, 240, 100) &&
+           !G::PictureNeutral(0, 100, 220, 99) && !G::PictureNeutral(0, 100, 220, 101));
+    assert(G::PictureSaturation(100) == 1.0f && G::PictureSaturation(0) == 0.0f && G::PictureSaturation(200) == 2.0f);
+    assert(G::PictureSaturation(-5) == 0.0f && G::PictureSaturation(900) == 2.0f && G::PictureSaturation(50) == 0.5f);
     assert(G::PicturePower(220) == 1.0f && G::PicturePower(180) == 180.0f / 220.0f && G::PicturePower(280) == 280.0f / 220.0f);
     assert(G::PicturePower(100) == G::PicturePower(180) && G::PicturePower(999) == G::PicturePower(280));
     assert(G::PictureContrast(100) == 1.0f && G::PictureContrast(50) == 0.5f && G::PictureContrast(150) == 1.5f);
@@ -491,52 +494,61 @@ int main() {
     {
         // Picture controls: neutral by default, clamped, either gamma spelling, kept by Save().
         const SpartanSettings::Values fresh{};
-        assert(G::PictureNeutral(fresh.picture_brightness, fresh.picture_contrast, fresh.picture_gamma));
+        assert(G::PictureNeutral(fresh.picture_brightness, fresh.picture_contrast, fresh.picture_gamma,
+                                 fresh.picture_saturation));
         {
             std::ofstream out(path);
-            out << "picture_brightness=-20\npicture_contrast=120\npicture_gamma=2.4\n";
+            out << "picture_brightness=-20\npicture_contrast=120\npicture_gamma=2.4\npicture_saturation=130\n";
         }
         SpartanSettings::Load();
         assert(v.picture_brightness == -20 && v.picture_contrast == 120 && v.picture_gamma == 240);
+        assert(v.picture_saturation == 130);
         SpartanSettings::Save();
         const std::string picture_ini = Read(path);
         assert(picture_ini.find("picture_brightness=-20\n") != std::string::npos);
         assert(picture_ini.find("picture_contrast=120\n") != std::string::npos);
         assert(picture_ini.find("picture_gamma=240\n") != std::string::npos);
+        assert(picture_ini.find("picture_saturation=130\n") != std::string::npos);
         SpartanSettings::Load();  // what Save() wrote reads back the same
         assert(v.picture_brightness == -20 && v.picture_contrast == 120 && v.picture_gamma == 240);
+        assert(v.picture_saturation == 130);
         {
             std::ofstream out(path);
-            out << "picture_brightness=900\npicture_contrast=900\npicture_gamma=900\n";
+            out << "picture_brightness=900\npicture_contrast=900\npicture_gamma=900\npicture_saturation=900\n";
         }
         SpartanSettings::Load();
         assert(v.picture_brightness == 50 && v.picture_contrast == 150 && v.picture_gamma == 280);
+        assert(v.picture_saturation == 200);
         {
             std::ofstream out(path);
-            out << "picture_brightness=-900\npicture_contrast=-900\npicture_gamma=0\n";
+            out << "picture_brightness=-900\npicture_contrast=-900\npicture_gamma=0\npicture_saturation=-900\n";
         }
         SpartanSettings::Load();
         assert(v.picture_brightness == -50 && v.picture_contrast == 50 && v.picture_gamma == 180);
+        assert(v.picture_saturation == 0);
         {
             std::ofstream out(path);
-            out << "picture_brightness=\npicture_contrast=\npicture_gamma=\n";
+            out << "picture_brightness=\npicture_contrast=\npicture_gamma=\npicture_saturation=\n";
         }
         SpartanSettings::Load();
-        assert(G::PictureNeutral(v.picture_brightness, v.picture_contrast, v.picture_gamma));
+        assert(G::PictureNeutral(v.picture_brightness, v.picture_contrast, v.picture_gamma, v.picture_saturation));
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "10");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "90");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "2.6");
+        SetEnvironment("SPARTAN_PICTURE_SATURATION", "40");
         SpartanSettings::Load();
         assert(v.picture_brightness == 10 && v.picture_contrast == 90 && v.picture_gamma == 260);
+        assert(v.picture_saturation == 40);
+        SetEnvironment("SPARTAN_PICTURE_SATURATION", "");
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "");
         {
             std::ofstream out(path);
-            out << "picture_brightness=0\npicture_contrast=100\npicture_gamma=220\n";
+            out << "picture_brightness=0\npicture_contrast=100\npicture_gamma=220\npicture_saturation=100\n";
         }
         SpartanSettings::Load();
-        assert(G::PictureNeutral(v.picture_brightness, v.picture_contrast, v.picture_gamma));
+        assert(G::PictureNeutral(v.picture_brightness, v.picture_contrast, v.picture_gamma, v.picture_saturation));
     }
 
     {
