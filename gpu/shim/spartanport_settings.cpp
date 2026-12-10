@@ -401,6 +401,7 @@ void Load() {
     v.startup_deferred_readback = v.deferred_readback;
     v.startup_stale_readback = v.stale_readback;
     v.startup_anisotropy = v.anisotropy;
+    v.startup_fov_scale = v.fov_scale;
 }
 
 // "update,repeat": the prompt kinds of a bit set, in src/qte_hook.h's SPARTAN_QTE_KIND_* order.
@@ -497,6 +498,7 @@ bool GraphicsNeedRestart() {
            v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback ||
            v.anisotropy != v.startup_anisotropy || v.glyph_style != v.startup_glyph_style ||
+           v.fov_scale != v.startup_fov_scale ||
            // The launcher patches the render size of the preset (or none without an upscaler).
            v.preset != v.startup_preset ||
            (v.upscaler == UpscalerOff) != (v.startup_upscaler == UpscalerOff) ||

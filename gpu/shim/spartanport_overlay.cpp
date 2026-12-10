@@ -935,6 +935,12 @@ void ImageTab() {
                   "Sharper floors and walls seen at an angle. Little cost on most GPUs.");
         ImGui::EndTable();
     }
+    Separator("Camera (applied on restart)");
+    if (BeginRows("##camera")) {
+        SliderRow("Field of view", s.fov_scale, G::FovScaleMin, G::FovScaleMax, "%d%%",
+                  "Multiplies the field of view of the ultrawide render sizes. 100% is the game's own. Applies on restart.");
+        ImGui::EndTable();
+    }
     DisabledText("F12 saves a screenshot to the user\\screenshots folder.");
     Separator("Information");
     if (BeginRows("##image_info")) {
@@ -1117,6 +1123,7 @@ int RestartChanges() {
            (s.monitor != s.startup_monitor) + (s.hdr != s.startup_hdr) +
            (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback) +
            (s.anisotropy != s.startup_anisotropy) + (s.preset != s.startup_preset) +
+           (s.fov_scale != s.startup_fov_scale) +
            ((s.upscaler == SpartanSettings::UpscalerOff) != (s.startup_upscaler == SpartanSettings::UpscalerOff) ||
             SpartanSettings::NeedsLivePath(s.upscaler) != SpartanSettings::NeedsLivePath(s.startup_upscaler) ||
             SpartanSettings::NeedsXessRestart(s.upscaler, s.startup_upscaler));

@@ -580,6 +580,17 @@ int main() {
         SpartanSettings::Load();
         assert(v.fov_scale == 120);
         SetEnvironment("SPARTAN_FOV_SCALE", "");
+        // A change of fov_scale needs a restart (the launcher's patch compiler reads it).
+        {
+            std::ofstream out(path);
+            out << "fov_scale=100\n";
+        }
+        SpartanSettings::Load();
+        assert(!SpartanSettings::GraphicsNeedRestart());
+        v.fov_scale = 120;
+        assert(SpartanSettings::GraphicsNeedRestart());
+        v.fov_scale = 100;
+        assert(!SpartanSettings::GraphicsNeedRestart());
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "");
