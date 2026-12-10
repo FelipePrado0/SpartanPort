@@ -525,6 +525,8 @@ void GameTab() {
     if (BeginRows("##controller")) {
         SliderRow("Vibration", s.vibration, 0, 100, "%d%%",
                   "Strength of the controller's vibration. 0% turns it off.");
+        SliderRow("Light bar brightness", s.light_bar_brightness, 0, 100, "%d%%",
+                  "Brightness of the controller's light bar (DualShock 4 and DualSense). 0% turns it off.");
         static const char* const confirm_styles[] = {"Cross confirms, Circle cancels", "Circle confirms, Cross cancels"};
         ChoiceRow("Menu confirm button", s.menu_confirm_swap, confirm_styles, nullptr, 2,
                   "Which controller button confirms choices in save/load lists and confirmation dialogs.");

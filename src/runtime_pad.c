@@ -125,13 +125,31 @@ static void play_click(PadData *d) {
 
 /* Last light bar colour the game asked for, and the pad it was last written to (so a pad that
  * reconnects gets it again). Called under lock. */
-static struct { uint8_t rgb[3]; bool set; SDL_Gamepad *applied_to; } light_bar;
-/* Writes the game's light bar colour to the pad, once per pad. Pads without an RGB LED are skipped. */
+static struct { uint8_t rgb[3]; bool set; SDL_Gamepad *applied_to; unsigned percent; } light_bar;
+/* One colour channel at the menu's light bar brightness (0 to 100%). */
+static uint8_t light_bar_scale(uint8_t channel, unsigned percent) {
+    return (uint8_t)(channel*(percent>100 ? 100 : percent)/100);
+}
+static unsigned light_bar_percent(void) {
+    const int percent=spartanportgpu_light_bar_percent();
+    return percent<0 ? 0 : percent>100 ? 100 : (unsigned)percent;
+}
+/* Every light bar write goes through here, so the hit flash and the QTE colours are dimmed too. */
+static void set_led(SDL_Gamepad *g, uint8_t r, uint8_t gr, uint8_t b) {
+    const unsigned percent=light_bar_percent();
+    SDL_SetGamepadLED(g,light_bar_scale(r,percent),light_bar_scale(gr,percent),light_bar_scale(b,percent));
+}
+/* Writes the game's light bar colour to the pad, once per pad and again when the brightness changes.
+ * A pad the game never coloured keeps its own colour until the brightness is lowered (then the PS4
+ * player 1 blue). Pads without an RGB LED are skipped. */
 static void apply_light_bar(SDL_Gamepad *g) {
-    if (!g || !light_bar.set || light_bar.applied_to==g) return;
-    light_bar.applied_to=g;
-    if (SDL_GetBooleanProperty(SDL_GetGamepadProperties(g),SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN,false))
-        SDL_SetGamepadLED(g,light_bar.rgb[0],light_bar.rgb[1],light_bar.rgb[2]);
+    const unsigned percent=light_bar_percent();
+    if (!g || (light_bar.applied_to==g && light_bar.percent==percent)) return;
+    if (!light_bar.set && percent==100 && light_bar.applied_to!=g) return;
+    light_bar.applied_to=g; light_bar.percent=percent;
+    if (!SDL_GetBooleanProperty(SDL_GetGamepadProperties(g),SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN,false)) return;
+    if (light_bar.set) set_led(g,light_bar.rgb[0],light_bar.rgb[1],light_bar.rgb[2]);
+    else set_led(g,0,0,255);
 }
 
 /* Opens the first gamepad SDL knows about; called under lock. */
@@ -679,7 +697,7 @@ static struct { bool seen, flashing; uint32_t seq; float health; uint64_t until;
 /* Puts the light bar back to the colour the game set, or to the PS4 player 1 blue if it set none. */
 static void restore_light(SDL_Gamepad *g) {
     if (light_bar.set) { light_bar.applied_to=NULL; apply_light_bar(g); }
-    else SDL_SetGamepadLED(g,0,0,255); /* the pad's own colour: player 1 blue */
+    else set_led(g,0,0,255); /* the pad's own colour: player 1 blue */
 }
 /* Ends a finished flash, then starts one (red, HIT_FLASH_US) when the player's health dropped since
  * the last hit the hook counted. The first reading only sets the baseline. */
@@ -695,7 +713,7 @@ static void update_hit_flash(SDL_Gamepad *g, uint64_t now) {
     if (player.seq==hit.seq) return;
     if (hit.seen && player.health<hit.health) {
         hit.until=now+HIT_FLASH_US;
-        if (!hit.flashing) { hit.flashing=true; SDL_SetGamepadLED(g,255,0,0); }
+        if (!hit.flashing) { hit.flashing=true; set_led(g,255,0,0); }
     }
     hit.seen=true; hit.seq=player.seq; hit.health=player.health;
 }
@@ -723,7 +741,7 @@ static void update_qte_flash(SDL_Gamepad *g, uint64_t now) {
     const int shown=type>=0 && (now/QTE_BLINK_US)%2==0 ? type : -1;
     if (shown==qte_led.shown) return;
     qte_led.shown=shown;
-    if (shown>=0) SDL_SetGamepadLED(g,rgb[0],rgb[1],rgb[2]);
+    if (shown>=0) set_led(g,rgb[0],rgb[1],rgb[2]);
     else restore_light(g);
 }
 

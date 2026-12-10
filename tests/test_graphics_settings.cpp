@@ -321,6 +321,20 @@ int main() {
         std::ofstream(saved) << "dualsense_triggers=0\n";
         SpartanSettings::Load();
         assert(!v.dualsense_triggers);
+        // Light bar brightness (#1305): 100% without the line, clamped to 0..100, kept by Save().
+        assert(v.light_bar_brightness == 100);
+        std::ofstream(saved) << "light_bar_brightness=150\n";
+        SpartanSettings::Load();
+        assert(v.light_bar_brightness == 100);
+        std::ofstream(saved) << "light_bar_brightness=40\n";
+        SpartanSettings::Load();
+        assert(v.light_bar_brightness == 40);
+        SpartanSettings::Save();
+        assert(Read(saved).find("light_bar_brightness=40\n") != std::string::npos);
+        std::ofstream(saved) << "light_bar_brightness=-5\n";
+        SpartanSettings::Load();
+        assert(v.light_bar_brightness == 0);
+        v.light_bar_brightness = 100;
         std::remove(saved);
         SetEnvironment("SPARTAN_CONFIG", path);
     }

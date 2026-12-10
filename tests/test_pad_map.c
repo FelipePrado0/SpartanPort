@@ -5,6 +5,7 @@
 
 int spartanportgpu_overlay_captures_input(void) { return 0; }
 int spartanportgpu_vibration_percent(void) { return 100; }
+int spartanportgpu_light_bar_percent(void) { return 100; }
 unsigned spartanportgpu_dualsense_features(int *speaker_gain) { *speaker_gain=4; return 0; }
 int spartanportgpu_mouse_prompt_distance(void) { return 48; }
 static int pause_keys;

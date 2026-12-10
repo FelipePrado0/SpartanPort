@@ -11,6 +11,8 @@ static int vibration_percent=100;
 static uint16_t rumble_low, rumble_high;
 int spartanportgpu_overlay_captures_input(void) { return capture; }
 int spartanportgpu_vibration_percent(void) { return vibration_percent; }
+static int light_bar_percent_set=100;
+int spartanportgpu_light_bar_percent(void) { return light_bar_percent_set; }
 unsigned spartanportgpu_dualsense_features(int *speaker_gain) { *speaker_gain=4; return 0; }
 static int engine_fps_steps, engine_fps_presses;
 void spartanportgpu_engine_fps_step(int direction) { engine_fps_steps+=direction; ++engine_fps_presses; }
@@ -626,6 +628,20 @@ int main(void) {
     assert(pad_reset_light_bar(1)==0);
     assert(led_writes==2 && led_rgb[0]==0 && led_rgb[1]==0 && led_rgb[2]==255);
     assert(pad_light_bar(2,red)==ERR_INVALID_HANDLE);
+    /* The menu's light bar brightness scales every colour; a change is written at the next read. */
+    assert(light_bar_scale(255,100)==255 && light_bar_scale(255,50)==127 && light_bar_scale(255,0)==0);
+    assert(light_bar_scale(16,50)==8 && light_bar_scale(255,150)==255);
+    light_bar_percent_set=50;
+    assert(pad_light_bar(1,red)==0);
+    assert(led_writes==3 && led_rgb[0]==127 && led_rgb[1]==8 && led_rgb[2]==0);
+    light_bar_percent_set=0;
+    (void)read_pad();
+    assert(led_writes==4 && led_rgb[0]==0 && led_rgb[1]==0 && led_rgb[2]==0);
+    (void)read_pad();
+    assert(led_writes==4);
+    light_bar_percent_set=100;
+    (void)read_pad();
+    assert(led_writes==5 && led_rgb[0]==255 && led_rgb[1]==16 && led_rgb[2]==0);
     assert(data.touches[0].x==1439 && data.touches[0].y==471 && data.touches[0].id==0);
     assert(data.touches[1].x==480 && data.touches[1].y==942 && data.touches[1].id==1);
     capture=1;
