@@ -165,8 +165,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
                                              : std::clamp(i, SpartanGraphics::PictureSaturationMin,
                                                           SpartanGraphics::PictureSaturationMax);
     } else if (key == "fov_scale") {
-        v.fov_scale = value.empty() ? SpartanGraphics::FovScaleNeutral
-                                    : std::clamp(i, SpartanGraphics::FovScaleMin, SpartanGraphics::FovScaleMax);
+        // As the launcher reads it: below 10 a factor (1.1), else a percent (110); not a positive number: neutral.
+        const double scale = std::atof(value.c_str());
+        v.fov_scale = !(scale > 0.0) ? SpartanGraphics::FovScaleNeutral
+                                     : int(std::lround(std::clamp(scale < 10.0 ? scale * 100.0 : scale,
+                                                                  double(SpartanGraphics::FovScaleMin),
+                                                                  double(SpartanGraphics::FovScaleMax))));
     } else if (key == "picture_gamma") {
         v.picture_gamma = SpartanGraphics::ParsePictureGamma(value);
     } else if (key == "hdr_paper_white") {

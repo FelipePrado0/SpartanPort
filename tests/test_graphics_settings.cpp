@@ -597,7 +597,7 @@ int main() {
             out << "fov_scale=0\n";
         }
         SpartanSettings::Load();
-        assert(v.fov_scale == 50);
+        assert(v.fov_scale == 100);  // not a scale: neutral, as the launcher reads it
         {
             std::ofstream out(path);
             out << "fov_scale=\n";
@@ -607,6 +607,13 @@ int main() {
         SetEnvironment("SPARTAN_FOV_SCALE", "120");
         SpartanSettings::Load();
         assert(v.fov_scale == 120);
+        // Below 10 it is a factor, as the launcher's patch compiler reads it.
+        SetEnvironment("SPARTAN_FOV_SCALE", "1.1");
+        SpartanSettings::Load();
+        assert(v.fov_scale == 110);
+        SetEnvironment("SPARTAN_FOV_SCALE", "0.5");
+        SpartanSettings::Load();
+        assert(v.fov_scale == 50);
         SetEnvironment("SPARTAN_FOV_SCALE", "");
         // A change of fov_scale needs a restart (the launcher's patch compiler reads it).
         {
