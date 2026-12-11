@@ -344,9 +344,12 @@ class AspectRatioTest(unittest.TestCase):
         self.assertEqual(g.aspect_of('1280x1024'), '5:4')  # a mod's size outside the named ones
 
     def test_aspects_in_a_fixed_order_with_the_others_last(self):
-        self.assertEqual(g.aspects(g.RESOLUTIONS), ['16:9', '16:10', '21:9', '32:9', '48:9', '4:3'])
+        self.assertEqual(g.aspects(g.RESOLUTIONS), ['16:9', '16:10', '21:9', '32:9', '48:9', '4:3', '9:16', '3:4', '5:8'])
         self.assertEqual(g.resolutions_for('48:9', g.RESOLUTIONS), ['11520x2160'])  # #719
-        self.assertEqual(g.aspects(g.resolutions(('1280x1024',))), ['16:9', '16:10', '21:9', '32:9', '48:9', '4:3', '5:4'])
+        self.assertEqual(g.resolutions_for('9:16', g.RESOLUTIONS), ['1080x1920'])  # #591
+        self.assertEqual(g.resolutions_for('3:4', g.RESOLUTIONS), ['1080x1440'])
+        self.assertEqual(g.resolutions_for('5:8', g.RESOLUTIONS), ['1200x1920'])
+        self.assertEqual(g.aspects(g.resolutions(('1280x1024',))), ['16:9', '16:10', '21:9', '32:9', '48:9', '4:3', '9:16', '3:4', '5:4', '5:8'])
 
     def test_resolutions_of_an_aspect_smallest_first_native_on_top(self):
         self.assertEqual(g.resolutions_for('16:9', g.RESOLUTIONS),
@@ -416,6 +419,14 @@ class SteamDeckTest(unittest.TestCase):
             self.assertEqual((w % 2, h % 2), (0, 0))
         self.assertIsNone(g.upscale_render_size(9, (1920, 1080)))
         self.assertIsNone(g.upscale_render_size('x', (1920, 1080)))
+
+    def test_upscale_render_size_matches_the_shared_table(self):
+        # tests/upscale_render_sizes.txt: the launcher (Rust) and the game's menus (C++) read it too.
+        table = Path(__file__).with_name('upscale_render_sizes.txt').read_text().splitlines()
+        rows = [list(map(int, line.split())) for line in table if line.strip() and not line.startswith('#')]
+        self.assertGreaterEqual(len(rows), 10)
+        for preset, ow, oh, rw, rh in rows:
+            self.assertEqual(g.upscale_render_size(preset, (ow, oh)), (rw, rh), (preset, ow, oh))
 
     def test_upscale_render_size_goes_above_the_games_1080p(self):
         self.assertEqual(g.upscale_render_size(5, (2560, 1440)), (1970, 1108))

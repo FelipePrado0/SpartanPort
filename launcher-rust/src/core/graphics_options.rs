@@ -405,6 +405,35 @@ pub fn applied_engine_fps(names: &[String]) -> u32 {
         .unwrap_or(DEFAULT_VBLANK_HZ)
 }
 
+/// The player's field of view multiplier from `ini` (`fov_scale`) or `environment`
+/// (`SPARTAN_FOV_SCALE`, which wins): percent `110` or plain `1.1`; 1.0 when unset or not a number.
+/// As `graphics_options.fov_scale` of the Python; `patches::clamp_fov_scale` bounds it.
+pub fn fov_scale_from(
+    ini: &IndexMap<String, String>,
+    environment: &IndexMap<String, String>,
+) -> f64 {
+    let text = environment
+        .get("SPARTAN_FOV_SCALE")
+        .filter(|text| !text.is_empty())
+        .or_else(|| ini.get("fov_scale"))
+        .map_or("", |text| text.trim());
+    match text.parse::<f64>() {
+        Ok(value) if value.is_finite() && value > 0.0 => {
+            if value >= 10.0 {
+                value / 100.0
+            } else {
+                value
+            }
+        }
+        _ => 1.0,
+    }
+}
+
+/// `fov_scale_from` for the keys of the ini file at `config`.
+pub fn fov_scale(config: &Path, environment: &IndexMap<String, String>) -> f64 {
+    fov_scale_from(&read_file_values(config), environment)
+}
+
 /// The environment variables the game reads the options from.
 pub fn environment(options: &Options) -> IndexMap<String, String> {
     [
@@ -431,13 +460,17 @@ const PRESET_SCALES: [f64; 6] = [1.0, 1.5, 1.7, 2.0, 3.0, 1.3];
 /// straight into the display buffer, before the upscaler can run, so it is 2 pixels short instead.
 /// Near 1920x1080 that is not enough: a scene that rounds up to 1920x1080 (width to 16, height to
 /// 8, 1918x1078 for one) played the pre-rendered cutscenes black (#1184), so 1920x1080 renders at
-/// 1904x1072, still 16:9. None for an unknown preset.
+/// 1904x1072, still 16:9. None for an unknown preset. The floor and ceiling swap axes for a
+/// portrait output, so it keeps its shape (360 wide at the smallest).
 pub fn upscale_render_size(preset: &str, output: (u32, u32)) -> Option<(u32, u32)> {
     let scale = *PRESET_SCALES.get(preset.trim().parse::<usize>().ok()?)?;
     let even = |value: f64| ((value / 2.0).round() * 2.0) as u32;
+    // The 640x360 floor and 7680x4320 ceiling follow the output's orientation.
+    let ((min_w, min_h), (max_w, max_h)) =
+        if output.0 >= output.1 { ((640, 360), (7680, 4320)) } else { ((360, 360), (4320, 7680)) };
     let size = (
-        even(f64::from(output.0) / scale).clamp(640, 7680),
-        even(f64::from(output.1) / scale).clamp(360, 4320),
+        even(f64::from(output.0) / scale).clamp(min_w, max_w),
+        even(f64::from(output.1) / scale).clamp(min_h, max_h),
     );
     if size == (1920, 1080) {
         return Some((1904, 1072));
@@ -693,6 +726,30 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn fov_scale_reads_percent_or_plain_and_the_environment_wins() {
+        let none = map(&[]);
+        for (ini, expected) in [("110", 1.1), ("1.25", 1.25), ("100", 1.0), (" 90 ", 0.9)] {
+            assert_eq!(
+                fov_scale_from(&map(&[("fov_scale", ini)]), &none),
+                expected,
+                "{ini}"
+            );
+        }
+        let env = map(&[("SPARTAN_FOV_SCALE", "90")]);
+        assert_eq!(fov_scale_from(&map(&[("fov_scale", "110")]), &env), 0.9);
+        let empty = map(&[("SPARTAN_FOV_SCALE", "")]);
+        assert_eq!(fov_scale_from(&map(&[("fov_scale", "110")]), &empty), 1.1);
+        for bad in ["", "wide", "nan", "inf", "-5", "0"] {
+            assert_eq!(
+                fov_scale_from(&map(&[("fov_scale", bad)]), &none),
+                1.0,
+                "{bad}"
+            );
+        }
+        assert_eq!(fov_scale_from(&none, &none), 1.0);
     }
 
     fn startup(pairs: &[(&str, &str)]) -> Options {
@@ -1224,6 +1281,37 @@ mod tests {
         found.sort();
         expected.sort();
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn the_game_lists_the_launcher_resolutions_in_order() {
+        // gpu/shim/spartanport_graphics.h Resolutions is an index in the game (window.cpp,
+        // spartanport.ini keeps names): the order and the count match RESOLUTIONS.
+        let header = fs::read_to_string(repo("gpu/shim/spartanport_graphics.h")).unwrap();
+        let rest = header.split("Resolutions = {").nth(1).unwrap();
+        let (list, _) = rest.split_once("};").unwrap();
+        let found: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert_eq!(found, RESOLUTIONS);
+        assert!(header.contains(&format!(
+            "std::string_view, {}> Resolutions",
+            RESOLUTIONS.len()
+        )));
+    }
+
+    #[test]
+    fn a_portrait_resolution_is_kept_and_patched() {
+        let startup = |name: &str| startup(&[("render_resolution", name)]).render_resolution;
+        assert_eq!(startup("1080x1920"), "1080x1920");
+        let xml = fs::read_to_string(repo("patches/CUSA01623.xml")).unwrap();
+        // A 9:16 output rendered below its size takes the display aspect, with no Hor+ hooks.
+        let made = resolution_patch_xml(&xml, 720, 1280, (1080, 1920)).unwrap();
+        assert!(made.contains("Address=\"0x005f0b57\" Value=\"0000103f0000103f\""));
+        assert!(!made.contains("0x005cbeff"));
+        let built_in = &xml[xml.find("Name=\"Resolution Patch - 1080x1920\"").unwrap()..];
+        let built_in = &built_in[..built_in.find("</Metadata>").unwrap()];
+        assert!(built_in.contains("Address=\"0x005f0b57\" Value=\"0000103f0000103f\""));
+        assert!(built_in.contains("Address=\"0x005f0b3b\" Value=\"38040000\""));
+        assert!(built_in.contains("Address=\"0x005f0b43\" Value=\"80070000\""));
     }
 
     fn dmi(vendor: &str, product: &str) -> tempfile::TempDir {

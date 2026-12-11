@@ -340,7 +340,7 @@ pub fn patch_status(out_dir: &Path) -> Option<PatchStatus> {
 /// the launcher's interface: `plan` and `apply` are.
 #[doc(hidden)]
 pub mod compiler {
-    pub use super::{compile_patches, eboot_image, eboot_segments, Write};
+    pub use super::{compile_patches, compile_scaled, eboot_image, eboot_segments, Write};
 }
 
 /// The PS4 address of the eboot's virtual address 0: patch addresses are PS4 addresses, image
@@ -983,6 +983,43 @@ pub fn compile_patches(
     segments: &[Segment],
     image: Option<&[u8]>,
 ) -> Result<(Vec<Write>, IndexMap<String, String>), PatchError> {
+    compile_scaled(xml, names, app_version, segments, image, 1.0)
+}
+
+/// The bounds of the player's field of view factor (`patches.py`'s `FOV_SCALE_MIN`/`MAX`).
+pub const FOV_SCALE_MIN: f64 = 0.5;
+pub const FOV_SCALE_MAX: f64 = 1.5;
+
+/// `scale` kept within the bounds; NaN is no change.
+pub fn clamp_fov_scale(scale: f64) -> f64 {
+    if scale.is_nan() {
+        1.0
+    } else {
+        scale.clamp(FOV_SCALE_MIN, FOV_SCALE_MAX)
+    }
+}
+
+/// The float32 `data` times the clamped `scale`, rounded to a float32 once like the Python's
+/// `scaled_fov_constant`: the ultrawide's own k stays in it.
+fn scaled_fov_constant(data: &[u8], scale: f64) -> Result<Vec<u8>, PatchError> {
+    let bytes: [u8; 4] = data.try_into().map_err(|_| {
+        PatchError::Invalid("the field of view constant is not a float32".to_string())
+    })?;
+    let k = f64::from(f32::from_le_bytes(bytes)) * clamp_fov_scale(scale);
+    Ok((k as f32).to_le_bytes().to_vec())
+}
+
+/// `compile_patches` with the player's field of view `fov_scale` (1.0: none) multiplying the
+/// factor k of an entry that has one (its `Target` \"K\" with a `Line`: the ultrawide camera caves).
+#[doc(hidden)]
+pub fn compile_scaled(
+    xml: &Path,
+    names: &[String],
+    app_version: Option<&str>,
+    segments: &[Segment],
+    image: Option<&[u8]>,
+    fov_scale: f64,
+) -> Result<(Vec<Write>, IndexMap<String, String>), PatchError> {
     let text = read_text(xml)?;
     let doc = parse(&text)?;
     let mut found: HashMap<&str, roxmltree::Node> = HashMap::new();
@@ -1027,13 +1064,22 @@ pub fn compile_patches(
             }
             Err(error) => return Err(error),
         };
-        for (line, offset) in lines.iter().zip(sites) {
+        let fov_line = meta
+            .descendants()
+            .filter(|n| n.has_tag_name("Target") && n.attribute("Name") == Some("K"))
+            .find(|n| n.attribute("Line").is_some_and(|l| !l.is_empty()))
+            .map(|n| int_attribute(n, "Line", None, 10))
+            .transpose()?;
+        for (index, (line, offset)) in lines.iter().zip(sites).enumerate() {
             let value = line.attribute("Value").unwrap_or_default();
-            let bytes = if value.contains('{') {
+            let mut bytes = if value.contains('{') {
                 fill(value, offset, &targets)?
             } else {
                 encode(*line)?
             };
+            if fov_scale != 1.0 && i64::try_from(index).ok() == fov_line {
+                bytes = scaled_fov_constant(&bytes, fov_scale)?;
+            }
             let Some(address) = u64::try_from(offset)
                 .ok()
                 .filter(|&start| fits(segments, start, bytes.len()))
@@ -1587,9 +1633,17 @@ pub struct PatchPlan {
     /// What the launcher handed over, as `SPARTAN_PATCHES` carries it.
     launcher_list: Option<Vec<String>>,
     external: Option<ExternalFiles>,
+    /// The player's field of view factor (`spartanport.ini` `fov_scale`), 1.0 when unset.
+    fov_scale: f64,
 }
 
 impl PatchPlan {
+    /// The same plan with the player's field of view factor (`graphics_options::fov_scale`).
+    pub fn with_fov_scale(mut self, fov_scale: f64) -> Self {
+        self.fov_scale = fov_scale;
+        self
+    }
+
     /// The launcher's list (`SPARTAN_PATCHES`); `None` for a game without a profile and for a
     /// script selection.
     pub fn launcher_list(&self) -> Option<&[String]> {
@@ -1633,6 +1687,7 @@ pub fn plan(input: &PlanInput, log: &mut dyn io::Write) -> Result<PatchPlan, Pat
             dir: external.dir.to_path_buf(),
             config: external.config.to_path_buf(),
         }),
+        fov_scale: 1.0,
     };
     let Some(profile) = profile else {
         return Ok(plan);
@@ -1749,7 +1804,14 @@ pub fn apply(
     let elf = read_file(eboot_elf)?;
     let segments = eboot_segments(&elf)?;
     let image = eboot_image(&elf)?;
-    let (mut writes, skipped) = compile_patches(xml, &plan.names, None, &segments, Some(&image))?;
+    let (mut writes, skipped) = compile_scaled(
+        xml,
+        &plan.names,
+        None,
+        &segments,
+        Some(&image),
+        plan.fov_scale,
+    )?;
     for (name, reason) in &skipped {
         let _ = writeln!(log, "Patches: {name} skipped ({reason} in this eboot.bin)");
     }
@@ -2056,6 +2118,81 @@ mod compile_tests {
             .iter()
             .map(|w| (w.address, w.bytes.clone()))
             .collect()
+    }
+
+    /// The bytes of the K constant of the 3440x1440 entry for `scale`.
+    fn fov_k(name: &str, scale: f64) -> Vec<u8> {
+        let (writes, _) = compile_scaled(
+            &spartan(),
+            &strings(&[name]),
+            Some("01.02"),
+            &segments(0x600_0000),
+            None,
+            scale,
+        )
+        .unwrap();
+        by_address(&writes)[&(0x5c_03c1 - 0x40_0000)].clone()
+    }
+
+    #[test]
+    fn fov_scale_multiplies_k_as_the_python_does() {
+        // Bytes of scripts/patches.py compile_patches(..., fov_scale=scale) for the same entry:
+        // 1.34375 (3440/1440 / (16/9)) times the scale, one float32 rounding.
+        let name = "Resolution Patch - 3440x1440";
+        for (scale, expected) in [
+            (1.0, "0000ac3f"),
+            (0.5, "00002c3f"),
+            (0.8, "9a99893f"),
+            (1.1, "3333bd3f"),
+            (1.25, "0000d73f"),
+            (1.5, "00000140"),
+            (9.0, "00000140"),
+            (0.01, "00002c3f"),
+            (f64::NAN, "0000ac3f"),
+        ] {
+            let hex: String = fov_k(name, scale)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(hex, expected, "{scale}");
+        }
+    }
+
+    #[test]
+    fn fov_scale_only_changes_the_k_constant() {
+        let name = "Resolution Patch - 3440x1440";
+        let (plain, _) = compile(&spartan(), &[name], Some("01.02"), 0x600_0000, None);
+        let (scaled, _) = compile_scaled(
+            &spartan(),
+            &strings(&[name]),
+            Some("01.02"),
+            &segments(0x600_0000),
+            None,
+            1.2,
+        )
+        .unwrap();
+        assert_eq!(plain.len(), scaled.len());
+        let changed: Vec<u64> = plain
+            .iter()
+            .zip(&scaled)
+            .filter(|(a, b)| a != b)
+            .map(|(a, _)| a.address)
+            .collect();
+        assert_eq!(changed, [0x5c_03c1 - 0x40_0000]);
+        // Entries without a camera cave have no k: untouched.
+        for name in ["Resolution Patch - 1920x1200", "Resolution Patch - 4K"] {
+            let (plain, _) = compile(&spartan(), &[name], Some("01.02"), 0x600_0000, None);
+            let (scaled, _) = compile_scaled(
+                &spartan(),
+                &strings(&[name]),
+                Some("01.02"),
+                &segments(0x600_0000),
+                None,
+                1.3,
+            )
+            .unwrap();
+            assert_eq!(plain, scaled, "{name}");
+        }
     }
 
     /// Where the rel32 at `data[at..at + 4]` points, measured from `end`.

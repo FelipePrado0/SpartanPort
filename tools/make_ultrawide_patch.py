@@ -17,6 +17,12 @@
 
 The entries are a mod: put the folder holding FILE (extras/mods/Ultrawide) in the mods folder.
 
+--fov-scale F (0.5 to 1.5) multiplies the factor k of the entry by F instead of replacing it, so an ultrawide
+size keeps its Hor+ view and F adds to it (k = (WIDTH/HEIGHT)/(16/9) * F). On a size that is not wider than
+16:9 the entry has no factor of its own, so F is k and the camera caves are added. It is written into the entry:
+change it by generating the entry again. For the built-in ultrawide sizes the game's own start does the same
+without an entry of yours: spartanport.ini fov_scale (percent) scales their k (docs/ultrawide.md).
+
 Why. The game's camera has a fixed horizontal field of view: with only the render resolution changed,
 a 21:9 picture is the 16:9 one cropped top and bottom ("zoomed in"). On a screen taller than 16:9 (16:10)
 the same fixed horizontal view simply shows more at the top and bottom, without distortion, so for those
@@ -43,7 +49,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from make_signatures import code_signature, load, pattern_text  # noqa: E402
-from patches import EBOOT_BASE, find_pattern, locate  # noqa: E402
+from patches import EBOOT_BASE, FOV_SCALE_MAX, FOV_SCALE_MIN, find_pattern, locate  # noqa: E402
 
 REFERENCE_ASPECT = 16 / 9
 TESTED_IN_GAME = {(2560, 1080), (3440, 1440), (3840, 1600), (5120, 1440), (1920, 1200), (2560, 1600)}  # the sizes somebody has played at; the others say so in their Note
@@ -113,11 +119,24 @@ def aspect_floats(aspect):
     return first + second
 
 
-def entry(image, text, reference_lines, width, height, fov=None):
+def field_of_view_factor(aspect, fov=None, scale=1.0):
+    """k, the factor of the field of view tangent. The shape's own: (WIDTH/HEIGHT) / (16/9), or `fov` when it is
+    given (a portrait picture: k < 1 narrows the horizontal view and zooms in). `scale` (the player's field of
+    view, FOV_SCALE_MIN..FOV_SCALE_MAX) multiplies it, it does not replace it; a shape that is not wider than
+    16:9 has no factor of its own (its k is 1), so there `scale` alone is k."""
+    scale = min(max(scale, FOV_SCALE_MIN), FOV_SCALE_MAX)
+    shape = aspect / REFERENCE_ASPECT
+    if scale == 1:
+        return fov if fov else shape
+    return (fov if fov else max(shape, 1.0)) * scale
+
+
+def entry(image, text, reference_lines, width, height, fov=None, fov_scale=1.0):
     """fov: the factor k of the field of view tangent, when it is not the one the shape gives (a portrait
-    picture: k < 1 narrows the horizontal view and zooms in)."""
+    picture: k < 1 narrows the horizontal view and zooms in). fov_scale: multiplies the factor (field_of_view_factor)."""
     aspect = width / height
-    k = fov if fov else aspect / REFERENCE_ASPECT
+    scale = min(max(fov_scale, FOV_SCALE_MIN), FOV_SCALE_MAX)
+    k = field_of_view_factor(aspect, fov, fov_scale)
     area = width * height
     # The Video Arena grows with the pixel count: 2.75, 3.25 and 3.75 GiB up to 4K's area, then the largest value the
     # 32-bit field can hold (3.98 GiB). Only 5120x2160 has been played with that last tier (issue #505).
@@ -147,7 +166,8 @@ def entry(image, text, reference_lines, width, height, fov=None):
     pattern, at = signature(off, 8)
     lines.append((f'0x{ASPECT_SITE[0]:08x}', aspect_floats(aspect).hex(), pattern, at))
 
-    camera_sites = CAMERA_SITES if abs(k - 1) > 0.0001 and (fov or k > 1.0001) else []  # no --fov and k <= 1: not wider than 16:9
+    # no --fov, no scale and k <= 1: not wider than 16:9
+    camera_sites = CAMERA_SITES if abs(k - 1) > 0.0001 and (fov or scale != 1 or k > 1.0001) else []
     pads = free_pads(image, text, 1 + 2 * len(camera_sites)) if camera_sites else []
     constant = pads[0] if pads else None
 
@@ -171,7 +191,10 @@ def entry(image, text, reference_lines, width, height, fov=None):
         # where the original code goes on: 8 bytes after the site
         targets.append((f'back{n}', None, f'0x{address + 8:08x}', site[0], str(int(site[1]) + 8)))
 
-    if camera_sites and k < 1:
+    if camera_sites and scale != 1 and not fov:
+        what = (f'{width}x{height} ({aspect:.3f}:1). Sets the game output resolution and the display aspect ratio and '
+                f'scales the horizontal field of view by x{k:.3f} (the shape\'s own factor times {scale:g})')
+    elif camera_sites and k < 1:
         what = (f'Portrait {width}x{height} ({aspect:.3f}:1). Sets the game output resolution and the display aspect ratio '
                 f'and narrows the horizontal field of view (x{k:.2f}) so the picture is not as tall as the fixed horizontal '
                 f'view would make it')
@@ -247,6 +270,9 @@ def main():
     p.add_argument('--rebase', action='store_true')
     p.add_argument('--fov', type=float, default=None,
                    help='the factor k of the field of view tangent (default: from the shape; < 1 for a portrait picture)')
+    p.add_argument('--fov-scale', type=float, default=1.0,
+                   help=f'multiplies the field of view factor k ({FOV_SCALE_MIN} to {FOV_SCALE_MAX}; on a size not wider '
+                        'than 16:9 it is k itself); takes effect when the game starts')
     a = p.parse_args()
     if a.rebase:
         if not a.mod:
@@ -254,7 +280,7 @@ def main():
         return rebase(a.mod, a.eboot, a.width, a.height)
     image, text = load(a.eboot)
     base = next(m for m in ET.parse(a.xml).getroot().iter('Metadata') if m.get('Name') == 'Resolution Patch - 1800p')
-    result, k, aspect = entry(image, text, list(base.iter('Line')), a.width, a.height, a.fov)
+    result, k, aspect = entry(image, text, list(base.iter('Line')), a.width, a.height, a.fov, a.fov_scale)
     if not a.mod:
         print(result)
         return
@@ -264,7 +290,7 @@ def main():
     a.mod.parent.mkdir(parents=True, exist_ok=True)
     a.mod.write_text(xml.replace('</Patch>', result + '</Patch>'), encoding='utf-8')
     print(f'{name}: written to {a.mod} (aspect {aspect:.5f}, '
-          + (f'field of view x{k:.5f})' if a.fov or k > 1.0001 else 'field of view unchanged)'))
+          + (f'field of view x{k:.5f})' if a.fov or a.fov_scale != 1 or k > 1.0001 else 'field of view unchanged)'))
 
 
 if __name__ == '__main__':

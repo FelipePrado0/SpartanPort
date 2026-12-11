@@ -28,12 +28,13 @@ inline constexpr std::array<int, 8> FpsLimits = {30, 60, 100, 120, 144, 180, 240
 /// Game patch suffixes ("Resolution Patch - <name>"); "native" is no resolution patch.
 /// The ones after 900p are the Ultrawide mod's sizes (#202) and the 16:10 and 4:3 ones, built in as beta
 /// (scripts/graphics_options.py).
-inline constexpr std::array<std::string_view, 26> Resolutions = {
+inline constexpr std::array<std::string_view, 29> Resolutions = {
     "native", "480p", "720p", "900p", "1440p", "1800p", "4K",
     "2560x1080", "3440x1440", "3840x1600", "5120x1440", "1920x1200", "2560x1600", "1280x800",
     "1440x900", "1360x768",
     "1280x960", "1440x1080", "1920x1440", "2048x1536", "2560x1920",
-    "5120x2160", "2880x1800", "5120x2880", "11520x2160", "8K"};
+    "5120x2160", "2880x1800", "5120x2880", "11520x2160", "8K",
+    "1080x1920", "1200x1920", "1080x1440"};
 /// The resolutions to choose from: the built-in ones, then those of the enabled mods' patch files
 /// (SPARTAN_EXTRA_RESOLUTIONS, ";"-separated sizes such as "3440x1440"; run.py sets it at every start).
 inline std::vector<std::string> ResolutionNames() {
@@ -145,9 +146,11 @@ inline float RcasAttenuation(int strength) {
 /// leaves the picture as the game made it, 2.40 is the TVs the game was made for. Contrast scales
 /// the encoded value around mid grey, in percent. Brightness sets the black level like a TV's
 /// Brightness, at 1/400 of the range per step: +50 lifts black to 12.5% of the range and -50 crushes
-/// the darkest 12.5% to black, while white stays white.
+/// the darkest 12.5% to black, while white stays white. Saturation blends each pixel with its own luma
+/// in percent: 0 is grey, 100 is as made, 200 doubles the colour.
 inline constexpr int PictureBrightnessMin = -50, PictureBrightnessMax = 50, PictureBrightnessNeutral = 0;
 inline constexpr int PictureContrastMin = 50, PictureContrastMax = 150, PictureContrastNeutral = 100;
+inline constexpr int PictureSaturationMin = 0, PictureSaturationMax = 200, PictureSaturationNeutral = 100;
 inline constexpr int PictureGammaMin = 180, PictureGammaMax = 280, PictureGammaNeutral = 220;
 /// An ini or environment gamma: hundredths ("240") or the plain value ("2.4"); empty is neutral.
 inline int ParsePictureGamma(std::string_view text) {
@@ -165,14 +168,29 @@ inline float PicturePower(int gamma) {
 inline float PictureContrast(int contrast) {
     return float(std::clamp(contrast, PictureContrastMin, PictureContrastMax)) / 100.0f;
 }
+inline float PictureSaturation(int saturation) {
+    return float(std::clamp(saturation, PictureSaturationMin, PictureSaturationMax)) / 100.0f;
+}
 inline float PictureBrightness(int brightness) {
     return float(std::clamp(brightness, PictureBrightnessMin, PictureBrightnessMax)) / 400.0f;
 }
-/// Whether the three controls leave the picture as the game made it. The post pass then skips
+/// Whether the four controls leave the picture as the game made it. The post pass then skips
 /// them, so the default picture is the same, bit for bit, as without the controls.
-inline bool PictureNeutral(int brightness, int contrast, int gamma) {
+inline bool PictureNeutral(int brightness, int contrast, int gamma, int saturation) {
     return PictureBrightness(brightness) == 0.0f && PictureContrast(contrast) == 1.0f &&
-           PicturePower(gamma) == 1.0f;
+           PicturePower(gamma) == 1.0f && PictureSaturation(saturation) == 1.0f;
+}
+
+/// The player's field of view multiplier on the ultrawide sizes' camera factor k, in percent (ini key
+/// fov_scale, applied when the game starts: scripts/patches.py). 100 is the game's own, 110 widens the
+/// horizontal view by 10% of its tangent on top of the ultrawide's own k.
+inline constexpr int FovScaleMin = 50, FovScaleMax = 150, FovScaleNeutral = 100;
+inline float FovScale(int percent) {
+    return float(std::clamp(percent, FovScaleMin, FovScaleMax)) / 100.0f;
+}
+/// k of the camera patch: the shape's factor (width / height) / (16 / 9) times the player's scale.
+inline double FovFactor(int width, int height, int percent) {
+    return (double(width) / double(height)) / (16.0 / 9.0) * double(FovScale(percent));
 }
 
 /// HDR output (post_process.frag, pp.hdr 2), in nits. Live. Paper white is where the SDR picture's

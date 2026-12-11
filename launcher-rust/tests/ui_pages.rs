@@ -1425,7 +1425,7 @@ fn capture_takes_the_mouse_and_gives_up_in_time() {
     assert!(tall_has(&state, "Press a key or mouse (1)"));
     // While it waits, a click anywhere is only its input (the mouse subscription delivers it):
     // the button, the box or the tab under the cursor does not react.
-    for label in ["Reset keyboard & mouse to defaults", "Wheel Up", "Graphics"] {
+    for label in ["Reset keyboard & mouse to defaults", "Space", "Graphics"] {
         let sent = tall_messages(&state, label);
         assert!(
             sent.iter().all(|message| matches!(message, Message::Noop)),

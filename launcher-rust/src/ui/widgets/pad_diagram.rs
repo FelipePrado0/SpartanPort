@@ -749,11 +749,16 @@ pub fn picture_width(picture: Picture, height: f32) -> f32 {
 
 /// The icon beside a key or mouse input in the key table.
 pub fn input_glyph<'a>(input: &str) -> Option<Element<'a, Message>> {
+    input_glyph_sized(input, 28.0)
+}
+
+/// The icon of a key or mouse input at `size` pixels a side.
+pub fn input_glyph_sized<'a>(input: &str, size: f32) -> Option<Element<'a, Message>> {
     let icon = input_icon(input)?;
     Some(
         image_widget::Image::new(handle(icon.plain))
-            .width(28.0)
-            .height(28.0)
+            .width(size)
+            .height(size)
             .into(),
     )
 }
@@ -871,5 +876,12 @@ mod tests {
         assert!(input_glyph("mouse left").is_some());
         assert!(input_glyph(" q ").is_some());
         assert!(input_glyph("None").is_none());
+    }
+
+    #[test]
+    fn every_mouse_name_has_an_icon() {
+        for name in crate::core::controls::MOUSE_NAMES {
+            assert!(input_icon(name).is_some(), "{name}");
+        }
     }
 }

@@ -422,24 +422,34 @@ void PictureRows(SpartanSettings::Values& s) {
     SliderRow("Contrast", s.picture_contrast, G::PictureContrastMin, G::PictureContrastMax, "%d%%",
               "Spreads or narrows the tones around mid grey. 100% is the game as made. Seen when this menu "
               "closes, or at once with Pause game off.");
+    // Native HDR draws from the unclipped float scene, where the SDR picture controls do not act.
+    ImGui::BeginDisabled(s.hdr_native_active.load());
+    SliderRow("Saturation", s.picture_saturation, G::PictureSaturationMin, G::PictureSaturationMax, "%d%%",
+              s.hdr_native_active.load()
+                  ? "Not used in native HDR: use the colour grading settings on the HDR page."
+                  : "Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this "
+                    "menu closes, or at once with Pause game off.");
+    ImGui::EndDisabled();
     PictureGammaRow(s.picture_gamma,
                     "The display gamma the picture is shaped for: 2.20 is a PC monitor and the game as made, 2.40 "
                     "the TVs the game was made for (darker mid tones). Seen when this menu closes, or at once "
                     "with Pause game off.");
 }
 
-// Brightness 0, contrast 100% and gamma 2.20 again; greyed out while they already are.
+// Brightness 0, contrast 100%, saturation 100% and gamma 2.20 again; greyed out while they already are.
 void PictureResetButton(SpartanSettings::Values& s) {
     namespace G = SpartanGraphics;
-    const bool neutral = G::PictureNeutral(s.picture_brightness, s.picture_contrast, s.picture_gamma);
+    const bool neutral = G::PictureNeutral(s.picture_brightness, s.picture_contrast, s.picture_gamma,
+                                         s.picture_saturation);
     if (neutral) ImGui::BeginDisabled();
     if (Button("Picture as made")) {
         Store(s.picture_brightness, G::PictureBrightnessNeutral, true);
         Store(s.picture_contrast, G::PictureContrastNeutral, true);
         Store(s.picture_gamma, G::PictureGammaNeutral, true);
+        Store(s.picture_saturation, G::PictureSaturationNeutral, true);
     }
     if (neutral) ImGui::EndDisabled();
-    Help("Brightness 0, contrast 100% and gamma 2.20: the picture exactly as the game draws it.");
+    Help("Brightness 0, contrast 100%, saturation 100% and gamma 2.20: the picture exactly as the game draws it.");
 }
 
 const char* UpscalerLabel(int upscaler) {
@@ -624,6 +634,9 @@ void GameTab() {
 
     Separator("HUD");
     if (BeginRows("##hud")) {
+        CheckRow("Hide HUD (F7)", s.hud_hidden,
+                 "Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a "
+                 "menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.");
         ImGui::BeginDisabled(!s.actor_watch_supported.load());
         CheckRow("Enemy health bar", s.enemy_health_bar,
                  s.actor_watch_supported.load() ? "A bar at the top for the last enemy hit." : Unsupported);
@@ -922,6 +935,12 @@ void ImageTab() {
                   "Sharper floors and walls seen at an angle. Little cost on most GPUs.");
         ImGui::EndTable();
     }
+    Separator("Camera (applied on restart)");
+    if (BeginRows("##camera")) {
+        SliderRow("Field of view", s.fov_scale, G::FovScaleMin, G::FovScaleMax, "%d%%",
+                  "Multiplies the field of view of the ultrawide render sizes. 100% is the game's own. Applies on restart.");
+        ImGui::EndTable();
+    }
     DisabledText("F12 saves a screenshot to the user\\screenshots folder.");
     Separator("Information");
     if (BeginRows("##image_info")) {
@@ -999,7 +1018,8 @@ void PerformanceTab() {
             "1280 × 960 · 4:3", "1440 × 1080 · 4:3 (beta)", "1920 × 1440 · 4:3",
             "2048 × 1536 · 4:3 (beta)", "2560 × 1920 · 4:3 (beta)", "5120 × 2160 · 21:9",
             "2880 × 1800 · 16:10 (beta)", "5120 × 2880 · 16:9 (beta)", "11520 × 2160 · 48:9 (beta)",
-            "8K · 7680 × 4320 · 16:9 (beta)"};
+            "8K · 7680 × 4320 · 16:9 (beta)",
+            "1080 × 1920 · 9:16 (beta)", "1200 × 1920 · 5:8 (beta)", "1080 × 1440 · 3:4 (beta)"};
         static_assert(std::size(builtin_labels) == G::Resolutions.size());
         const std::vector<std::string> resolution_names = G::ResolutionNames();
         std::vector<const char*> resolution_labels;
@@ -1103,6 +1123,7 @@ int RestartChanges() {
            (s.monitor != s.startup_monitor) + (s.hdr != s.startup_hdr) +
            (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback) +
            (s.anisotropy != s.startup_anisotropy) + (s.preset != s.startup_preset) +
+           (s.fov_scale != s.startup_fov_scale) +
            ((s.upscaler == SpartanSettings::UpscalerOff) != (s.startup_upscaler == SpartanSettings::UpscalerOff) ||
             SpartanSettings::NeedsLivePath(s.upscaler) != SpartanSettings::NeedsLivePath(s.startup_upscaler) ||
             SpartanSettings::NeedsXessRestart(s.upscaler, s.startup_upscaler));
@@ -1324,7 +1345,7 @@ void HealthDisplay() {
         }
         seen[i] = {slot[i].seq, now};
     }
-    if (!s.enemy_health_bar || !recent(1) || !SpartanActors::Valid(slot[1].health, slot[1].max_health)) {
+    if (!s.enemy_health_bar || s.HudHidden() || !recent(1) || !SpartanActors::Valid(slot[1].health, slot[1].max_health)) {
         return;
     }
     const float since = ms(now - seen[1].at);
@@ -3240,6 +3261,16 @@ bool HandleEvent(const SDL_Event& event) {
         if (down && !event.key.repeat && capture_key && event.key.key == SDLK_F11) {
             Vulkan::FrameCapture::Request();
             return true;
+        }
+        if (event.key.key == SDLK_F7) {
+            if (down && !event.key.repeat && !is_open && !text_entry_active) {
+                auto& hud = SpartanSettings::Get().hud_hidden;
+                const bool hidden = !hud.load();
+                hud = hidden;
+                ShowNotice(hidden ? "HUD hidden (F7)" : "HUD shown", 2000);
+                SpartanSettings::Save(); // the menu is closed here: nothing else would write it
+            }
+            return true; // F7 never reaches the game
         }
         if (down && !event.key.repeat && event.key.key == SDLK_F8 && !is_open && !text_entry_active && trophy_ready) {
             SetTrophyView(true); // the trophy list

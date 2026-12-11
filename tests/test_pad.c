@@ -17,6 +17,7 @@ void spartanportgpu_engine_fps_step(int direction) { engine_fps_steps+=direction
 static int engine_fps_cap=-1, engine_fps_cap_calls, engine_fps_cap_type=-2, engine_fps_held_calls;
 static unsigned engine_fps_cap_kinds, engine_fps_held_kinds;
 void spartanportgpu_engine_fps_cap(int fps) { engine_fps_cap=fps; ++engine_fps_cap_calls; }
+void spartanportgpu_hud_blocked(int blocked) { (void)blocked; }
 void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type) { engine_fps_cap_kinds=kinds; engine_fps_cap_type=type; }
 void spartanportgpu_engine_fps_cap_held(unsigned kinds) { engine_fps_held_kinds=kinds; ++engine_fps_held_calls; }
 int runtime_file_cronos(void) { return 0; }

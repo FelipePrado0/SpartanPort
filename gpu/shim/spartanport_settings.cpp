@@ -132,6 +132,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.debug_view = std::clamp(i, 0, DebugViewCount - 1);
     } else if (key == "show_fps") {
         v.show_fps = i != 0;
+    } else if (key == "hud_hidden") {
+        v.hud_hidden = i != 0;
     } else if (key == "display_mode") {
         v.display_mode = SpartanGraphics::ParseDisplayMode(value);
     } else if (key == "vsync") {
@@ -158,6 +160,13 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.picture_contrast = value.empty() ? SpartanGraphics::PictureContrastNeutral
                                            : std::clamp(i, SpartanGraphics::PictureContrastMin,
                                                         SpartanGraphics::PictureContrastMax);
+    } else if (key == "picture_saturation") {
+        v.picture_saturation = value.empty() ? SpartanGraphics::PictureSaturationNeutral
+                                             : std::clamp(i, SpartanGraphics::PictureSaturationMin,
+                                                          SpartanGraphics::PictureSaturationMax);
+    } else if (key == "fov_scale") {
+        v.fov_scale = value.empty() ? SpartanGraphics::FovScaleNeutral
+                                    : std::clamp(i, SpartanGraphics::FovScaleMin, SpartanGraphics::FovScaleMax);
     } else if (key == "picture_gamma") {
         v.picture_gamma = SpartanGraphics::ParsePictureGamma(value);
     } else if (key == "hdr_paper_white") {
@@ -356,7 +365,8 @@ void Load() {
         {"SPARTAN_DEPTH_OF_FIELD", "depth_of_field"},    {"SPARTAN_ANTI_ALIASING", "anti_aliasing"},
         {"SPARTAN_FREE_CAMERA", "free_camera"},
         {"SPARTAN_PICTURE_BRIGHTNESS", "picture_brightness"}, {"SPARTAN_PICTURE_CONTRAST", "picture_contrast"},
-        {"SPARTAN_PICTURE_GAMMA", "picture_gamma"},
+        {"SPARTAN_PICTURE_GAMMA", "picture_gamma"}, {"SPARTAN_PICTURE_SATURATION", "picture_saturation"},
+        {"SPARTAN_FOV_SCALE", "fov_scale"},
         {"SPARTAN_HDR_PAPER_WHITE", "hdr_paper_white"}, {"SPARTAN_HDR_PEAK", "hdr_peak"},
         {"SPARTAN_HDR_AUTO", "hdr_auto"}, {"SPARTAN_HDR_NATIVE", "hdr_native"},
         {"SPARTAN_MONITOR", "monitor"}, {"SPARTAN_HDR", "hdr"},
@@ -393,6 +403,7 @@ void Load() {
     v.startup_deferred_readback = v.deferred_readback;
     v.startup_stale_readback = v.stale_readback;
     v.startup_anisotropy = v.anisotropy;
+    v.startup_fov_scale = v.fov_scale;
 }
 
 // "update,repeat": the prompt kinds of a bit set, in src/qte_hook.h's SPARTAN_QTE_KIND_* order.
@@ -489,6 +500,7 @@ bool GraphicsNeedRestart() {
            v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback ||
            v.anisotropy != v.startup_anisotropy || v.glyph_style != v.startup_glyph_style ||
+           v.fov_scale != v.startup_fov_scale ||
            // The launcher patches the render size of the preset (or none without an upscaler).
            v.preset != v.startup_preset ||
            (v.upscaler == UpscalerOff) != (v.startup_upscaler == UpscalerOff) ||
@@ -606,8 +618,10 @@ void Save() {
                  v.anisotropy.load(), v.vibration.load(), v.menu_confirm_swap.load(), v.mouse_prompt_distance.load(), int(v.mouse_lock.load()),
                  v.mouse_aim_style.load(), v.mouse_aim_sensitivity.load());
     std::fprintf(file, "depth_of_field=%d\n", int(v.depth_of_field.load()));
-    std::fprintf(file, "picture_brightness=%d\npicture_contrast=%d\npicture_gamma=%d\n",
-                 v.picture_brightness.load(), v.picture_contrast.load(), v.picture_gamma.load());
+    std::fprintf(file, "picture_brightness=%d\npicture_contrast=%d\npicture_gamma=%d\npicture_saturation=%d\n",
+                 v.picture_brightness.load(), v.picture_contrast.load(), v.picture_gamma.load(),
+                 v.picture_saturation.load());
+    std::fprintf(file, "fov_scale=%d\nhud_hidden=%d\n", v.fov_scale.load(), int(v.hud_hidden.load()));
     std::fprintf(file, "hdr_paper_white=%d\nhdr_peak=%d\nhdr_auto=%d\nhdr_native=%d\n", v.hdr_paper_white.load(),
                  v.hdr_peak.load(), int(v.hdr_auto.load()), int(v.hdr_native.load()));
     for (std::size_t h = 0; h < SpartanHdrSettings::Count; ++h) {
@@ -646,7 +660,10 @@ float PresetScale(int preset) {
 std::pair<int, int> UpscaleRenderSize(int preset, int width, int height) {
     const double scale = PresetScale(preset);
     const auto even = [](double value) { return int(std::round(value / 2.0) * 2.0); };
-    const int w = std::clamp(even(width / scale), 640, 7680), h = std::clamp(even(height / scale), 360, 4320);
+    // The floor and ceiling swap axes for a portrait output, so it keeps its shape.
+    const bool landscape = width >= height;
+    const int w = std::clamp(even(width / scale), landscape ? 640 : 360, landscape ? 7680 : 4320);
+    const int h = std::clamp(even(height / scale), 360, landscape ? 4320 : 7680);
     // Near 1920x1080 a scene rounding up to it played the pre-rendered cutscenes black (#1184).
     if (w == 1920 && h == 1080) return {1904, 1072};
     if (w == width && h == height) return {w - 2, h - 2};
@@ -697,6 +714,10 @@ extern "C" void spartanport_graphics_status(unsigned id) {
 
 extern "C" void spartanportgpu_engine_fps_cap(int fps) {
     SpartanSettings::Get().engine_fps_cap.store(fps > 0 ? fps : 0, std::memory_order_relaxed);
+}
+
+extern "C" void spartanportgpu_hud_blocked(int blocked) {
+    SpartanSettings::Get().hud_context_blocked.store(blocked != 0, std::memory_order_relaxed);
 }
 
 extern "C" void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type) {
@@ -872,9 +893,9 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
         const auto names = SpartanGraphics::ResolutionNames();
         const auto aspect = [](const std::string& name) {
             const auto [w, h] = SpartanGraphics::ResolutionSize(name);
-            const char* labels[] = {"16:9", "16:10", "21:9", "32:9", "48:9", "4:3"};
-            const double ratios[] = {16.0/9, 1.6, 2.37, 32.0/9, 48.0/9, 4.0/3};
-            for (unsigned i = 0; i < 6; ++i) if (std::abs(double(w)/h - ratios[i]) < 0.05)
+            const char* labels[] = {"16:9", "16:10", "21:9", "32:9", "48:9", "4:3", "9:16", "3:4"};
+            const double ratios[] = {16.0/9, 1.6, 2.37, 32.0/9, 48.0/9, 4.0/3, 9.0/16, 0.75};
+            for (unsigned i = 0; i < 8; ++i) if (std::abs(double(w)/h - ratios[i]) < 0.05)
                 return std::string(labels[i]);
             const int divisor = std::gcd(w, h);
             return std::to_string(w/divisor) + ":" + std::to_string(h/divisor);
@@ -893,7 +914,7 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             };
             if (index <= 1) {
                 std::vector<std::string> aspects;
-                for (const char* a : {"16:9", "16:10", "21:9", "32:9", "48:9", "4:3"}) aspects.emplace_back(a);
+                for (const char* a : {"16:9", "16:10", "21:9", "32:9", "48:9", "4:3", "9:16", "3:4"}) aspects.emplace_back(a);
                 for (const auto& name : names) {
                     const auto a = aspect(name);
                     if (std::find(aspects.begin(), aspects.end(), a) == aspects.end()) aspects.push_back(a);
@@ -962,8 +983,22 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             v.shadows = true;
             v.motion_blur = true;
             v.bloom = true;
+            v.fov_scale = SpartanGraphics::FovScaleNeutral;
             SpartanSettings::Save();
             return 0;
+        }
+        // Row 9, Field of View: 0xf79 reads it, 0xf89 and 0xf99 step it by 5 (left, right). Applied on
+        // restart by the launcher's patch compiler (GraphicsNeedRestart).
+        if (index == 9 && group < 0xfa0) {
+            const int step = group == 0xf80 ? -5 : group == 0xf90 ? 5 : 0;
+            if (step) {
+                v.fov_scale = std::clamp(v.fov_scale.load() + step, SpartanGraphics::FovScaleMin,
+                                         SpartanGraphics::FovScaleMax);
+                SpartanSettings::Save();
+            }
+            static thread_local char fov[8];
+            std::snprintf(fov, sizeof(fov), "%d%%", v.fov_scale.load());
+            return text(fov);
         }
         // Rows 5..8 apply live (src/graphics_hook.h ids, offset by 5): Texture Quality steps and
         // stops at both ends (0xf85 toward High, 0xf95 toward Very Low); the others toggle.

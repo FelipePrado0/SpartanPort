@@ -13,15 +13,17 @@ use std::time::Duration;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Location};
 use iced::time::Instant;
-use iced::widget::{button, column, container, mouse_area, pick_list, row as layout, space, text};
+use iced::widget::{
+    button, column, container, mouse_area, pick_list, row as layout, space, text, tooltip,
+};
 use iced::{event, mouse, window, Center, Element, Event, Fill, Padding, Subscription, Task};
 use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::core::control_profiles::{Profile, DEFAULT_PROFILE};
 use crate::core::controls::{
-    alternative_values, at_defaults, bind_key, control_values, default_input, sdl_key_name,
-    table_rows, Kind, Slot, CAMERA_ROW, CONTROLS, PAD_STYLES, RAGE_BUTTONS,
+    alternative_values, at_defaults, bind_key, control_values, default_input, is_mouse_name,
+    sdl_key_name, table_rows, Kind, Slot, CAMERA_ROW, CONTROLS, PAD_STYLES, RAGE_BUTTONS,
 };
 use crate::core::gpu::connected_gamepad;
 use crate::core::i18n::{tr, tr_fmt};
@@ -40,7 +42,7 @@ use crate::ui::pages::Page;
 use crate::ui::tasks::blocking;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::button_icon::game_button;
-use crate::ui::widgets::pad_diagram::input_glyph;
+use crate::ui::widgets::pad_diagram::{input_glyph, input_glyph_sized};
 use crate::ui::widgets::{
     button_icon, checkbox, min_width, row, section, select, select_pairs_small, slider, SELECT_MIN,
     SELECT_TEXT,
@@ -109,6 +111,7 @@ const DEADZONE_HINT: &str = "How far a stick must move before the game sees it. 
 const ICON_SIZE: f32 = 28.0;
 /// Width of a key box. Three boxes must leave the row's title two readable lines at 1280x800.
 const BOX_WIDTH: f32 = 144.0;
+const MOUSE_ICON: f32 = 28.0;
 /// What an empty alternative box says.
 const ALTERNATIVE_EMPTY: &str = "(alternative)";
 const SECOND_ALTERNATIVE_EMPTY: &str = "(2nd alternative)";
@@ -949,31 +952,57 @@ fn reset_button<'a>(state: &State, label: String, kind: Kind) -> Element<'a, Mes
     .into()
 }
 
+/// A mouse input shows its icon in the box, with the name as a tooltip; any other input is text.
+fn input_face<'a>(label: String, muted: bool) -> Element<'a, Message> {
+    if is_mouse_name(&label) {
+        if let Some(icon) = input_glyph_sized(&label, MOUSE_ICON) {
+            return tooltip(
+                container(icon).center_x(Fill),
+                container(text(label))
+                    .padding(4)
+                    .style(theme::container_card),
+                tooltip::Position::Top,
+            )
+            .into();
+        }
+    }
+    let label = text(label);
+    if muted {
+        label.style(theme::text_muted).into()
+    } else {
+        label.into()
+    }
+}
+
+/// The key icon beside a box; a mouse input has its icon inside the box instead.
+fn side_glyph<'a>(input: &str) -> Option<Element<'a, Message>> {
+    if is_mouse_name(input) {
+        None
+    } else {
+        input_glyph(input)
+    }
+}
+
 fn key_line<'a>(row: KeyRow, lang: &str) -> Element<'a, Message> {
     let (icon, style) = game_icon(row.button);
-    let glyph = input_glyph(&row.input);
-    let alternative_glyph = input_glyph(&row.alternative);
-    let second_glyph = input_glyph(&row.second_alternative);
-    let mut input = button(text(row.input))
+    let glyph = side_glyph(&row.input);
+    let alternative_glyph = side_glyph(&row.alternative);
+    let second_glyph = side_glyph(&row.second_alternative);
+    let mut input = button(input_face(row.input, false))
         .width(BOX_WIDTH)
         .style(theme::button_flat);
     let mut reset = button(text("\u{21a9}")).style(theme::button_flat);
     let mut clear = button(text(tr(lang, "Clear input"))).style(theme::button_flat);
-    let mut alternative_label = text(row.alternative);
-    if !row.has_alternative {
-        alternative_label = alternative_label.style(theme::text_muted);
-    }
-    let mut alternative = button(alternative_label)
+    let mut alternative = button(input_face(row.alternative, !row.has_alternative))
         .width(BOX_WIDTH)
         .style(theme::button_flat);
     let mut clear_alternative = button(text("\u{00d7}")).style(theme::button_flat);
-    let mut second_label = text(row.second_alternative);
-    if !row.has_second_alternative {
-        second_label = second_label.style(theme::text_muted);
-    }
-    let mut second = button(second_label)
-        .width(BOX_WIDTH)
-        .style(theme::button_flat);
+    let mut second = button(input_face(
+        row.second_alternative,
+        !row.has_second_alternative,
+    ))
+    .width(BOX_WIDTH)
+    .style(theme::button_flat);
     let mut clear_second = button(text("\u{00d7}")).style(theme::button_flat);
     if row.enabled {
         let button = row.button.to_string();

@@ -1422,6 +1422,7 @@ static void sample(PadData *d) {
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
     overlay_chords(d);
     note_game_menu(d); /* before the actions turn into the buttons they press */
+    spartanportgpu_hud_blocked(game_menu.up || qte_active(d->timestamp)); /* a hidden HUD shows then */
     apply_combos(d);
     apply_free_camera(d);
     apply_switch_attack(d);
