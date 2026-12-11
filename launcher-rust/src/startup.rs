@@ -205,11 +205,12 @@ pub fn copy_old_data(context: &Context) {
 /// (never moves) with `trophies.dat`, and `settings.json`/`spartanport.ini` where the new folder
 /// has none. The shader cache and the logs stay behind. The saves go to `savedata.tmp` first and
 /// are renamed last, so a copy cut short leaves no half of them; a failure removes the temporary
-/// folder. `Ok(true)`: copied.
+/// folder. A new savedata folder that cannot be read is an error and nothing is touched.
+/// `Ok(true)`: copied.
 pub fn copy_old_saves(old_data: &Path, new_data: &Path) -> std::io::Result<bool> {
     let (old_user, new_user) = (old_data.join("user"), new_data.join("user"));
     let saves = new_user.join("savedata");
-    if has_saves(&saves) || !has_saves(&old_user.join("savedata")) {
+    if holds_files(&saves)? || !has_saves(&old_user.join("savedata")) {
         return Ok(false);
     }
     std::fs::create_dir_all(&new_user)?;
@@ -236,9 +237,9 @@ pub fn copy_old_saves(old_data: &Path, new_data: &Path) -> std::io::Result<bool>
                     .inspect_err(|_| drop(std::fs::remove_file(&part)))?;
             }
         }
-        // Only empty folders can be there: `has_saves` found no file.
+        // Only empty folders can be there: a file found now stops the copy instead of going.
         if saves.exists() {
-            std::fs::remove_dir_all(&saves)?;
+            remove_empty_dirs(&saves)?;
         }
         std::fs::rename(&temporary, &saves)
     })();
@@ -246,6 +247,34 @@ pub fn copy_old_saves(old_data: &Path, new_data: &Path) -> std::io::Result<bool>
         let _ = std::fs::remove_dir_all(&temporary);
     }
     copied.map(|()| true)
+}
+
+/// Whether `folder` holds a file at any depth; a missing folder holds none, any other read error
+/// is returned (it may hide saves).
+fn holds_files(folder: &Path) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || holds_files(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Removes `dir` and the empty folders in it, deepest first; a file anywhere makes it fail and stay.
+fn remove_empty_dirs(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_empty_dirs(&entry.path())?;
+        }
+    }
+    std::fs::remove_dir(dir)
 }
 
 /// In the data folder: how the window starts. `starting VERSION` until the window has run a
@@ -357,4 +386,27 @@ fn runs_from_update_dir(port_dir: &Path) -> bool {
     let update = update_dir();
     let update = update.canonicalize().unwrap_or(update);
     port != update && port.starts_with(&update)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_holding_a_file_is_never_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("savedata");
+        std::fs::create_dir_all(saves.join("empty/deeper")).unwrap();
+        std::fs::create_dir_all(saves.join("slot0")).unwrap();
+        std::fs::write(saves.join("slot0/SAVE.DAT"), b"save").unwrap();
+        assert!(remove_empty_dirs(&saves).is_err());
+        assert_eq!(
+            std::fs::read(saves.join("slot0/SAVE.DAT")).unwrap(),
+            b"save"
+        );
+
+        std::fs::remove_file(saves.join("slot0/SAVE.DAT")).unwrap();
+        remove_empty_dirs(&saves).unwrap();
+        assert!(!saves.exists());
+    }
 }

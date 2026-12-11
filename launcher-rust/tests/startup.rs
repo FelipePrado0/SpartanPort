@@ -835,3 +835,62 @@ fn a_last_step_that_fails_is_undone_and_tried_again() {
         tree(&port.join("user/savedata"))
     );
 }
+
+/// Takes the right to list `dir` away (and gives it back on drop), so reading it fails.
+struct Unlistable(PathBuf);
+
+impl Unlistable {
+    fn new(dir: &Path) -> Self {
+        #[cfg(windows)]
+        assert!(std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/deny", "*S-1-1-0:(RD)"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0)).unwrap();
+        }
+        Unlistable(dir.to_path_buf())
+    }
+}
+
+impl Drop for Unlistable {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        let _ = std::process::Command::new("icacls")
+            .arg(&self.0)
+            .args(["/remove:d", "*S-1-1-0"])
+            .output();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+
+#[test]
+fn new_saves_that_cannot_be_read_stop_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    let slot = data.join("user/savedata/slot0");
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::write(slot.join("SAVE.DAT"), b"newer").unwrap();
+    let unlistable = Unlistable::new(&slot);
+    assert!(
+        std::fs::read_dir(&slot).is_err(),
+        "the test needs an unreadable folder"
+    );
+    assert!(copy_old_saves(&port, &data).is_err());
+    drop(unlistable);
+    assert_eq!(std::fs::read(slot.join("SAVE.DAT")).unwrap(), b"newer");
+    // Nothing else was copied either.
+    assert!(!data.join("settings.json").exists());
+    assert!(!data.join("user/trophies.dat").exists());
+    assert!(!data.join("user/savedata.tmp").exists());
+}

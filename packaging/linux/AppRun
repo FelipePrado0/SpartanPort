@@ -11,8 +11,12 @@ share=$here/usr/share/spartanport
 # The cache and the logs stay behind. The saves are renamed into place last, so a copy cut short
 # leaves no half of them.
 copy_old_saves() {
-    local old=$1 new=$2 saves=$2/user/savedata file
-    [ -z "$(find -L "$saves" -type f -print -quit 2>/dev/null)" ] || return 0
+    local old=$1 new=$2 saves=$2/user/savedata found file
+    # A folder that cannot be read may hold saves: stop without touching anything.
+    if [ -e "$saves" ]; then
+        found=$(find -L "$saves" -type f -print -quit) || return 1
+        [ -z "$found" ] || return 0
+    fi
     [ -n "$(find -L "$old/user/savedata" -type f -print -quit 2>/dev/null)" ] || return 0
     rm -rf -- "$saves.tmp"
     cp -a -- "$old/user/savedata" "$saves.tmp" || return 1
@@ -21,8 +25,11 @@ copy_old_saves() {
             cp -p -- "$old/$file" "$new/$file.tmp" && mv -f -- "$new/$file.tmp" "$new/$file" || return 1
         fi
     done
-    # Only empty folders can be there: no file was found.
-    rm -rf -- "$saves" && mv -- "$saves.tmp" "$saves" || return 1
+    # Only empty folders can be there; a file left in it stops the copy instead of being removed.
+    if [ -e "$saves" ]; then
+        find "$saves" -depth -type d -empty -delete && [ ! -e "$saves" ] || return 1
+    fi
+    mv -- "$saves.tmp" "$saves" || return 1
     log "Copied the saves from $old"
 }
 
