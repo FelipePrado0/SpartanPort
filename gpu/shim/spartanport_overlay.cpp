@@ -3269,7 +3269,7 @@ bool HandleEvent(const SDL_Event& event) {
                 auto& hud = SpartanSettings::Get().hud_hidden;
                 const bool hidden = !hud.load();
                 hud = hidden;
-                ShowNotice(hidden ? "HUD hidden (F7)" : "HUD shown", 2000);
+                ShowNotice(Tr(hidden ? "HUD hidden (F7)" : "HUD shown"), 2000);
                 SpartanSettings::Save(); // the menu is closed here: nothing else would write it
             }
             return true; // F7 never reaches the game

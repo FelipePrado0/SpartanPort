@@ -301,5 +301,12 @@ inline constexpr std::pair<std::string_view, const char*> TurkishText[] = {
     {"About %d min left", "Yaklaşık %d dk kaldı"},
     {"Almost done", "Neredeyse bitti"},
     {"Esc or Circle: start playing now", "Esc veya Daire: şimdi oyna"},
+    {"Saturation", "Doygunluk"},
+    {"Not used in native HDR: use the colour grading settings on the HDR page.", "Yerel HDR'de kullanılmaz: HDR sayfasındaki renk düzenleme ayarlarını kullanın."},
+    {"Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this menu closes, or at once with Pause game off.", "Renk gücü. %0 siyah beyazdır, %100 oyunun özgün hâlidir, %200 iki katına çıkarır. Bu menü kapanınca ya da Oyunu duraklat kapalıyken hemen görünür."},
+    {"Hide HUD (F7)", "Arayüzü gizle (F7)"},
+    {"Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.", "Oynarken oyunun arayüzünü gizler, ekran görüntüsü ve video için. Bir menü ya da komut ekrandayken kendiliğinden geri gelir. Altyazılar ve arayüzle birlikte çizilen diğer yazılar da gider. Sonraki açılışta da korunur."},
+    {"HUD hidden (F7)", "Arayüz gizlendi (F7)"},
+    {"HUD shown", "Arayüz gösterildi"},
 };
 } // namespace SpartanUi

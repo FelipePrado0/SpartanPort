@@ -301,5 +301,12 @@ inline constexpr std::pair<std::string_view, const char*> RussianText[] = {
     {"About %d min left", "Осталось около %d мин"},
     {"Almost done", "Почти готово"},
     {"Esc or Circle: start playing now", "Esc или Круг: играть сейчас"},
+    {"Saturation", "Насыщенность"},
+    {"Not used in native HDR: use the colour grading settings on the HDR page.", "Не используется в нативном HDR: используйте настройки цветокоррекции на странице HDR."},
+    {"Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this menu closes, or at once with Pause game off.", "Сила цвета. 0% даёт чёрно-белую картинку, 100% это игра в исходном виде, 200% удваивает цвет. Видно после закрытия этого меню или сразу при выключенной «Пауза в игре»."},
+    {"Hide HUD (F7)", "Скрыть интерфейс (F7)"},
+    {"Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.", "Скрывает интерфейс игры во время игры, для скриншотов и видео. Сам возвращается, пока открыто меню или подсказка. Субтитры и другой текст, рисуемый вместе с интерфейсом, тоже пропадают. Сохраняется до следующего запуска."},
+    {"HUD hidden (F7)", "Интерфейс скрыт (F7)"},
+    {"HUD shown", "Интерфейс показан"},
 };
 } // namespace SpartanUi

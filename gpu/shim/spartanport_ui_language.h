@@ -321,6 +321,13 @@ inline constexpr std::pair<std::string_view, const char*> ChineseText[] = {
     {"About %d min left", "剩余约 %d 分钟"},
     {"Almost done", "即将完成"},
     {"Esc or Circle: start playing now", "Esc 或圆圈键：立即开始游戏"},
+    {"Saturation", "饱和度"},
+    {"Not used in native HDR: use the colour grading settings on the HDR page.", "原生 HDR 下不使用：请在 HDR 页面使用调色设置。"},
+    {"Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this menu closes, or at once with Pause game off.", "色彩强度。0% 为黑白，100% 为游戏原貌，200% 为加倍。关闭此菜单后生效，关闭“暂停游戏”时立即生效。"},
+    {"Hide HUD (F7)", "隐藏 HUD（F7）"},
+    {"Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.", "游戏时隐藏游戏 HUD，便于截图和录像。出现菜单或按键提示时会自动恢复。字幕和其他随 HUD 绘制的文字也会一起隐藏。下次启动时保留。"},
+    {"HUD hidden (F7)", "HUD 已隐藏（F7）"},
+    {"HUD shown", "HUD 已显示"},
 };
 using TextTable = std::pair<std::string_view, const char*>;
 

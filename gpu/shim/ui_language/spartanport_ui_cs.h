@@ -302,5 +302,12 @@ inline constexpr std::pair<std::string_view, const char*> CzechText[] = {
     {"About %d min left", "Zbývá asi %d min"},
     {"Almost done", "Skoro hotovo"},
     {"Esc or Circle: start playing now", "Esc nebo Kolečko: hrát hned"},
+    {"Saturation", "Sytost"},
+    {"Not used in native HDR: use the colour grading settings on the HDR page.", "V nativním HDR se nepoužívá: použijte nastavení barevných korekcí na stránce HDR."},
+    {"Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this menu closes, or at once with Pause game off.", "Síla barev. 0 % je černobílý obraz, 100 % je hra tak, jak vznikla, 200 % ji zdvojnásobí. Projeví se po zavření tohoto menu, nebo hned s vypnutým Pozastavit hru."},
+    {"Hide HUD (F7)", "Skrýt HUD (F7)"},
+    {"Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.", "Skryje HUD hry během hraní, pro snímky obrazovky a video. Sám se vrátí, dokud je zobrazené menu nebo výzva. Zmizí i titulky a další text kreslený s HUD. Zůstane i pro příští spuštění."},
+    {"HUD hidden (F7)", "HUD skryt (F7)"},
+    {"HUD shown", "HUD zobrazen"},
 };
 } // namespace SpartanUi

@@ -301,5 +301,12 @@ inline constexpr std::pair<std::string_view, const char*> IndonesianText[] = {
     {"About %d min left", "Sekitar %d mnt lagi"},
     {"Almost done", "Hampir selesai"},
     {"Esc or Circle: start playing now", "Esc atau Lingkaran: main sekarang"},
+    {"Saturation", "Saturasi"},
+    {"Not used in native HDR: use the colour grading settings on the HDR page.", "Tidak dipakai di HDR asli: gunakan pengaturan color grading di halaman HDR."},
+    {"Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this menu closes, or at once with Pause game off.", "Kekuatan warna. 0% berarti hitam putih, 100% berarti game seperti aslinya, 200% menggandakannya. Terlihat saat menu ini ditutup, atau langsung jika Jeda permainan mati."},
+    {"Hide HUD (F7)", "Sembunyikan HUD (F7)"},
+    {"Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.", "Menyembunyikan HUD game saat bermain, untuk tangkapan layar dan video. Muncul kembali sendiri selama ada menu atau perintah di layar. Subtitle dan teks lain yang digambar bersama HUD juga hilang. Tetap berlaku pada permulaan berikutnya."},
+    {"HUD hidden (F7)", "HUD disembunyikan (F7)"},
+    {"HUD shown", "HUD ditampilkan"},
 };
 } // namespace SpartanUi

@@ -301,5 +301,12 @@ inline constexpr std::pair<std::string_view, const char*> PolishText[] = {
     {"About %d min left", "Pozostało około %d min"},
     {"Almost done", "Prawie gotowe"},
     {"Esc or Circle: start playing now", "Esc lub Kółko: graj teraz"},
+    {"Saturation", "Nasycenie"},
+    {"Not used in native HDR: use the colour grading settings on the HDR page.", "Nieużywane w natywnym HDR: użyj ustawień korekcji kolorów na stronie HDR."},
+    {"Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this menu closes, or at once with Pause game off.", "Siła kolorów. 0% to czerń i biel, 100% to gra taka, jak ją stworzono, 200% ją podwaja. Widoczne po zamknięciu tego menu albo od razu przy wyłączonym Wstrzymaj grę."},
+    {"Hide HUD (F7)", "Ukryj HUD (F7)"},
+    {"Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.", "Ukrywa HUD gry podczas grania, do zrzutów ekranu i wideo. Wraca sam, gdy na ekranie jest menu lub polecenie. Znikają też napisy i inny tekst rysowany razem z HUD. Zachowane przy następnym uruchomieniu."},
+    {"HUD hidden (F7)", "HUD ukryty (F7)"},
+    {"HUD shown", "HUD widoczny"},
 };
 } // namespace SpartanUi
