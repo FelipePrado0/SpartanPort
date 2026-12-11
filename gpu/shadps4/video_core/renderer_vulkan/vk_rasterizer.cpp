@@ -1593,7 +1593,8 @@ bool Rasterizer::HudSkipped(const GraphicsPipeline& pipeline) {
         return false;
     }
     const auto& color = Regs().color_buffers[0];
-    const bool display = color && FrameCapture::IsDisplayBuffer(color.Address());
+    const VAddr display =
+        color && FrameCapture::IsDisplayBuffer(color.Address()) ? color.Address() : 0;
     const bool hidden = SpartanSettings::Get().HudHidden();
     if (!hud_rule.Skip(ps->pgm_hash, display, hidden)) {
         return false;
