@@ -179,11 +179,35 @@ std::optional<Pipeline> ReadKey(const fs::path& path, const Versions& versions,
 
 std::optional<Manifest> Build(const std::string& serial, const fs::path& game_dir,
                               std::span<const fs::path> caches, const Translator& translator,
-                              BuildStats& stats, std::string& error) {
+                              BuildStats& stats, std::string& error, const Manifest* base) {
     const auto versions = CurrentVersions();
+    if (base && base->versions != versions) {
+        error = "the base list was made for another shader format, build it again";
+        return std::nullopt;
+    }
     const auto index = Shader::IndexDump(game_dir);
+    // The operator compares against the bound resources of the other side.
+    static const Shader::Info no_info{};
 
     std::map<u64, std::vector<Candidate>> programs;
+    // The base comes first, as one more source past the caches whose perm_hash is its index, so
+    // its entries keep their inputs and priority and the result is the one of all recordings.
+    const size_t base_source = caches.size();
+    for (u32 idx = 0; base && idx < base->permutations.size(); ++idx) {
+        const auto& permutation = base->permutations[idx];
+        const auto& program = base->programs[permutation.program];
+        Candidate candidate{.spec_bytes = permutation.spec,
+                            .priority = permutation.priority,
+                            .sources = {{base_source, idx}}};
+        candidate.recorded.pgm_hash = program.pgm_hash;
+        candidate.recorded.hw_stage = Shader::HwStage(program.hw_stage);
+        candidate.recorded.sw_stage = Shader::SwStage(program.sw_stage);
+        candidate.recorded.inputs = permutation.inputs;
+        Serialization::Archive ar{std::vector<u8>{permutation.spec}};
+        candidate.recorded.spec.Deserialize(ar);
+        candidate.recorded.spec.info = &no_info;
+        programs[program.pgm_hash].push_back(std::move(candidate));
+    }
     for (size_t cache = 0; cache < caches.size(); ++cache) {
         std::vector<std::pair<fs::path, u64>> metas;
         std::map<SessionKey, u8> priority;
@@ -203,8 +227,6 @@ std::optional<Manifest> Build(const std::string& serial, const fs::path& game_di
         for (auto& [perm_hash, entry] : recorded) {
             const SessionKey source{cache, perm_hash};
             auto& candidates = programs[entry.pgm_hash];
-            // The operator compares against the bound resources of the other side.
-            static const Shader::Info no_info{};
             entry.spec.info = &no_info;
             const auto same = std::ranges::find_if(candidates, [&](const Candidate& candidate) {
                 return candidate.recorded.spec == entry.spec;
@@ -220,7 +242,11 @@ std::optional<Manifest> Build(const std::string& serial, const fs::path& game_di
                                     entry.pgm_hash);
                 return std::nullopt;
             }
-            same->priority = std::min(same->priority, priority[source]);
+            // A recording made over the shipped list saves the whole list at its first start,
+            // inside the title window: an entry of the base keeps the priority the base gave it.
+            if (same->sources.front().first != base_source) {
+                same->priority = std::min(same->priority, priority[source]);
+            }
             same->sources.push_back(source);
             ++stats.merged;
         }
@@ -297,6 +323,27 @@ std::optional<Manifest> Build(const std::string& serial, const fs::path& game_di
             }
             pipelines[{std::move(pipeline->key), pipeline->stages}] = pipeline->is_compute;
         }
+    }
+    for (size_t i = 0; base && i < base->pipelines.size(); ++i) {
+        const auto& pipeline = base->pipelines[i];
+        auto stages = pipeline.stages;
+        bool stale = false;
+        for (auto& stage : stages) {
+            if (stage.permutation == NoStage) {
+                continue;
+            }
+            const auto session = sessions.find({base_source, stage.permutation});
+            if (session == sessions.end()) {
+                stale = true;
+                break;
+            }
+            stage.permutation = session->second;
+        }
+        if (stale) {
+            ++stats.stale_keys;
+            continue;
+        }
+        pipelines[{pipeline.key, stages}] = pipeline.is_compute;
     }
     for (const auto& [id, is_compute] : pipelines) {
         manifest.pipelines.push_back({is_compute, id.first, id.second});
