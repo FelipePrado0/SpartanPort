@@ -6,10 +6,46 @@ set -euo pipefail
 here=$(dirname -- "$(readlink -f -- "$0")")
 share=$here/usr/share/spartanport
 
+# Copies old_data/user/savedata into new_data/user/savedata when the new one holds no saves (never
+# moves them), with trophies.dat, settings.json and spartanport.ini where the new folder has none.
+# The cache and the logs stay behind. The saves are renamed into place last, so a copy cut short
+# leaves no half of them.
+copy_old_saves() {
+    local old=$1 new=$2 saves=$2/user/savedata file
+    [ -z "$(find -L "$saves" -type f -print -quit 2>/dev/null)" ] || return 0
+    [ -n "$(find -L "$old/user/savedata" -type f -print -quit 2>/dev/null)" ] || return 0
+    rm -rf -- "$saves.tmp"
+    cp -a -- "$old/user/savedata" "$saves.tmp" || return 1
+    for file in user/trophies.dat settings.json spartanport.ini; do
+        if [ -f "$old/$file" ] && [ ! -e "$new/$file" ]; then
+            cp -p -- "$old/$file" "$new/$file.tmp" && mv -f -- "$new/$file.tmp" "$new/$file" || return 1
+        fi
+    done
+    # Only empty folders can be there: no file was found.
+    rm -rf -- "$saves" && mv -- "$saves.tmp" "$saves" || return 1
+    log "Copied the saves from $old"
+}
+
+log() {
+    printf '%s AppRun: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$SPARTAN_DATA_DIR/launcher_error.log" 2>/dev/null || true
+}
+
 export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export SPARTAN_DATA_DIR=${SPARTAN_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/spartanport}
+old_data=${XDG_DATA_HOME:-$HOME/.local/share}/spartanport
+from_recomplauncher=
+[ -z "${SPARTAN_DATA_DIR:-}" ] && [ -n "${RECOMPLAUNCHER_DATA:-}" ] && from_recomplauncher=1
+# RecompLauncher gives the game a data folder of its own (RECOMPLAUNCHER_DATA); SPARTAN_DATA_DIR still wins.
+export SPARTAN_DATA_DIR=${SPARTAN_DATA_DIR:-${RECOMPLAUNCHER_DATA:-$old_data}}
 export SPARTAN_USER_DIR=${SPARTAN_USER_DIR:-$SPARTAN_DATA_DIR/user}
 mkdir -p "$SPARTAN_DATA_DIR" "$SPARTAN_USER_DIR"
+# Saves from before RecompLauncher had its own folder: copied once, the old folder stays as it is. A
+# failure is tried again at the next start.
+if [ -n "$from_recomplauncher" ] && [ "$old_data" != "$SPARTAN_DATA_DIR" ]; then
+    copy_old_saves "$old_data" "$SPARTAN_DATA_DIR" || {
+        rm -rf -- "$SPARTAN_DATA_DIR/user/savedata.tmp"
+        log "Could not copy the saves from $old_data; trying again at the next start"
+    }
+fi
 
 cd -- "$share"
 exec "$share/spartanport-launcher" "$@"

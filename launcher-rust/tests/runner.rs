@@ -1202,6 +1202,7 @@ fn played(
     let program = Context {
         paths: paths.clone(),
         env,
+        data_from_recomplauncher: false,
     };
     let context = RunContext {
         context: &program,

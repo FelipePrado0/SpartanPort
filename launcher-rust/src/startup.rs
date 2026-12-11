@@ -13,6 +13,7 @@ use crate::core::env::{environment_of, start_up_environment};
 use crate::core::i18n::tr;
 use crate::core::mods;
 use crate::core::paths::{default_port_dir, Paths};
+use crate::core::save_backup::{copy_tree, has_saves};
 use crate::core::settings::load_app_settings;
 use crate::core::update::{self, is_packaged, update_dir};
 use crate::core::{desktop, platform};
@@ -123,6 +124,8 @@ pub fn install_update(source: &Path, target: &Path, pid: u32, lang: &str) -> i32
 pub struct Context {
     pub paths: Paths,
     pub env: IndexMap<String, String>,
+    /// The data folder is RecompLauncher's (`RECOMPLAUNCHER_DATA`), not one set by hand.
+    pub data_from_recomplauncher: bool,
 }
 
 /// The route and its [`Context`], in the Python's order: the environment (on Windows with upper
@@ -142,6 +145,8 @@ pub fn start(
             .map(|(key, value)| (key.to_uppercase(), value))
             .collect();
     }
+    let given = |key: &str| env.get(key).is_some_and(|value| !value.is_empty());
+    let data_from_recomplauncher = !given("SPARTAN_DATA_DIR") && given("RECOMPLAUNCHER_DATA");
     start_up_environment(&mut env, windows);
     let port_dir = default_port_dir(exe_dir);
     let read = |env: &IndexMap<String, String>, port: Option<&Path>| {
@@ -159,7 +164,12 @@ pub fn start(
             }
         }
     }
-    (route, Context { paths, env })
+    let context = Context {
+        paths,
+        env,
+        data_from_recomplauncher,
+    };
+    (route, context)
 }
 
 /// Sets what `context` changed in this process's environment, for the code that reads it there
@@ -170,6 +180,72 @@ pub fn apply_to_process(context: &Context) {
             std::env::set_var(key, value);
         }
     }
+}
+
+/// Under RecompLauncher the data folder is its own (`RECOMPLAUNCHER_DATA`), no longer the port
+/// folder: the first start there copies the old saves over (see [`copy_old_saves`]). A failure is
+/// logged and tried again at the next start.
+pub fn copy_old_data(context: &Context) {
+    let Context { paths, .. } = context;
+    if !context.data_from_recomplauncher || paths.port_dir == paths.data_dir {
+        return;
+    }
+    let from = paths.port_dir.display();
+    match copy_old_saves(&paths.port_dir, &paths.data_dir) {
+        Ok(true) => log_failure(&paths.data_dir, &format!("Copied the saves from {from}")),
+        Ok(false) => {}
+        Err(error) => log_failure(
+            &paths.data_dir,
+            &format!("Could not copy the saves from {from}: {error}"),
+        ),
+    }
+}
+
+/// When `new_data/user/savedata` holds no saves and `old_data/user/savedata` does: copies them
+/// (never moves) with `trophies.dat`, and `settings.json`/`spartanport.ini` where the new folder
+/// has none. The shader cache and the logs stay behind. The saves go to `savedata.tmp` first and
+/// are renamed last, so a copy cut short leaves no half of them; a failure removes the temporary
+/// folder. `Ok(true)`: copied.
+pub fn copy_old_saves(old_data: &Path, new_data: &Path) -> std::io::Result<bool> {
+    let (old_user, new_user) = (old_data.join("user"), new_data.join("user"));
+    let saves = new_user.join("savedata");
+    if has_saves(&saves) || !has_saves(&old_user.join("savedata")) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(&new_user)?;
+    let temporary = new_user.join("savedata.tmp");
+    // Left by a start that died while copying.
+    let _ = std::fs::remove_dir_all(&temporary);
+    let copied = (|| {
+        copy_tree(&old_user.join("savedata"), &temporary)?;
+        for (from, to) in [
+            (old_user.join("trophies.dat"), new_user.join("trophies.dat")),
+            (
+                old_data.join("settings.json"),
+                new_data.join("settings.json"),
+            ),
+            (
+                old_data.join("spartanport.ini"),
+                new_data.join("spartanport.ini"),
+            ),
+        ] {
+            if from.is_file() && !to.exists() {
+                let part = to.with_extension("tmp");
+                std::fs::copy(&from, &part)
+                    .and_then(|_| std::fs::rename(&part, &to))
+                    .inspect_err(|_| drop(std::fs::remove_file(&part)))?;
+            }
+        }
+        // Only empty folders can be there: `has_saves` found no file.
+        if saves.exists() {
+            std::fs::remove_dir_all(&saves)?;
+        }
+        std::fs::rename(&temporary, &saves)
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&temporary);
+    }
+    copied.map(|()| true)
 }
 
 /// In the data folder: how the window starts. `starting VERSION` until the window has run a

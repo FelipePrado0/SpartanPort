@@ -16,16 +16,14 @@
   "prepare": {
     "program": ["SpartanPort.exe", "spartanport-x86_64.AppImage"],
     "args": ["--prepare", "--game", "{game}"],
-    "label": "Reading your game's files",
-    "timeout": 300
+    "label": "Reading your game's files"
   },
   "config": [
     {
       "id": "launcher",
       "format": "json",
       "file": [
-        { "path": "{install}/settings.json", "if": "{install}/SpartanPort.exe" },
-        { "path": "{local}/spartanport/settings.json" }
+        { "path": "{data}/settings.json" }
       ],
       "game_path": "game_dir"
     },
@@ -33,24 +31,20 @@
       "id": "main",
       "format": "ini",
       "file": [
-        { "path": "{install}/spartanport.ini", "if": "{install}/SpartanPort.exe" },
-        { "path": "{local}/spartanport/spartanport.ini" }
+        { "path": "{data}/spartanport.ini" }
       ]
     }
   ],
   "folders": {
     "saves": [
-      { "path": "{install}/user", "if": "{install}/SpartanPort.exe" },
-      { "path": "{local}/spartanport/user" }
+      { "path": "{data}/user" }
     ],
     "logs": [
-      { "path": "{install}/user", "if": "{install}/SpartanPort.exe" },
-      { "path": "{local}/spartanport/user" }
+      { "path": "{data}/user" }
     ]
   },
   "saves": [
-    "{install}/user/savedata",
-    "{local}/spartanport/user/savedata"
+    "{data}/user/savedata"
   ],
   "settings": [
     {

@@ -49,6 +49,7 @@ fn main() {
         Route::Play => {
             // As the Python `main`: the start-up steps and the settings first.
             startup::apply_to_process(&context);
+            startup::copy_old_data(&context);
             let paths = &context.paths;
             startup::prepare(paths);
             let mut settings = load_app_settings(paths);
@@ -97,6 +98,7 @@ fn main() {
         Route::Launcher => {
             // Before the folders below are read from the environment.
             startup::apply_to_process(&context);
+            startup::copy_old_data(&context);
             startup::prepare(&context.paths);
             open_window(context.paths);
         }
