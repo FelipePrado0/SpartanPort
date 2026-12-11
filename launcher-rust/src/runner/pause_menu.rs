@@ -308,7 +308,7 @@ static ENGLISH: Texts = Texts {
         "Shadows",
         "Motion Blur",
         "Bloom",
-        "Field of View (Restart)",
+        "Field of View",
         "Restore Graphics Defaults",
         "Apply and Restart",
     ],
@@ -356,7 +356,7 @@ static PORTUGUESE: Texts = Texts {
         "Sombras",
         "Desfoque de movimento",
         "Bloom",
-        "Campo de visão (reiniciar)",
+        "Campo de visão",
         "Restaurar padrões gráficos",
         "Aplicar e reiniciar",
     ],
@@ -2334,8 +2334,8 @@ pub fn native_cheats(
     }
 
     // Graphics Settings: ten controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i
-    // change them; Texture Quality, Shadows, Motion Blur and Bloom apply live, Field of View
-    // waits for a restart), Restore Defaults
+    // change them; Texture Quality, Shadows, Motion Blur, Bloom and Field of View, through
+    // src/fov_hook.h, apply live), Restore Defaults
     // behind a Yes/No question (0xfb0 restores) and Apply and Restart, which asks only when a
     // change waits for a restart (0xfc9); eight rows show at a time.
     let graphics_rows: Vec<String> = (0..10)
@@ -4632,10 +4632,7 @@ mod tests {
 
     #[test]
     fn graphics_field_of_view_steps_by_builtins_and_is_in_both_languages() {
-        for (language, label) in [
-            ("en", "Field of View (Restart)"),
-            ("pt", "Campo de visão (reiniciar)"),
-        ] {
+        for (language, label) in [("en", "Field of View"), ("pt", "Campo de visão")] {
             let data = native(language);
             let s = Script::parse(&data).unwrap();
             assert!(SLIDING_GRAPHICS.contains(&9));

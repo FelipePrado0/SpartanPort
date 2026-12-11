@@ -20,7 +20,7 @@ use crate::ui::widgets::{checkbox, choice_pairs, row, section, select, select_pa
 pub const AA_HINT: &str = "Smooths jagged edges. FXAA is cheap and a little soft; SMAA keeps the picture sharper and costs a bit more. Both also touch the HUD slightly. For temporal anti-aliasing at native resolution choose TAA under Upscaler (Native AA preset): the port's own, tuned for this game. Its default values are the optimized ones, and every setting can be adjusted to your taste in the in-game menu (Insert / R3+L2) > Image. Use TAA with this set to Off.";
 
 /// The hint of the Field of view row.
-pub const FOV_HINT: &str = "Multiplies the field of view of the ultrawide render sizes; 100% is the game's own. Also in the in-game menu (Insert / R3+L2) > Image.";
+pub const FOV_HINT: &str = "Widens or narrows the world's view at any render size, on the next frame; the HUD keeps its size. 100% is the game's own. Also in the in-game menu (Insert / R3+L2) > Image.";
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let lang = state.lang.as_str();
@@ -69,7 +69,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         tr(lang, "restart")
     );
 
-    let fov_label = format!("{}  ·  {}", tr(lang, "Field of view"), tr(lang, "restart"));
+    let fov_label = tr(lang, "Field of view");
 
     let shots = button(text(tr(lang, "Open the screenshots folder")))
         .style(theme::button_flat)
