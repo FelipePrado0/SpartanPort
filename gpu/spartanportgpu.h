@@ -46,6 +46,8 @@ int spartanportgpu_overlay_captures_input(void);
 void spartanportgpu_wait_while_paused(void);
 /* Controller vibration strength set in the menu, 0 (off) to 100 (the game's own). */
 int spartanportgpu_vibration_percent(void);
+/* Light bar brightness set in the menu, 0 (off) to 100 (the colour the game set). */
+int spartanportgpu_light_bar_percent(void);
 /* Menu confirm button: 0 Cross confirms, Circle cancels; 1 Circle confirms, Cross cancels. */
 int spartanportgpu_menu_confirm_swap(void);
 /* DualSense extras set in the menu (DS_TRIGGERS... of src/dualsense.h) and the speaker gain (0..7). */

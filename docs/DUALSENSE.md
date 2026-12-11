@@ -7,12 +7,15 @@ added by the port (`src/dualsense.h`, `src/runtime_pad.c`).
 
 - **Light bar.** `scePadSetLightBar` is forwarded to the pad's LED, and the colour is applied
   again if the pad reconnects. `scePadResetLightBar` returns to the PS4 player 1 blue. Pads
-  without an RGB LED ignore it.
+  without an RGB LED ignore it. **Light bar brightness** under **Controller** in the in-game menu
+  (`light_bar_brightness=100` in `spartanport.ini`, 0 to 100) dims every colour, the hit flash
+  and the QTE colours included; 0% turns the light bar off. It works on a DualShock 4 too.
 - **Touchpad click**, as before (photo mode, pause menu).
 
 ## Extras: the in-game menu or `SPARTAN_DUALSENSE`
 
-Everything here needs a DualSense (SDL's PS5 gamepad type) and is on by default. While a
+Everything here needs a DualSense (SDL's PS5 gamepad type) and is on by default, except
+`triggers`, which starts off (`dualsense_triggers=1` turns it on). While a
 DualSense is connected, the in-game menu (Insert / R3+L2) shows a **DualSense** group under
 **Controller** with a switch for each one and the speaker gain; they are saved in `spartanport.ini`
 (`dualsense_speaker=1`, `dualsense_speaker_gain=4`, ...); a `0` turns one off.

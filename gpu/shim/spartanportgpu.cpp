@@ -387,6 +387,10 @@ extern "C" int spartanportgpu_audio_init(void) {
     return SDL_InitSubSystem(SDL_INIT_AUDIO);
 }
 
+extern "C" int spartanportgpu_light_bar_percent(void) {
+    return SpartanSettings::Get().light_bar_brightness.load(std::memory_order_relaxed);
+}
+
 extern "C" unsigned spartanportgpu_dualsense_features(int* speaker_gain) {
     const auto& v = SpartanSettings::Get();
     *speaker_gain = v.dualsense_speaker_gain.load(std::memory_order_relaxed);

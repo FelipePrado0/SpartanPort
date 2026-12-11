@@ -245,6 +245,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.master_volume = value.empty() ? MasterVolumeDefault : std::clamp(i, MasterVolumeMin, MasterVolumeMax);
     } else if (key == "audio_channels") {
         v.audio_channels = ParseAudioChannels(value);
+    } else if (key == "light_bar_brightness") {
+        v.light_bar_brightness = value.empty() ? 100 : std::clamp(i, 0, 100);
     } else if (key == "dualsense_triggers") {
         v.dualsense_triggers = value.empty() || i != 0;
     } else if (key == "dualsense_hitflash") {
@@ -642,6 +644,7 @@ void Save() {
                  int(v.dualsense_triggers.load()), int(v.dualsense_hitflash.load()), int(v.dualsense_qte.load()),
                  int(v.dualsense_speaker.load()), v.dualsense_speaker_gain.load(), int(v.dualsense_motion.load()),
                  int(v.dualsense_gyroaim.load()));
+    std::fprintf(file, "light_bar_brightness=%d\n", v.light_bar_brightness.load());
     std::fprintf(file, "free_camera=%d\n", int(v.free_camera.load()));
     // Read by run.sh at start.
     std::fprintf(file, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
