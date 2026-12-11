@@ -205,12 +205,16 @@ pub fn copy_old_data(context: &Context) {
 /// (never moves) with `trophies.dat`, and `settings.json`/`spartanport.ini` where the new folder
 /// has none. The shader cache and the logs stay behind. The saves go to `savedata.tmp` first and
 /// are renamed last, so a copy cut short leaves no half of them; a failure removes the temporary
-/// folder. A new savedata folder that cannot be read is an error and nothing is touched.
+/// folder. Done once: [`MIGRATED`] in the new user folder keeps saves deleted there later from
+/// coming back. A new savedata folder that cannot be read is an error and nothing is touched.
 /// `Ok(true)`: copied.
 pub fn copy_old_saves(old_data: &Path, new_data: &Path) -> std::io::Result<bool> {
     let (old_user, new_user) = (old_data.join("user"), new_data.join("user"));
     let saves = new_user.join("savedata");
-    if holds_files(&saves)? || !has_saves(&old_user.join("savedata")) {
+    if new_user.join(MIGRATED).exists()
+        || holds_files(&saves)?
+        || !has_saves(&old_user.join("savedata"))
+    {
         return Ok(false);
     }
     std::fs::create_dir_all(&new_user)?;
@@ -246,8 +250,13 @@ pub fn copy_old_saves(old_data: &Path, new_data: &Path) -> std::io::Result<bool>
     if copied.is_err() {
         let _ = std::fs::remove_dir_all(&temporary);
     }
-    copied.map(|()| true)
+    copied?;
+    std::fs::write(new_user.join(MIGRATED), b"")?;
+    Ok(true)
 }
+
+/// In the new user folder once the saves were copied there.
+const MIGRATED: &str = ".migrated_from_exe_folder";
 
 /// Whether `folder` holds a file at any depth; a missing folder holds none, any other read error
 /// is returned (it may hide saves).

@@ -836,6 +836,17 @@ fn a_last_step_that_fails_is_undone_and_tried_again() {
     );
 }
 
+#[test]
+fn saves_deleted_after_the_copy_are_not_brought_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    assert!(copy_old_saves(&port, &data).unwrap());
+    std::fs::remove_dir_all(data.join("user/savedata")).unwrap();
+    assert!(!copy_old_saves(&port, &data).unwrap());
+    assert!(!data.join("user/savedata").exists());
+}
+
 /// Takes the right to list `dir` away (and gives it back on drop), so reading it fails.
 struct Unlistable(PathBuf);
 

@@ -11,7 +11,8 @@ share=$here/usr/share/spartanport
 # The cache and the logs stay behind. The saves are renamed into place last, so a copy cut short
 # leaves no half of them.
 copy_old_saves() {
-    local old=$1 new=$2 saves=$2/user/savedata found file
+    local old=$1 new=$2 saves=$2/user/savedata marker=$2/user/.migrated_from_exe_folder found file
+    [ ! -e "$marker" ] || return 0
     # A folder that cannot be read may hold saves: stop without touching anything.
     if [ -e "$saves" ]; then
         found=$(find -L "$saves" -type f -print -quit) || return 1
@@ -30,6 +31,8 @@ copy_old_saves() {
         find "$saves" -depth -type d -empty -delete && [ ! -e "$saves" ] || return 1
     fi
     mv -- "$saves.tmp" "$saves" || return 1
+    # Copied once: saves deleted later in the new folder are not brought back.
+    : >"$marker" || return 1
     log "Copied the saves from $old"
 }
 
