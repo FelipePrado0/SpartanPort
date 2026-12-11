@@ -409,7 +409,7 @@ void Load() {
     v.startup_deferred_readback = v.deferred_readback;
     v.startup_stale_readback = v.stale_readback;
     v.startup_anisotropy = v.anisotropy;
-    v.startup_fov_scale = v.fov_scale;
+    SyncFov();
 }
 
 // "update,repeat": the prompt kinds of a bit set, in src/qte_hook.h's SPARTAN_QTE_KIND_* order.
@@ -431,6 +431,11 @@ int EngineFpsNow() {
     const auto& v = Get();
     const int cap = v.auto_safe_fps ? v.engine_fps_cap.load() : 0;
     return cap > 0 ? std::min(EngineFpsChosen(), cap) : EngineFpsChosen();
+}
+
+void SyncFov() {
+    auto& v = Get();
+    v.fov_world.store(v.fov_shape * SpartanGraphics::FovScale(v.fov_scale), std::memory_order_relaxed);
 }
 
 void SyncEngineFps() {
@@ -506,7 +511,6 @@ bool GraphicsNeedRestart() {
            v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback ||
            v.anisotropy != v.startup_anisotropy || v.glyph_style != v.startup_glyph_style ||
-           v.fov_scale != v.startup_fov_scale ||
            // The launcher patches the render size of the preset (or none without an upscaler).
            v.preset != v.startup_preset ||
            (v.upscaler == UpscalerOff) != (v.startup_upscaler == UpscalerOff) ||
@@ -717,6 +721,20 @@ extern "C" uintptr_t spartanport_graphics_flag(unsigned id) {
 
 extern "C" void spartanport_graphics_status(unsigned id) {
     if (GraphicsToggle(id)) SpartanSettings::Get().graphics_supported.fetch_or(1u << id);
+}
+
+/// The live field of view factor the projection hook multiplies by (src/fov_hook.h).
+extern "C" uintptr_t spartanport_fov_world() {
+    static_assert(sizeof(std::atomic<float>) == 4 && std::atomic<float>::is_always_lock_free);
+    return reinterpret_cast<uintptr_t>(&SpartanSettings::Get().fov_world);
+}
+
+/// The hook went in (ready) or not; shape is the picture's k, read from the game's aspect.
+extern "C" void spartanport_fov_status(int ready, float shape) {
+    auto& v = SpartanSettings::Get();
+    v.fov_shape = shape;
+    v.fov_supported = ready != 0;
+    SpartanSettings::SyncFov();
 }
 
 extern "C" void spartanportgpu_engine_fps_cap(int fps) {
@@ -994,8 +1012,8 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             SpartanSettings::Save();
             return 0;
         }
-        // Row 9, Field of View: 0xf79 reads it, 0xf89 and 0xf99 step it by 5 (left, right). Applied on
-        // restart by the launcher's patch compiler (GraphicsNeedRestart).
+        // Row 9, Field of View: 0xf79 reads it, 0xf89 and 0xf99 step it by 5 (left, right). Live: the
+        // next flip turns it into the factor the game reads (SyncFov, src/fov_hook.h).
         if (index == 9 && group < 0xfa0) {
             const int step = group == 0xf80 ? -5 : group == 0xf90 ? 5 : 0;
             if (step) {

@@ -181,16 +181,12 @@ inline bool PictureNeutral(int brightness, int contrast, int gamma, int saturati
            PicturePower(gamma) == 1.0f && PictureSaturation(saturation) == 1.0f;
 }
 
-/// The player's field of view multiplier on the ultrawide sizes' camera factor k, in percent (ini key
-/// fov_scale, applied when the game starts: scripts/patches.py). 100 is the game's own, 110 widens the
-/// horizontal view by 10% of its tangent on top of the ultrawide's own k.
+/// The player's field of view, in percent of the world camera's tangent (ini key fov_scale), on top of
+/// the picture's own k (src/fov_hook.h). Live, at any render size; the HUD keeps its size. 100 is the
+/// game's own, 110 widens the view by 10% of its tangent.
 inline constexpr int FovScaleMin = 50, FovScaleMax = 150, FovScaleNeutral = 100;
 inline float FovScale(int percent) {
     return float(std::clamp(percent, FovScaleMin, FovScaleMax)) / 100.0f;
-}
-/// k of the camera patch: the shape's factor (width / height) / (16 / 9) times the player's scale.
-inline double FovFactor(int width, int height, int percent) {
-    return (double(width) / double(height)) / (16.0 / 9.0) * double(FovScale(percent));
 }
 
 /// HDR output (post_process.frag, pp.hdr 2), in nits. Live. Paper white is where the SDR picture's

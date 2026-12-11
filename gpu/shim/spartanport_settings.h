@@ -196,10 +196,13 @@ struct Values {
     std::atomic<int> picture_brightness{SpartanGraphics::PictureBrightnessNeutral};
     std::atomic<int> picture_contrast{SpartanGraphics::PictureContrastNeutral};
     std::atomic<int> picture_gamma{SpartanGraphics::PictureGammaNeutral};
-    /// Field of view multiplier of the ultrawide sizes, percent (fov_scale). The game does not read it: the launcher's
-    /// patch compiler (and scripts/patches.py) applies it at the next start, so a change needs a restart.
+    /// Field of view of the world camera, percent (fov_scale), at any render size. Live: SyncFov turns it
+    /// into fov_world, the factor the game's projection code reads (src/fov_hook.h); fov_shape is the
+    /// picture's own k (1 up to 16:9), set once by the hook. fov_supported: the hook is in.
     std::atomic<int> fov_scale{SpartanGraphics::FovScaleNeutral};
-    int startup_fov_scale = SpartanGraphics::FovScaleNeutral; // this launch's: a change needs a restart
+    std::atomic<float> fov_world{1.0f};
+    float fov_shape = 1.0f;
+    std::atomic<bool> fov_supported{false};
     /// Colour strength (picture_saturation, percent; 100 as made). Live, SDR only.
     std::atomic<int> picture_saturation{SpartanGraphics::PictureSaturationNeutral};
     /// HDR output's paper white and peak, in nits (SpartanGraphics::Hdr*; ini keys hdr_paper_white,
@@ -358,6 +361,8 @@ int EngineFpsNow();
 /// Present thread, every vblank: writes EngineFpsNow() into the game once the game has set its
 /// own rate (a frame rate patch applied), when they differ.
 void SyncEngineFps();
+/// fov_world = fov_shape x the player's fov_scale. On load, at every flip and when the hook reports.
+void SyncFov();
 /// R3 + R1 / L1, F9 + Right / Left: the next stop from EngineFpsChosen() toward `direction` (saved);
 /// 0 when this launch cannot change it.
 int StepEngineFps(int direction);

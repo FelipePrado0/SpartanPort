@@ -274,12 +274,8 @@ int main() {
     assert(G::PictureNeutral(0, 100, 220, 100) && !G::PictureNeutral(1, 100, 220, 100) &&
            !G::PictureNeutral(0, 99, 220, 100) && !G::PictureNeutral(0, 100, 240, 100) &&
            !G::PictureNeutral(0, 100, 220, 99) && !G::PictureNeutral(0, 100, 220, 101));
-    // Field of view scale: the ultrawide k times the player's, clamped.
+    // Field of view scale: the player's, clamped (src/fov_hook.h has the shape's k).
     assert(G::FovScale(100) == 1.0f && G::FovScale(110) == 1.1f && G::FovScale(0) == 0.5f && G::FovScale(900) == 1.5f);
-    assert(std::fabs(G::FovFactor(3440, 1440, 100) - 1.34375) < 1e-12);  // 21.5:9 at 16:9's height: the shape's k
-    assert(std::fabs(G::FovFactor(3440, 1440, 110) - 1.34375 * double(1.1f)) < 1e-12);
-    assert(std::fabs(G::FovFactor(1920, 1080, 100) - 1.0) < 1e-12);
-    assert(std::fabs(G::FovFactor(5120, 1440, 50) - 2.0 * 0.5) < 1e-12);
     assert(G::PictureSaturation(100) == 1.0f && G::PictureSaturation(0) == 0.0f && G::PictureSaturation(200) == 2.0f);
     assert(G::PictureSaturation(-5) == 0.0f && G::PictureSaturation(900) == 2.0f && G::PictureSaturation(50) == 0.5f);
     assert(G::PicturePower(220) == 1.0f && G::PicturePower(180) == 180.0f / 220.0f && G::PicturePower(280) == 280.0f / 220.0f);
@@ -615,7 +611,7 @@ int main() {
         SpartanSettings::Load();
         assert(v.fov_scale == 50);
         SetEnvironment("SPARTAN_FOV_SCALE", "");
-        // A change of fov_scale needs a restart (the launcher's patch compiler reads it).
+        // fov_scale is live (src/fov_hook.h): no restart, and Load() sets the factor the game reads.
         {
             std::ofstream out(path);
             out << "fov_scale=100\n";
@@ -623,7 +619,8 @@ int main() {
         SpartanSettings::Load();
         assert(!SpartanSettings::GraphicsNeedRestart());
         v.fov_scale = 120;
-        assert(SpartanSettings::GraphicsNeedRestart());
+        SpartanSettings::SyncFov();
+        assert(!SpartanSettings::GraphicsNeedRestart() && v.fov_world == 1.2f);
         v.fov_scale = 100;
         assert(!SpartanSettings::GraphicsNeedRestart());
         // hud_hidden (F7): false when the ini lacks it, kept by Save(), read back.
