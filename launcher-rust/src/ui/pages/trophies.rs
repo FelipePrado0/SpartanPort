@@ -214,8 +214,11 @@ pub fn update(state: &mut State, message: TrophiesMessage) -> Task<Message> {
                 return Task::none();
             }
             let path = trophies_dat(state);
-            return blocking(move || unlock_trophy(&path, id).map_err(|error| error.to_string()))
-                .map(|result| Message::Trophies(TrophiesMessage::UnlockDone(result)));
+            let package: Vec<u32> = state.trophies.icons.keys().copied().collect();
+            return blocking(move || {
+                unlock_trophy(&path, id, &package).map_err(|error| error.to_string())
+            })
+            .map(|result| Message::Trophies(TrophiesMessage::UnlockDone(result)));
         }
         TrophiesMessage::UnlockDone(result) => {
             if let Err(error) = result {
