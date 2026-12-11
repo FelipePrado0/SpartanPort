@@ -1017,6 +1017,62 @@ fn reset_asks_and_relocks() {
 }
 
 #[test]
+fn unlock_asks_and_marks_one_locked_trophy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_with_trophies(dir.path());
+    open(&mut state, Page::Trophies);
+    load_trophies(&mut state);
+    // The first card (most earned first) is trophy 1, locked: its button asks.
+    assert!(messages(&state, "Unlock")
+        .iter()
+        .any(|m| matches!(m, Message::Trophies(TrophiesMessage::Unlock(1)))));
+    let _ = app::update(&mut state, Message::Trophies(TrophiesMessage::Unlock(1)));
+    let asked = state.modal.clone().unwrap();
+    assert!(matches!(
+        &asked.kind,
+        ModalKind::YesNo {
+            yes: Message::Trophies(TrophiesMessage::UnlockConfirmed(1)),
+            no: Message::Modal(ModalMessage::Dismiss)
+        }
+    ));
+    let name = trophy_text("en", 1).0;
+    assert_eq!(
+        asked.text,
+        format!("Mark \"{name}\" as unlocked? A copy is kept as trophies.dat.bak.")
+    );
+
+    let dat = state.paths.user_dir("").join("trophies.dat");
+    let bak = dat.with_file_name("trophies.dat.bak");
+    let _ = app::update(
+        &mut state,
+        Message::Trophies(TrophiesMessage::UnlockConfirmed(1)),
+    );
+    assert!(state.modal.is_none());
+    // The write runs on its own thread: wait for the backup and the new bit.
+    for _ in 0..200 {
+        if bak.is_file() && std::fs::read(&dat).unwrap_or_default().first() == Some(&0b1011) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(std::fs::read(&bak).unwrap(), [0b1001, 0, 0, 0]);
+    load_trophies(&mut state);
+    assert_eq!(
+        state.trophies.unlocked.iter().copied().collect::<Vec<_>>(),
+        [0, 1, 3]
+    );
+    assert!(tall_has(&state, "3 of 35 unlocked"));
+
+    let _ = app::update(
+        &mut state,
+        Message::Trophies(TrophiesMessage::UnlockDone(Err("disk full".into()))),
+    );
+    let failed = state.modal.clone().unwrap();
+    assert!(matches!(failed.kind, ModalKind::Error));
+    assert_eq!(failed.text, "Could not unlock the trophy: disk full");
+}
+
+#[test]
 fn opening_the_page_and_the_buttons_start_a_load() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state(dir.path());

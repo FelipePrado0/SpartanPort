@@ -750,6 +750,10 @@ fn every_live_action_is_refused_while_the_game_runs() {
             "Close the game before resetting the trophies.",
         ),
         (
+            LiveAction::UnlockTrophy,
+            "Close the game before unlocking a trophy.",
+        ),
+        (
             LiveAction::ClearShaderCache,
             "Close the game before deleting the shader cache.",
         ),
