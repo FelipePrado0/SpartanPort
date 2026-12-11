@@ -194,9 +194,6 @@
             <Line Type="bytes" Address="0x005cc989" Value="e9{rel:first2:0}0f1f00" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="2"/>
             <Line Type="bytes" Address="0x005c3d41" Value="c5fa1080d8000000e9{rel:second2:0}" Pattern="eb 1b 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 ff c0" At="2"/>
             <Line Type="bytes" Address="0x005c62e1" Value="c5fa5905{rel:K:0}e9{rel:back2:0}" Pattern="5b 41 5e 41 5f 5d e9 ?? ?? ?? ?? 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 55 48 89 e5 41 57 41 56 53 50 41 89 f6 48 89 fb" At="11"/>
-            <Line Type="bytes" Address="0x005cc0ef" Value="e9{rel:first3:0}0f1f00" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="5"/>
-            <Line Type="bytes" Address="0x005c6341" Value="c5fa5e852cffffffe9{rel:second3:0}" Pattern="c3 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 00 00 00 00 31 c0" At="1"/>
-            <Line Type="bytes" Address="0x005c9941" Value="c5fa5905{rel:K:0}e9{rel:back3:0}" Pattern="eb 12 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 4d 8b 3f" At="2"/>
         </PatchList>
         <Target Name="K" Address="0x005c03c1" Line="16"/>
         <Target Name="first0" Address="0x005c0c31" Line="18"/>
@@ -208,9 +205,6 @@
         <Target Name="first2" Address="0x005c3d41" Line="24"/>
         <Target Name="second2" Address="0x005c62e1" Line="25"/>
         <Target Name="back2" Address="0x005cc991" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="10"/>
-        <Target Name="first3" Address="0x005c6341" Line="27"/>
-        <Target Name="second3" Address="0x005c9941" Line="28"/>
-        <Target Name="back3" Address="0x005cc0f7" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="13"/>
     </Metadata>
     <Metadata Title="SpartanPort" Name="Resolution Patch - 3440x1440" Note="Ultrawide 3440x1440 (2.389:1), Hor+. Sets the game output resolution and the display aspect ratio, widens the horizontal field of view so the 16:9 vertical view is kept (no zoom) and sets the Video Arena to 3.25 GiB. Uses single-sample scene buffers: at this size the MSAA ones crashed the game at boot (#1175). Requires setting DMEM to 4608 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="SpartanPort ultrawide" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
@@ -240,9 +234,6 @@
             <Line Type="bytes" Address="0x005cc989" Value="e9{rel:first2:0}0f1f00" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="2"/>
             <Line Type="bytes" Address="0x005c3d41" Value="c5fa1080d8000000e9{rel:second2:0}" Pattern="eb 1b 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 ff c0" At="2"/>
             <Line Type="bytes" Address="0x005c62e1" Value="c5fa5905{rel:K:0}e9{rel:back2:0}" Pattern="5b 41 5e 41 5f 5d e9 ?? ?? ?? ?? 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 55 48 89 e5 41 57 41 56 53 50 41 89 f6 48 89 fb" At="11"/>
-            <Line Type="bytes" Address="0x005cc0ef" Value="e9{rel:first3:0}0f1f00" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="5"/>
-            <Line Type="bytes" Address="0x005c6341" Value="c5fa5e852cffffffe9{rel:second3:0}" Pattern="c3 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 00 00 00 00 31 c0" At="1"/>
-            <Line Type="bytes" Address="0x005c9941" Value="c5fa5905{rel:K:0}e9{rel:back3:0}" Pattern="eb 12 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 4d 8b 3f" At="2"/>
             <Line Type="bytes" Address="0x0055a876" Value="9090" Pattern="48 8d 05 ?? ?? ?? ?? 83 38 00 74 1e 41 c7 44 24 7c 00 00 00 00" At="10"/>
         </PatchList>
         <Target Name="K" Address="0x005c03c1" Line="16"/>
@@ -255,9 +246,6 @@
         <Target Name="first2" Address="0x005c3d41" Line="24"/>
         <Target Name="second2" Address="0x005c62e1" Line="25"/>
         <Target Name="back2" Address="0x005cc991" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="10"/>
-        <Target Name="first3" Address="0x005c6341" Line="27"/>
-        <Target Name="second3" Address="0x005c9941" Line="28"/>
-        <Target Name="back3" Address="0x005cc0f7" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="13"/>
     </Metadata>
     <Metadata Title="SpartanPort" Name="Resolution Patch - 3840x1600" Note="Ultrawide 3840x1600 (2.400:1), Hor+. Sets the game output resolution and the display aspect ratio, widens the horizontal field of view so the 16:9 vertical view is kept (no zoom) and sets the Video Arena to 3.75 GiB. Requires setting DMEM to 6144 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="SpartanPort ultrawide" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
@@ -287,9 +275,6 @@
             <Line Type="bytes" Address="0x005cc989" Value="e9{rel:first2:0}0f1f00" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="2"/>
             <Line Type="bytes" Address="0x005c3d41" Value="c5fa1080d8000000e9{rel:second2:0}" Pattern="eb 1b 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 ff c0" At="2"/>
             <Line Type="bytes" Address="0x005c62e1" Value="c5fa5905{rel:K:0}e9{rel:back2:0}" Pattern="5b 41 5e 41 5f 5d e9 ?? ?? ?? ?? 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 55 48 89 e5 41 57 41 56 53 50 41 89 f6 48 89 fb" At="11"/>
-            <Line Type="bytes" Address="0x005cc0ef" Value="e9{rel:first3:0}0f1f00" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="5"/>
-            <Line Type="bytes" Address="0x005c6341" Value="c5fa5e852cffffffe9{rel:second3:0}" Pattern="c3 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 00 00 00 00 31 c0" At="1"/>
-            <Line Type="bytes" Address="0x005c9941" Value="c5fa5905{rel:K:0}e9{rel:back3:0}" Pattern="eb 12 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 4d 8b 3f" At="2"/>
         </PatchList>
         <Target Name="K" Address="0x005c03c1" Line="16"/>
         <Target Name="first0" Address="0x005c0c31" Line="18"/>
@@ -301,9 +286,6 @@
         <Target Name="first2" Address="0x005c3d41" Line="24"/>
         <Target Name="second2" Address="0x005c62e1" Line="25"/>
         <Target Name="back2" Address="0x005cc991" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="10"/>
-        <Target Name="first3" Address="0x005c6341" Line="27"/>
-        <Target Name="second3" Address="0x005c9941" Line="28"/>
-        <Target Name="back3" Address="0x005cc0f7" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="13"/>
     </Metadata>
     <Metadata Title="SpartanPort" Name="Resolution Patch - 5120x1440" Note="Ultrawide 5120x1440 (3.556:1), Hor+. Sets the game output resolution and the display aspect ratio, widens the horizontal field of view so the 16:9 vertical view is kept (no zoom) and sets the Video Arena to 3.75 GiB. Requires setting DMEM to 6144 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix. Tested in game by players (issue #180)." Author="SpartanPort ultrawide" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
@@ -333,9 +315,6 @@
             <Line Type="bytes" Address="0x005cc989" Value="e9{rel:first2:0}0f1f00" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="2"/>
             <Line Type="bytes" Address="0x005c3d41" Value="c5fa1080d8000000e9{rel:second2:0}" Pattern="eb 1b 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 ff c0" At="2"/>
             <Line Type="bytes" Address="0x005c62e1" Value="c5fa5905{rel:K:0}e9{rel:back2:0}" Pattern="5b 41 5e 41 5f 5d e9 ?? ?? ?? ?? 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 55 48 89 e5 41 57 41 56 53 50 41 89 f6 48 89 fb" At="11"/>
-            <Line Type="bytes" Address="0x005cc0ef" Value="e9{rel:first3:0}0f1f00" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="5"/>
-            <Line Type="bytes" Address="0x005c6341" Value="c5fa5e852cffffffe9{rel:second3:0}" Pattern="c3 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 00 00 00 00 31 c0" At="1"/>
-            <Line Type="bytes" Address="0x005c9941" Value="c5fa5905{rel:K:0}e9{rel:back3:0}" Pattern="eb 12 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 4d 8b 3f" At="2"/>
         </PatchList>
         <Target Name="K" Address="0x005c03c1" Line="16"/>
         <Target Name="first0" Address="0x005c0c31" Line="18"/>
@@ -347,9 +326,6 @@
         <Target Name="first2" Address="0x005c3d41" Line="24"/>
         <Target Name="second2" Address="0x005c62e1" Line="25"/>
         <Target Name="back2" Address="0x005cc991" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="10"/>
-        <Target Name="first3" Address="0x005c6341" Line="27"/>
-        <Target Name="second3" Address="0x005c9941" Line="28"/>
-        <Target Name="back3" Address="0x005cc0f7" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="13"/>
     </Metadata>
     <Metadata Title="SpartanPort" Name="Resolution Patch - 1920x1200" Note="1920x1200 (1.600:1). Sets the game output resolution and the display aspect ratio; the horizontal field of view is the game's own, so this taller picture shows more at the top and bottom and sets the Video Arena to 2.75 GiB. Requires setting DMEM to 3072 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix. Tested in game by players (issue #180)." Author="SpartanPort ultrawide" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
@@ -479,9 +455,6 @@
             <Line Type="bytes" Address="0x005cc989" Value="e9{rel:first2:0}0f1f00" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="2"/>
             <Line Type="bytes" Address="0x005c3d41" Value="c5fa1080d8000000e9{rel:second2:0}" Pattern="eb 1b 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 ff c0" At="2"/>
             <Line Type="bytes" Address="0x005c62e1" Value="c5fa5905{rel:K:0}e9{rel:back2:0}" Pattern="5b 41 5e 41 5f 5d e9 ?? ?? ?? ?? 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 55 48 89 e5 41 57 41 56 53 50 41 89 f6 48 89 fb" At="11"/>
-            <Line Type="bytes" Address="0x005cc0ef" Value="e9{rel:first3:0}0f1f00" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="5"/>
-            <Line Type="bytes" Address="0x005c6341" Value="c5fa5e852cffffffe9{rel:second3:0}" Pattern="c3 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 00 00 00 00 31 c0" At="1"/>
-            <Line Type="bytes" Address="0x005c9941" Value="c5fa5905{rel:K:0}e9{rel:back3:0}" Pattern="eb 12 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 4d 8b 3f" At="2"/>
         </PatchList>
         <Target Name="K" Address="0x005c03c1" Line="16"/>
         <Target Name="first0" Address="0x005c0c31" Line="18"/>
@@ -493,9 +466,6 @@
         <Target Name="first2" Address="0x005c3d41" Line="24"/>
         <Target Name="second2" Address="0x005c62e1" Line="25"/>
         <Target Name="back2" Address="0x005cc991" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="10"/>
-        <Target Name="first3" Address="0x005c6341" Line="27"/>
-        <Target Name="second3" Address="0x005c9941" Line="28"/>
-        <Target Name="back3" Address="0x005cc0f7" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="13"/>
     </Metadata>
     <Metadata Title="SpartanPort" Name="Resolution Patch - 11520x2160" Note="Triple-screen 11520x2160 (48:9, three 4K screens side by side, 5.333:1), Hor+ (#719). Sets the game output resolution and the display aspect ratio, widens the horizontal field of view so the 16:9 vertical view is kept (no zoom), uses single-sample scene buffers to leave room for textures and sets the Video Arena to 3.98 GiB, the largest the game's 32-bit field can hold. Requires setting DMEM to 6144 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix. With the upscaler off it needs more than 12 GB of video memory, as 8K does; with FSR or another upscaler on it renders smaller and fits. Not tested on three screens yet: please report how it looks." Author="SpartanPort ultrawide" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
@@ -525,9 +495,6 @@
             <Line Type="bytes" Address="0x005cc989" Value="e9{rel:first2:0}0f1f00" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="2"/>
             <Line Type="bytes" Address="0x005c3d41" Value="c5fa1080d8000000e9{rel:second2:0}" Pattern="eb 1b 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 ff c0" At="2"/>
             <Line Type="bytes" Address="0x005c62e1" Value="c5fa5905{rel:K:0}e9{rel:back2:0}" Pattern="5b 41 5e 41 5f 5d e9 ?? ?? ?? ?? 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 55 48 89 e5 41 57 41 56 53 50 41 89 f6 48 89 fb" At="11"/>
-            <Line Type="bytes" Address="0x005cc0ef" Value="e9{rel:first3:0}0f1f00" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="5"/>
-            <Line Type="bytes" Address="0x005c6341" Value="c5fa5e852cffffffe9{rel:second3:0}" Pattern="c3 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 00 00 00 00 31 c0" At="1"/>
-            <Line Type="bytes" Address="0x005c9941" Value="c5fa5905{rel:K:0}e9{rel:back3:0}" Pattern="eb 12 66 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 4d 8b 3f" At="2"/>
             <Line Type="bytes" Address="0x0055a876" Value="9090" Pattern="48 8d 05 ?? ?? ?? ?? 83 38 00 74 1e 41 c7 44 24 7c 00 00 00 00" At="10"/>
         </PatchList>
         <Target Name="K" Address="0x005c03c1" Line="16"/>
@@ -540,9 +507,6 @@
         <Target Name="first2" Address="0x005c3d41" Line="24"/>
         <Target Name="second2" Address="0x005c62e1" Line="25"/>
         <Target Name="back2" Address="0x005cc991" Pattern="74 4c c5 fa 10 80 d8 00 00 00 c4 c1 7a 5e 0c 24" At="10"/>
-        <Target Name="first3" Address="0x005c6341" Line="27"/>
-        <Target Name="second3" Address="0x005c9941" Line="28"/>
-        <Target Name="back3" Address="0x005cc0f7" Pattern="e8 ?? ?? ?? ?? c5 fa 5e 85 2c ff ff ff c5 f9 70 c0 00" At="13"/>
     </Metadata>
     <Metadata Title="SpartanPort" Name="Resolution Patch - 2048x1536" Note="2048x1536 (1.333:1). Sets the game output resolution and the display aspect ratio; the horizontal field of view is the game's own, so this taller picture shows more at the top and bottom and sets the Video Arena to 2.75 GiB. Requires setting DMEM to 3072 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix. Not tested in game yet: please report how it looks." Author="SpartanPort ultrawide" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
         <PatchList>

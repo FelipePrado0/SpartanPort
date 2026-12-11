@@ -815,8 +815,7 @@ impl<'a> Runner<'a> {
             }),
         };
         let chosen = patches::plan(&input, &mut *self.out)
-            .map_err(|error| self.fail(&format!("Patches: {error}")))?
-            .with_fov_scale(graphics_options::fov_scale(&plan.config, &self.env));
+            .map_err(|error| self.fail(&format!("Patches: {error}")))?;
         if let Some(list) = chosen.launcher_list() {
             self.set("SPARTAN_PATCHES", list.join(";"));
             self.set("SPARTAN_PATCHES_ONLY", "1");

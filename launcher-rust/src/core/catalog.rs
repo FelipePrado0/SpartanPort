@@ -431,7 +431,7 @@ pub static SETTINGS: &[Setting] = &[
     ini("gold_orb_multiplier", Kind::Text, Text("1.000"), true, 45),
     ini("damage_dealt", Kind::Text, Text("1.000"), true, 46),
     ini("damage_taken", Kind::Text, Text("1.000"), true, 47),
-    // Field of view of the ultrawide sizes, percent (50 to 150), read by the game and the patch compiler.
+    // Field of view of the world, percent (50 to 150), read by the game live (src/fov_hook.h).
     ini("fov_scale", Kind::Int, Int(100), true, 48),
     ini("object_motion", Flag, Bool(true), false, 2),
     ini("output_res", Pick(OUTPUTS), Text("1920x1080"), false, 4),

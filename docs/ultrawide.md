@@ -79,29 +79,37 @@ bottom, without distortion. The 16:10 entries therefore only set the resolution 
 
 1. The render resolution, as the built-in `Resolution Patch` entries do, and the Video Arena size.
 2. The display aspect ratio, two floats in the video mode (`16/9` → `width/height`).
-3. The tangent `t` of the field of view, multiplied by `k = (width/height) / (16/9)` (43/32 at
-   3440x1440), in the four places the cameras read it. The projection is `x = 2/t`, `y = 2A/t`
-   (`A` = aspect ratio), so with the new `A` and `t·k` the vertical view stays the one of a 16:9 picture and
-   the horizontal one widens. The same `t` feeds the culling vectors (two builders) and the standard
-   camera's `tan(fov/2)`, so nothing is culled at the sides.
+3. The width `t` of the 2D (orthographic) cameras, multiplied by `k = (width/height) / (16/9)` (43/32 at
+   3440x1440), in the three places the code reads it. The projection is `x = 2/t`, `y = 2A/t`
+   (`A` = aspect ratio), so with the new `A` and `t·k` the HUD, menus and videos keep their 16:9 size. The
+   same `t` feeds the culling vectors (two builders). The world camera gets the same `k` from the game hook
+   (next section), so its vertical view stays the one of a 16:9 picture and the horizontal one widens.
 
-There is no room for a multiplication in place. Each of the four sites becomes a `jmp` into two chained
+There is no room for a multiplication in place. Each of the three sites becomes a `jmp` into two chained
 15-byte NOP pads between functions ("caves": the first runs the replaced instruction, the second
-multiplies by `k` and jumps back), and a ninth pad holds the constant `k`. Every site and pad is found
+multiplies by `k` and jumps back), and a seventh pad holds the constant `k`. Every site and pad is found
 by a signature (`Pattern`/`At`) like the built-in patches; a build that does not match skips the patch.
 
-## Field of view scale (`fov_scale`)
+## Field of view (`fov_scale`)
 
 `fov_scale` in `spartanport.ini` (percent, 50 to 150, default 100; the environment variable `SPARTAN_FOV_SCALE`
-overrides it and also takes `1.1`) **multiplies** the factor `k` of the ultrawide sizes: the entry's own
-`(WIDTH/HEIGHT) / (16/9)` stays and the scale goes on top, so 110 widens the view by 10% of the tangent, both
-horizontally and vertically. It is applied while the patches are compiled, so it takes effect **when the game
-starts** (`scripts/patches.py`, `--fov-scale`, called by `run.py`). It only acts on entries that have camera caves
-(the sizes wider than 16:9); 16:9 and 16:10 sizes have no `k` to scale. The built-in Rust launcher compiles the
-patches itself and has to read the same key and apply the same product to the `K` constant (the 4 bytes of the line
-the `Target Name="K"` points at); until it does, only starts through `run.py` (for example the menu's Apply and
-restart) honour it. For any size, including 16:9, `python tools/make_ultrawide_patch.py ... --fov-scale 1.1`
-writes an entry with `k` multiplied (on a size not wider than 16:9 the scale alone is `k` and the caves are added).
+overrides it and also takes `1.1`) widens or narrows the world camera at **any** render size, live: the launcher
+slider, the overlay (Insert) and the game's own menu change it and the next frame shows it, with no restart.
+
+How: `src/fov_hook.h`. The game builds a view's projection at `0x1cbdf0`; in its perspective branch
+`vdivss xmm0, xmm0, [rbp-0xd4]` (image offset `0x1cc0ef`) turns sin/cos of half the angle into `tan(fov/2)`, which
+then gives both the projection and the culling extents. The probe replaces that instruction with a jump to a stub
+that replays it and multiplies the tangent by a float of the port (`SpartanSettings::fov_world`), refreshed at every
+flip as `k × fov_scale / 100`. `k` is the picture's own factor, `max(1, (width/height) / (16/9))`, read once from the
+aspect ratio the resolution patch wrote into the game's video mode. The orthographic cameras (HUD, pause, videos,
+loading) take the other branch, so they keep their size whatever the field of view.
+
+The ultrawide entries therefore divert only three sites (the orthographic width read by the projection and the two
+culling builders), all multiplied by the entry's own `k`, so the 2D cameras get the width of the wider picture. Up
+to 3.2.x a fourth cave diverted the perspective site above and the launcher multiplied `K` by `fov_scale` before
+the start, which resized the HUD and needed a restart. An older patch file that still diverts that site (a
+third-party one, or the Ultrawide mod of 3.2.x) makes the hook log `FOV: live unavailable (camera site already patched)` and keeps its own field of
+view; on success the log says `FOV: live hook ready (picture k ...)`.
 
 ## Other resolutions
 

@@ -340,7 +340,7 @@ pub fn patch_status(out_dir: &Path) -> Option<PatchStatus> {
 /// the launcher's interface: `plan` and `apply` are.
 #[doc(hidden)]
 pub mod compiler {
-    pub use super::{compile_patches, compile_scaled, eboot_image, eboot_segments, Write};
+    pub use super::{compile_patches, eboot_image, eboot_segments, Write};
 }
 
 /// The PS4 address of the eboot's virtual address 0: patch addresses are PS4 addresses, image
@@ -983,43 +983,6 @@ pub fn compile_patches(
     segments: &[Segment],
     image: Option<&[u8]>,
 ) -> Result<(Vec<Write>, IndexMap<String, String>), PatchError> {
-    compile_scaled(xml, names, app_version, segments, image, 1.0)
-}
-
-/// The bounds of the player's field of view factor (`patches.py`'s `FOV_SCALE_MIN`/`MAX`).
-pub const FOV_SCALE_MIN: f64 = 0.5;
-pub const FOV_SCALE_MAX: f64 = 1.5;
-
-/// `scale` kept within the bounds; NaN is no change.
-pub fn clamp_fov_scale(scale: f64) -> f64 {
-    if scale.is_nan() {
-        1.0
-    } else {
-        scale.clamp(FOV_SCALE_MIN, FOV_SCALE_MAX)
-    }
-}
-
-/// The float32 `data` times the clamped `scale`, rounded to a float32 once like the Python's
-/// `scaled_fov_constant`: the ultrawide's own k stays in it.
-fn scaled_fov_constant(data: &[u8], scale: f64) -> Result<Vec<u8>, PatchError> {
-    let bytes: [u8; 4] = data.try_into().map_err(|_| {
-        PatchError::Invalid("the field of view constant is not a float32".to_string())
-    })?;
-    let k = f64::from(f32::from_le_bytes(bytes)) * clamp_fov_scale(scale);
-    Ok((k as f32).to_le_bytes().to_vec())
-}
-
-/// `compile_patches` with the player's field of view `fov_scale` (1.0: none) multiplying the
-/// factor k of an entry that has one (its `Target` \"K\" with a `Line`: the ultrawide camera caves).
-#[doc(hidden)]
-pub fn compile_scaled(
-    xml: &Path,
-    names: &[String],
-    app_version: Option<&str>,
-    segments: &[Segment],
-    image: Option<&[u8]>,
-    fov_scale: f64,
-) -> Result<(Vec<Write>, IndexMap<String, String>), PatchError> {
     let text = read_text(xml)?;
     let doc = parse(&text)?;
     let mut found: HashMap<&str, roxmltree::Node> = HashMap::new();
@@ -1064,22 +1027,13 @@ pub fn compile_scaled(
             }
             Err(error) => return Err(error),
         };
-        let fov_line = meta
-            .descendants()
-            .filter(|n| n.has_tag_name("Target") && n.attribute("Name") == Some("K"))
-            .find(|n| n.attribute("Line").is_some_and(|l| !l.is_empty()))
-            .map(|n| int_attribute(n, "Line", None, 10))
-            .transpose()?;
-        for (index, (line, offset)) in lines.iter().zip(sites).enumerate() {
+        for (line, offset) in lines.iter().zip(sites) {
             let value = line.attribute("Value").unwrap_or_default();
-            let mut bytes = if value.contains('{') {
+            let bytes = if value.contains('{') {
                 fill(value, offset, &targets)?
             } else {
                 encode(*line)?
             };
-            if fov_scale != 1.0 && i64::try_from(index).ok() == fov_line {
-                bytes = scaled_fov_constant(&bytes, fov_scale)?;
-            }
             let Some(address) = u64::try_from(offset)
                 .ok()
                 .filter(|&start| fits(segments, start, bytes.len()))
@@ -1633,17 +1587,9 @@ pub struct PatchPlan {
     /// What the launcher handed over, as `SPARTAN_PATCHES` carries it.
     launcher_list: Option<Vec<String>>,
     external: Option<ExternalFiles>,
-    /// The player's field of view factor (`spartanport.ini` `fov_scale`), 1.0 when unset.
-    fov_scale: f64,
 }
 
 impl PatchPlan {
-    /// The same plan with the player's field of view factor (`graphics_options::fov_scale`).
-    pub fn with_fov_scale(mut self, fov_scale: f64) -> Self {
-        self.fov_scale = fov_scale;
-        self
-    }
-
     /// The launcher's list (`SPARTAN_PATCHES`); `None` for a game without a profile and for a
     /// script selection.
     pub fn launcher_list(&self) -> Option<&[String]> {
@@ -1687,7 +1633,6 @@ pub fn plan(input: &PlanInput, log: &mut dyn io::Write) -> Result<PatchPlan, Pat
             dir: external.dir.to_path_buf(),
             config: external.config.to_path_buf(),
         }),
-        fov_scale: 1.0,
     };
     let Some(profile) = profile else {
         return Ok(plan);
@@ -1804,14 +1749,7 @@ pub fn apply(
     let elf = read_file(eboot_elf)?;
     let segments = eboot_segments(&elf)?;
     let image = eboot_image(&elf)?;
-    let (mut writes, skipped) = compile_scaled(
-        xml,
-        &plan.names,
-        None,
-        &segments,
-        Some(&image),
-        plan.fov_scale,
-    )?;
+    let (mut writes, skipped) = compile_patches(xml, &plan.names, None, &segments, Some(&image))?;
     for (name, reason) in &skipped {
         let _ = writeln!(log, "Patches: {name} skipped ({reason} in this eboot.bin)");
     }
@@ -2120,78 +2058,36 @@ mod compile_tests {
             .collect()
     }
 
-    /// The bytes of the K constant of the 3440x1440 entry for `scale`.
-    fn fov_k(name: &str, scale: f64) -> Vec<u8> {
-        let (writes, _) = compile_scaled(
-            &spartan(),
-            &strings(&[name]),
-            Some("01.02"),
-            &segments(0x600_0000),
-            None,
-            scale,
-        )
-        .unwrap();
-        by_address(&writes)[&(0x5c_03c1 - 0x40_0000)].clone()
-    }
-
+    /// The ultrawide entries: their K stays the shape's own (the HUD's width) and none of them
+    /// diverts the world camera's `vdivss xmm0, xmm0, [rbp-0xd4]` any more: the game hook
+    /// (src/fov_hook.h) scales that one live, and it finds the site only when it is untouched.
     #[test]
-    fn fov_scale_multiplies_k_as_the_python_does() {
-        // Bytes of scripts/patches.py compile_patches(..., fov_scale=scale) for the same entry:
-        // 1.34375 (3440/1440 / (16/9)) times the scale, one float32 rounding.
-        let name = "Resolution Patch - 3440x1440";
-        for (scale, expected) in [
-            (1.0, "0000ac3f"),
-            (0.5, "00002c3f"),
-            (0.8, "9a99893f"),
-            (1.1, "3333bd3f"),
-            (1.25, "0000d73f"),
-            (1.5, "00000140"),
-            (9.0, "00000140"),
-            (0.01, "00002c3f"),
-            (f64::NAN, "0000ac3f"),
-        ] {
-            let hex: String = fov_k(name, scale)
+    fn ultrawide_entries_keep_the_shape_k_and_leave_the_world_camera_site() {
+        let entries = [
+            ("Resolution Patch - 2560x1080", "abaaaa3f"),
+            ("Resolution Patch - 3440x1440", "0000ac3f"),
+            ("Resolution Patch - 3840x1600", "cdccac3f"),
+            ("Resolution Patch - 5120x1440", "00000040"),
+            ("Resolution Patch - 5120x2160", "abaaaa3f"),
+            ("Resolution Patch - 11520x2160", "00004040"),
+        ];
+        let site = 0x5c_c0ef - 0x40_0000;
+        for (name, k) in entries {
+            let (writes, _) = compile(&spartan(), &[name], Some("01.02"), 0x600_0000, None);
+            let writes = by_address(&writes);
+            let hex: String = writes[&(0x5c_03c1 - 0x40_0000)]
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            assert_eq!(hex, expected, "{scale}");
+            assert_eq!(hex, k, "{name}");
+            assert!(
+                !writes.keys().any(|&a| a <= site && site < a + 8),
+                "{name} still diverts the world camera"
+            );
         }
-    }
-
-    #[test]
-    fn fov_scale_only_changes_the_k_constant() {
-        let name = "Resolution Patch - 3440x1440";
-        let (plain, _) = compile(&spartan(), &[name], Some("01.02"), 0x600_0000, None);
-        let (scaled, _) = compile_scaled(
-            &spartan(),
-            &strings(&[name]),
-            Some("01.02"),
-            &segments(0x600_0000),
-            None,
-            1.2,
-        )
-        .unwrap();
-        assert_eq!(plain.len(), scaled.len());
-        let changed: Vec<u64> = plain
-            .iter()
-            .zip(&scaled)
-            .filter(|(a, b)| a != b)
-            .map(|(a, _)| a.address)
-            .collect();
-        assert_eq!(changed, [0x5c_03c1 - 0x40_0000]);
-        // Entries without a camera cave have no k: untouched.
-        for name in ["Resolution Patch - 1920x1200", "Resolution Patch - 4K"] {
-            let (plain, _) = compile(&spartan(), &[name], Some("01.02"), 0x600_0000, None);
-            let (scaled, _) = compile_scaled(
-                &spartan(),
-                &strings(&[name]),
-                Some("01.02"),
-                &segments(0x600_0000),
-                None,
-                1.3,
-            )
-            .unwrap();
-            assert_eq!(plain, scaled, "{name}");
+        let text = std::fs::read_to_string(spartan()).unwrap();
+        for gone in ["first3", "second3", "back3", "c5fa5e852cffffff"] {
+            assert!(!text.contains(gone), "{gone}");
         }
     }
 
@@ -3191,15 +3087,15 @@ mod compile_tests {
 
     #[test]
     fn the_ultrawide_mod_camera_caves_form_closed_chains() {
-        // Each entry (its Address values are the 6e72 build's): the four camera sites jump into
+        // Each entry (its Address values are the 6e72 build's): the three 2D camera sites jump into
         // two chained caves. The first runs the instruction the jump replaced, the second
-        // multiplies the field of view tangent by k = (width / height) / (16 / 9) and returns
-        // right after the site.
+        // multiplies the camera width by k = (width / height) / (16 / 9) and returns right after
+        // the site. The world camera's vdivss (0x1cc20f here) is left to the game's live hook
+        // (src/fov_hook.h), which only finds it untouched.
         let sites = [
             (0x1cc01f, "c5fa1089d8000000"),
             (0x1cbd89, "c5fa1080d8000000"),
             (0x1ccaa9, "c5fa1080d8000000"),
-            (0x1cc20f, "c5fa5e852cffffff"),
         ];
         for ((width, height), (_, k)) in sizes() {
             let name = format!("Resolution Patch - {width}x{height}");
@@ -3219,6 +3115,10 @@ mod compile_tests {
                 .map(|(&at, _)| at)
                 .collect();
             assert_eq!(constant.len(), 1, "{name}");
+            assert!(
+                !writes.keys().any(|&a| a <= 0x1cc20f && 0x1cc20f < a + 8),
+                "{name} still diverts the world camera"
+            );
             for (site, original) in sites {
                 let jump = &writes[&site];
                 // jmp + a 3-byte nop
