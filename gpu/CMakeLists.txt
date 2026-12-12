@@ -185,6 +185,14 @@ target_compile_definitions(spartanportgpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPE
     SPARTAN_TITLE_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../launcher/Cinzel-Black.ttf")
 set_source_files_properties(shim/spartanport_overlay.cpp PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf;${CMAKE_CURRENT_SOURCE_DIR}/../launcher/Cinzel-Black.ttf")
+# spartanport: the port version (the launcher's Cargo.toml) and commit, for last_run.log's System
+# header and the overlay's System section (spartanport_system_info.cpp). Read at configure time.
+file(STRINGS ../launcher-rust/Cargo.toml SPARTAN_VERSION_LINE REGEX "^version = " LIMIT_COUNT 1)
+string(REGEX REPLACE "^version = \"([^\"]*)\".*" "\\1" SPARTAN_PORT_VERSION "${SPARTAN_VERSION_LINE}")
+execute_process(COMMAND git rev-parse --short=9 HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE SPARTAN_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+set_source_files_properties(shim/spartanport_system_info.cpp PROPERTIES COMPILE_DEFINITIONS
+    "SPARTAN_PORT_VERSION=\"${SPARTAN_PORT_VERSION}\";SPARTAN_COMMIT=\"${SPARTAN_COMMIT}\"")
 target_include_directories(spartanportgpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include third_party/xess)
 target_compile_definitions(spartanportgpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(spartanportgpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
@@ -661,6 +669,9 @@ add_executable(perf-overlay-test EXCLUDE_FROM_ALL ../tests/test_perf_overlay.cpp
     shim/spartanport_settings.cpp)
 target_include_directories(perf-overlay-test PRIVATE shim)
 target_compile_options(perf-overlay-test PRIVATE -UNDEBUG)
+add_executable(system-info-test EXCLUDE_FROM_ALL ../tests/test_system_info.cpp)
+target_include_directories(system-info-test PRIVATE shim)
+target_compile_options(system-info-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 add_executable(chinese-ui-test EXCLUDE_FROM_ALL ../tests/test_chinese_ui.cpp
     third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp)

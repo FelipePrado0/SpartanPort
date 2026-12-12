@@ -1,3 +1,4 @@
+#include "spartanport_frame_stats.h"
 #include "spartanport_write_log.h"
 // spartanport: glue between the C loader and the vendored shadPS4 video core.
 #include "spartanport_overlay.h"
@@ -214,6 +215,7 @@ static void StartProfileWriter() {
 #endif
 
 extern "C" void spartanportgpu_flush_cache(void) {
+    SpartanFrameStats::PrintRun(); // every way out of the game passes here
     const char* env = std::getenv("SPARTAN_CACHE_FLUSH_ON_EXIT");
     static const bool enabled = !(env && env[0] == '0');
     auto& cache = Storage::DataBase::Instance();

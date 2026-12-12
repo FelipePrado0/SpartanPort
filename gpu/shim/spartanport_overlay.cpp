@@ -28,6 +28,8 @@
 #include "spartanport_actors.h"
 #include "spartanport_graphics.h"
 #include "spartanport_perf_stats.h"
+#include "spartanport_frame_stats.h"
+#include "spartanport_system_info.h"
 #include "spartanport_trophy_rarity.h"
 #include "spartanport_trophy_texts.h"
 #include "spartanport_trophy_toast.h"
@@ -163,6 +165,8 @@ float base_scale = 1.0f;
 // Present rate for the FPS counter.
 std::chrono::steady_clock::time_point last_present{};
 float frame_ms_avg = 0.0f;
+std::atomic<u32> output_width{0}, output_height{0}; // the swapchain's, for the System section
+std::atomic<bool> report_wanted{false};             // "Copy report": the window thread copies it
 
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
@@ -479,7 +483,42 @@ std::string OverlayText() {
     sample.frame_ms = frame_ms_avg;
     sample.upscaler = UpscalerLabel(s.upscaler);
     sample.game_fps = s.frame_generation != 0 ? s.fg_game_fps.load() : 0.0f;
+    const SpartanFrameStats::Summary recent = SpartanFrameStats::Recent();
+    sample.low1_fps = recent.low1_fps;
+    sample.low01_fps = recent.low01_fps;
+    sample.cpu_name = SpartanSystemInfo::Get().cpu;
     return P::Format(sample, items, s.overlay_layout == 0);
+}
+
+// What the System section and the report show: the start's reading with the live output size
+// and upscaler.
+SpartanSystemInfo::Info LiveSystemInfo() {
+    SpartanSystemInfo::Info info = SpartanSystemInfo::Get();
+    if (output_width) {
+        info.output = std::to_string(output_width.load()) + "x" + std::to_string(output_height.load());
+    }
+    const char* upscaler = UpscalerLabel(SpartanSettings::Get().upscaler);
+    info.upscaler = *upscaler ? upscaler : "off";
+    return info;
+}
+
+// Window thread (SDL's clipboard): hardware, settings and the end of last_run.log, no user name.
+void CopyReport() {
+    std::string log;
+    const char* dir = std::getenv("SPARTAN_GPU_USER_DIR");
+    if (FILE* file = std::fopen((std::string(dir && dir[0] ? dir : "user") + "/last_run.log").c_str(), "rb")) {
+        std::fseek(file, 0, SEEK_END);
+        const long size = std::ftell(file);
+        const long start = std::max(0L, size - 16384L);
+        std::fseek(file, start, SEEK_SET);
+        log.resize(size_t(size - start));
+        log.resize(std::fread(log.data(), 1, log.size(), file));
+        std::fclose(file);
+    }
+    const std::string report = SpartanSystemInfo::Report(LiveSystemInfo(), SpartanSystemInfo::SettingsLine(), log, 60,
+                                                         SpartanSystemInfo::UserName());
+    ShowNotice(Tr(SDL_SetClipboardText(report.c_str()) ? "Report copied: paste it in your issue."
+                                                       : "The report could not be copied."));
 }
 
 constexpr const char* Unsupported = "Unavailable: game version or code signature mismatch.";
@@ -1056,8 +1095,9 @@ void OverlayTab() {
     if (ImGui::BeginTable("##overlay_items", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableNextColumn();
         static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (name and use)", "CPU (game)",
-                                            "RAM (game / total)", "VRAM (used / available)"};
-        for (unsigned item = 0; item < 7; ++item) {
+                                            "RAM (game / total)", "VRAM (used / available)", "1% and 0.1% lows",
+                                            "CPU name"};
+        for (unsigned item = 0; item < 9; ++item) {
             const unsigned bit = 1u << item;
             bool on = (s.overlay_items & bit) != 0;
             if (ImGui::Checkbox(Tr(names[item]), &on)) {
@@ -1102,6 +1142,18 @@ void OverlayTab() {
         InfoRow("Shader cache", text);
         ImGui::EndTable();
     }
+    Separator("System");
+    if (BeginRows("##system")) {
+        for (const auto& [label, value] : SpartanSystemInfo::Rows(LiveSystemInfo(), Tr)) {
+            InfoRow(label, value.c_str());
+        }
+        ImGui::EndTable();
+    }
+    if (Button("Copy report")) {
+        report_wanted = true;
+    }
+    Help("Hardware, settings and the end of last_run.log, ready to paste in an issue. Your Windows user name is "
+         "left out.");
     // What the game's code lets the port reach in this game version (a version or region the hooks
     // do not recognise has fewer): not whether a feature is on, which each tab sets.
     Separator("Supported features");
@@ -3055,6 +3107,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count, 
     if (initialized) {
         return;
     }
+    SpartanSystemInfo::Collect(instance, hdr10_white_nits > 0.0f, UpscalerLabel(SpartanSettings::Get().upscaler));
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -3115,6 +3168,9 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count, 
 }
 
 void UpdateTextInput(SDL_Window* window) {
+    if (report_wanted.exchange(false)) {
+        CopyReport();
+    }
     bool want = false;
     {
         std::scoped_lock lock{imgui_mutex};
@@ -3559,6 +3615,9 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (ms > 0.0f && ms < 1000.0f) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
     }
+    SpartanFrameStats::Note(ms);
+    output_width = extent.width;
+    output_height = extent.height;
     ConfirmRestart();
     if (!Visible()) {
         return;
