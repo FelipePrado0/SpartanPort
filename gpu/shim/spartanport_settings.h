@@ -126,8 +126,8 @@ struct Values {
     /// Damage hook (src/actor_hook.h): enemy health bar, off by default.
     std::atomic<bool> enemy_health_bar{false};
     /// Hide the HUD (F7; spartanport_hud_rule.h). Saved as hud_hidden (a key the ini lacks is false, so a
-    /// player who never touched it keeps the HUD). hud_context_blocked: a game menu or prompt is up (set
-    /// by the pad, src/runtime_pad.c), which makes the HUD show regardless.
+    /// player who never touched it keeps the HUD). hud_context_blocked: the overlay is open or a QTE prompt
+    /// is up (set by the pad, src/runtime_pad.c), which makes the HUD show regardless.
     std::atomic<bool> hud_hidden{false};
     std::atomic<bool> hud_context_blocked{false};
     bool HudHidden() const {

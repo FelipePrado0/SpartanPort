@@ -19,7 +19,8 @@ void spartanportgpu_engine_fps_step(int direction) { engine_fps_steps+=direction
 static int engine_fps_cap=-1, engine_fps_cap_calls, engine_fps_cap_type=-2, engine_fps_held_calls;
 static unsigned engine_fps_cap_kinds, engine_fps_held_kinds;
 void spartanportgpu_engine_fps_cap(int fps) { engine_fps_cap=fps; ++engine_fps_cap_calls; }
-void spartanportgpu_hud_blocked(int blocked) { (void)blocked; }
+static int hud_blocked=-1;
+void spartanportgpu_hud_blocked(int blocked) { hud_blocked=blocked; }
 void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type) { engine_fps_cap_kinds=kinds; engine_fps_cap_type=type; }
 void spartanportgpu_engine_fps_cap_held(unsigned kinds) { engine_fps_held_kinds=kinds; ++engine_fps_held_calls; }
 int runtime_file_cronos(void) { return 0; }
@@ -352,6 +353,24 @@ int main(void) {
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT,"0x1d50/0x6189");
     assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMEPAD));
     assert(pad_init()==0 && pad_open(1,0,0,NULL)==1);
+
+    /* F7 yields only to the overlay and a QTE prompt: a game menu the pad guesses at (up from the
+     * start, until a dodge or 2 s of walking) no longer keeps the HUD on screen. */
+    PadData hud=read_pad();
+    assert(game_menu.up && hud_blocked==0);
+    capture=1;
+    hud=read_pad();
+    assert(hud_blocked==1);
+    capture=0;
+    hud=read_pad();
+    assert(hud_blocked==0);
+    __atomic_add_fetch(&spartanport_qte.kinds[SPARTAN_QTE_COUNT_TIMED],1,__ATOMIC_RELAXED);
+    hud=read_pad();
+    assert(hud_blocked==1);
+    usleep(QTE_ACTIVE_US+20000);
+    hud=read_pad();
+    assert(hud_blocked==0);
+    (void)hud;
 
     /* A click without a touch surface (Back, Tab, Backspace, the pad file) plays like a finger:
      * the touch comes first, the button CLICK_LEAD_US later, and the touch stays CLICK_TAIL_US

@@ -4,7 +4,7 @@
 // (spartanport_hdr_targets.h, tools/spartanport_frame_map.py). With the HUD hidden, every draw into
 // that display buffer after the copy is skipped, until the frame ends. What the game draws into the
 // display buffer in the same stretch (a subtitle, a pause menu) goes with it, so the hiding yields
-// while a game menu or a prompt (QTE) is up (HiddenNow).
+// while the overlay is open or a QTE prompt is up (HiddenNow).
 //
 // The frame ends at a flip packet (EndFrame) or at the first draw into another display buffer. God
 // of War III flips from the CPU (sceVideoOutSubmitFlip), so no flip packet reaches the rule, and the
@@ -20,7 +20,7 @@ namespace SpartanHud {
 /// The pixel shader (as FrameCapture prints its hash) that copies the scene to the display buffer.
 inline constexpr std::uint64_t FrameCopyProgram = 0x6d2dc8a47f6d9c23ull;
 
-/// Whether the HUD is hidden now: the player asked for it, and no game menu or prompt is up.
+/// Whether the HUD is hidden now: the player asked for it, and neither the overlay nor a QTE prompt is up.
 inline constexpr bool HiddenNow(bool requested, bool menu_or_prompt) {
     return requested && !menu_or_prompt;
 }

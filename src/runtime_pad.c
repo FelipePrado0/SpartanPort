@@ -1422,6 +1422,19 @@ static void overlay_chords(PadData *d) {
     if (overlay_chord_hidden & BTN_L2) d->l2=0;
     if (overlay_chord_hidden & BTN_R2) d->r2=0;
 }
+/* A hidden HUD (F7) shows while the overlay is open or a QTE prompt is up. Not on the game's menus:
+ * the pad only guesses those (game_menu), and the guess kept F7 off on a pad standing still. */
+static void note_hud_block(bool overlay, unsigned qte_kinds) {
+    static int last=-1;
+    const int reason=overlay ? 1 : qte_kinds ? 2 : 0;
+    if (reason!=last) {
+        static const char *const why[]={"free","yields (overlay open)","yields (QTE prompt)"};
+        printf("HUD: F7 %s\n",why[reason]);
+        last=reason;
+    }
+    spartanportgpu_hud_blocked(reason!=0);
+}
+
 /* After the menu or the text dialog closes, buttons still held (the Cross that accepted a
  * name) stay hidden until released: the game would take them as a new press. */
 static int hold_after_capture;
@@ -1429,7 +1442,9 @@ static void sample(PadData *d) {
     sample_host(d);
     qte_fps_cap(d->timestamp);
     r1_fps_cap(d, __atomic_load_n(&runtime_player_object, __ATOMIC_RELAXED));
-    if (spartanportgpu_overlay_captures_input()) { hold_after_capture=1; click.side=-1; reset_dodge(); reset_weapon_cycle(); reset_switch_attack(); return; }
+    const bool overlay=spartanportgpu_overlay_captures_input();
+    note_hud_block(overlay,qte_active(d->timestamp));
+    if (overlay) { hold_after_capture=1; click.side=-1; reset_dodge(); reset_weapon_cycle(); reset_switch_attack(); return; }
     record_sample(d); /* the click sources as they are: a replay plays them again */
     read_inject();
     replay_sample(d);
@@ -1440,7 +1455,6 @@ static void sample(PadData *d) {
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
     overlay_chords(d);
     note_game_menu(d); /* before the actions turn into the buttons they press */
-    spartanportgpu_hud_blocked(game_menu.up || qte_active(d->timestamp)); /* a hidden HUD shows then */
     apply_combos(d);
     apply_free_camera(d);
     apply_switch_attack(d);
