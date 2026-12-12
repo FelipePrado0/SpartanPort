@@ -2032,6 +2032,10 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     if (!pipeline) {
         return;
     }
+    // spartanport: indirect draws go through the HUD rule too (F7).
+    if (HudSkipped(*pipeline)) {
+        return;
+    }
     const IndirectDraw indirect = {arg_address + offset, count_address, stride, max_count};
     if (pipelined) {
         PostDraw(pipeline, nullptr, is_indexed, 0, nullptr, &indirect);
