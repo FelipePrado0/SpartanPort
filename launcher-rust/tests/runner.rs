@@ -1238,10 +1238,13 @@ fn play_writes_last_run_log_with_the_advice() {
     // The game's output on the console and in the log; the advice after it, in the log only.
     assert_eq!(log, format!("{console}\n{advice}\n"));
     assert_eq!(told, [advice]);
-    // A game that ends well needs no advice.
+    // A game that ends well needs no advice; its log opens naming the failed run before it.
     let (code, console, log, told) = play("0");
     assert_eq!(code, 0, "{log}");
-    assert_eq!(log, console);
+    assert_eq!(
+        log,
+        format!("Previous run: ended with exit code 21; its log is previous_run.log\n{console}")
+    );
     assert!(told.is_empty());
 }
 

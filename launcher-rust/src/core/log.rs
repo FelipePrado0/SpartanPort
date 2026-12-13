@@ -98,8 +98,13 @@ impl RunLog {
     /// left closed. A previous run that failed or left no exit record is named on the first line.
     pub fn open(path: &Path) -> RunLog {
         let var = |key: &str| std::env::var(key).ok();
-        let name = var("USERNAME").filter(|name| !name.is_empty()).or_else(|| var("USER"));
-        RunLog::open_as(path, profile_user(var("USERPROFILE").as_deref(), name.as_deref()))
+        let name = var("USERNAME")
+            .filter(|name| !name.is_empty())
+            .or_else(|| var("USER"));
+        RunLog::open_as(
+            path,
+            profile_user(var("USERPROFILE").as_deref(), name.as_deref()),
+        )
     }
 
     /// [`RunLog::open`] for the user name `user`.
@@ -109,7 +114,8 @@ impl RunLog {
         if path.is_file() {
             if let Some(dir) = path.parent() {
                 // Best effort: a log that cannot move is overwritten, as before.
-                let _ = std::fs::rename(dir.join("previous_run.log"), dir.join("previous_run_2.log"));
+                let _ =
+                    std::fs::rename(dir.join("previous_run.log"), dir.join("previous_run_2.log"));
                 let _ = std::fs::rename(path, dir.join("previous_run.log"));
             }
         }
@@ -190,7 +196,8 @@ fn previous_run_note(journal: &Path) -> Option<String> {
             "Previous run: ended with exit code {code}; its log is previous_run.log"
         )),
         None => Some(
-            "Previous run: its exit code could not be read; its log is previous_run.log".to_string(),
+            "Previous run: its exit code could not be read; its log is previous_run.log"
+                .to_string(),
         ),
     }
 }
@@ -1234,7 +1241,10 @@ mod tests {
             profile_user(Some(r"C:\Users\Felipe Prado"), Some("felip")).as_deref(),
             Some("Felipe Prado")
         );
-        assert_eq!(profile_user(Some("C:/Users/felip/"), None).as_deref(), Some("felip"));
+        assert_eq!(
+            profile_user(Some("C:/Users/felip/"), None).as_deref(),
+            Some("felip")
+        );
         assert_eq!(profile_user(None, Some("felip")).as_deref(), Some("felip"));
         assert_eq!(profile_user(Some(""), Some("")), None);
     }
@@ -1249,7 +1259,10 @@ mod tests {
             redact_user(r"C:\Users\felipe\x C:\Users\felip", "felip"),
             r"C:\Users\felipe\x C:\Users\<user>"
         );
-        assert_eq!(redact_user("/home/felip/.local", "felip"), "/home/<user>/.local");
+        assert_eq!(
+            redact_user("/home/felip/.local", "felip"),
+            "/home/<user>/.local"
+        );
         assert_eq!(redact_user("felip plays", "felip"), "felip plays");
         assert_eq!(redact_user(r"C:\Users\felip", ""), r"C:\Users\felip");
         let dir = tempfile::tempdir().unwrap();

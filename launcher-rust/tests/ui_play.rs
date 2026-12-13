@@ -624,7 +624,16 @@ fn run_log_is_written() {
         }
         pump(&mut state, BOUND, idle);
         let written = fs::read_to_string(&log).unwrap().replace("\r\n", "\n");
-        assert_eq!(written, "line 1\nline 2\nline 3\nline 4\nline 5\n");
+        // The fake game exits with 3, so the second run's log opens naming the first.
+        let marker = if close_on_play {
+            "Previous run: ended with exit code 3; its log is previous_run.log\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            written,
+            format!("{marker}line 1\nline 2\nline 3\nline 4\nline 5\n")
+        );
     }
     assert!(!dir.path().join("user").join("last_run.log").exists());
 }
