@@ -22,11 +22,13 @@ use crate::core::launch::{
 };
 use crate::core::log::{line_status, LineStatus, RunLog};
 use crate::core::paths::Paths;
+use crate::core::preflight::{self, Config, Host, Input, Outcome, Warning};
 use crate::ui::app::{refresh_installation, show_page, Message, State};
 use crate::ui::follow::{follow, Cause};
 use crate::ui::pages::{log, mapper, Page};
 use crate::ui::persist;
 use crate::ui::tasks::{blocking, blocking_or};
+use crate::ui::widgets::modal::ModalKind;
 use crate::ui::widgets::Modal;
 
 /// Why a copy or a download ended when its thread stopped without an answer.
@@ -83,6 +85,30 @@ pub enum GameMessage {
     AdoptAnswer(bool, PathBuf, String),
     /// The copy of the system files finished, or why it failed.
     AdoptDone(Result<(), String>),
+    /// An answer in the warnings dialog PLAY shows before the start.
+    Preflight(PreflightAnswer),
+}
+
+/// What the player did in the warnings dialog (Cancel is the dialog's Dismiss).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreflightAnswer {
+    PlayAnyway,
+    CopyReport,
+    /// The "Don't warn me about these again" box.
+    Mute(bool),
+}
+
+/// The checks PLAY runs before the start (`core::preflight`).
+#[derive(Debug, Default)]
+pub struct Preflight {
+    /// The warnings the open dialog lists.
+    pub warnings: Vec<Warning>,
+    /// The outcome the next start writes to `last_run.log`.
+    pub outcome: Option<Outcome>,
+    /// Run the checks with a launch command too (it skips them, like the port files check).
+    pub with_launch_command: bool,
+    /// The PC as the tests describe it; `None` reads the real one.
+    pub host: Option<Host>,
 }
 
 /// The handle of a started game whose exit has not been applied yet.
@@ -300,7 +326,123 @@ fn checks(state: &mut State, declined: Option<&str>) -> Task<Message> {
             return refuse(state, text);
         }
     }
-    start(state)
+    run_preflight(state)
+}
+
+/// The settings the risky-configuration checks read.
+fn preflight_config(state: &State) -> Config {
+    let wall_seam_fix = state
+        .installation
+        .title_id()
+        .and_then(|id| state.store.json("game_patches")?.get(id)?.as_array())
+        // No saved list: the defaults apply, and the fix is one of them.
+        .is_none_or(|chosen| chosen.iter().any(|name| name == preflight::WALL_SEAM_PATCH));
+    Config {
+        motion_blur: state.store.flag("motion_blur"),
+        anti_aliasing: state.store.text("anti_aliasing"),
+        frame_generation: state.store.text("frame_generation"),
+        engine_fps: state.store.text("engine_fps").parse().unwrap_or(60),
+        wall_seam_fix,
+    }
+}
+
+/// The warnings before the start (spec 3.3.0 item 12): none, or the checks failed or were slow,
+/// starts the game at once; otherwise the dialog asks, with Play anyway as the default.
+fn run_preflight(state: &mut State) -> Task<Message> {
+    if state.launch_command.is_some() && !state.preflight.with_launch_command {
+        return start(state);
+    }
+    let user_dir = state.paths.user_dir(&state.store.text("user_dir"));
+    let host = state.preflight.host.clone();
+    let input = Input {
+        game: state.installation.game_folder().to_path_buf(),
+        title_id: state.installation.title_id().map(str::to_string),
+        app_version: state.installation.info().map(|info| info.version.clone()),
+        host: Host::default(),
+        config: preflight_config(state),
+        writable: vec![user_dir.clone()],
+    };
+    let outcome = preflight::run_bounded(
+        move || {
+            let host = host.unwrap_or_else(|| Host::read(&user_dir));
+            preflight::check(&Input { host, ..input })
+        },
+        preflight::DEADLINE,
+    );
+    let shown = match &outcome {
+        Outcome::Found(found) => {
+            preflight::unmuted(found, state.store.json(preflight::MUTED_KEY))
+        }
+        Outcome::Skipped(_) => Vec::new(),
+    };
+    state.preflight.outcome = Some(outcome);
+    if shown.is_empty() {
+        return start(state);
+    }
+    state.modal = Some(Modal {
+        kind: ModalKind::Preflight { mute: false },
+        title: tr(&state.lang, "Before you play"),
+        text: preflight_text(&state.lang, &shown),
+    });
+    state.preflight.warnings = shown;
+    Task::none()
+}
+
+/// The dialog's list: how many, then each code and what to do.
+pub fn preflight_text(lang: &str, warnings: &[Warning]) -> String {
+    let head = if warnings.len() == 1 {
+        tr(lang, "1 warning. The game may work anyway.")
+    } else {
+        tr_fmt(
+            lang,
+            "{} warnings. The game may work anyway.",
+            &[&warnings.len().to_string()],
+        )
+    };
+    let mut text = head;
+    for warning in warnings {
+        text.push_str(&format!("\n\n[!] {}\n{}", warning.code, warning.render(lang)));
+    }
+    text
+}
+
+fn preflight_answer(state: &mut State, answer: PreflightAnswer) -> Task<Message> {
+    match answer {
+        PreflightAnswer::Mute(on) => {
+            if let Some(Modal {
+                kind: ModalKind::Preflight { mute },
+                ..
+            }) = &mut state.modal
+            {
+                *mute = on;
+            }
+            Task::none()
+        }
+        PreflightAnswer::CopyReport => {
+            iced::clipboard::write(preflight::report(&state.preflight.warnings))
+        }
+        PreflightAnswer::PlayAnyway => {
+            let mute = matches!(
+                state.modal,
+                Some(Modal {
+                    kind: ModalKind::Preflight { mute: true },
+                    ..
+                })
+            );
+            state.modal = None;
+            let warnings = std::mem::take(&mut state.preflight.warnings);
+            if mute {
+                let muted = preflight::mute(state.store.json(preflight::MUTED_KEY), &warnings);
+                state.store.set_app(preflight::MUTED_KEY, muted);
+                // A failed save is reported by `collect_or_report`; the game starts all the same.
+                let _ = persist::collect_or_report(state);
+            }
+            if !matches!(state.game, GameState::Idle) {
+                return Task::none();
+            }
+            start(state)
+        }
+    }
 }
 
 /// What the runner needs from the port folder and does not find: the probe it starts (`bin/` in
@@ -356,7 +498,10 @@ fn start(state: &mut State) -> Task<Message> {
 fn spawn(state: &mut State) -> Task<Message> {
     let lang = state.lang.clone();
     state.log.clear();
-    let run_log = RunLog::open(&state.paths.run_log_path(&state.store.text("user_dir")));
+    let mut run_log = RunLog::open(&state.paths.run_log_path(&state.store.text("user_dir")));
+    if let Some(outcome) = state.preflight.outcome.take() {
+        run_log.write(&preflight::log_line(&outcome));
+    }
     let env = launch_environment(state);
     let command = match &state.launch_command {
         Some(command) => Ok(command.clone()),
@@ -496,6 +641,7 @@ pub fn update(state: &mut State, message: GameMessage) -> Task<Message> {
             };
             Task::batch([changed, next])
         }
+        GameMessage::Preflight(answer) => preflight_answer(state, answer),
     }
 }
 
