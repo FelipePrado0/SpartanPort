@@ -607,8 +607,16 @@ pub fn resolution_patch_xml(
                 .map(|b| format!("{b:02x}"))
                 .collect()
         };
-        let aspect = float(ow as f32 / oh as f32);
-        let mut lines = vec![line("0x005f0b57", format!("{aspect}{aspect}"))?];
+        let shape = ow as f32 / oh as f32;
+        // The game letterboxes to 16:9 when the second float is exactly 4/3 (function at
+        // 0x56fc60); one unit above does not match, as in the built-in 4:3 entries.
+        let second = if shape.to_bits() == (4.0f32 / 3.0).to_bits() {
+            f32::from_bits(shape.to_bits() + 1)
+        } else {
+            shape
+        };
+        let aspect = float(shape);
+        let mut lines = vec![line("0x005f0b57", format!("{aspect}{}", float(second)))?];
         let mut targets = Vec::new();
         let close = block.find("</PatchList>")?;
         if u64::from(ow) * 9 > u64::from(oh) * 16 {
@@ -1691,5 +1699,17 @@ render_resolution=native
         let made = resolution_patch_xml(&xml, 1918, 1078, (1920, 1080)).unwrap();
         assert_eq!(value(&made, "0x005f0b57"), None);
         assert_eq!(value(&made, "0x005c03c1"), None);
+    }
+
+    #[test]
+    fn upscaled_4_3_output_is_not_letterboxed() {
+        // The game letterboxes to 16:9 when its second aspect float is exactly 4/3; the built-in
+        // 4:3 entries write it one unit above, and so must the upscaler's patch.
+        let xml = fs::read_to_string(repo("patches/CUSA01623.xml")).unwrap();
+        let made = resolution_patch_xml(&xml, 984, 738, (1280, 960)).unwrap();
+        assert!(made.contains("Address=\"0x005f0b57\" Value=\"abaaaa3facaaaa3f\""));
+        let built_in = &xml[xml.find("Name=\"Resolution Patch - 1280x960\"").unwrap()..];
+        let built_in = &built_in[..built_in.find("</Metadata>").unwrap()];
+        assert!(built_in.contains("Value=\"abaaaa3facaaaa3f\""));
     }
 }
