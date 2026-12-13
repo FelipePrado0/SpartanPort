@@ -206,6 +206,10 @@ struct Values {
     std::atomic<float> fov_world{1.0f};
     float fov_shape = 1.0f;
     std::atomic<bool> fov_supported{false};
+    /// Combat HUD size, percent (hud_scale); startup_hud_scale is the one in the running copy of
+    /// R_UI.WAD (a change waits for a restart).
+    std::atomic<int> hud_scale{SpartanGraphics::HudScaleNeutral};
+    int startup_hud_scale = SpartanGraphics::HudScaleNeutral;
     /// Colour strength (picture_saturation, percent; 100 as made). Live, SDR only.
     std::atomic<int> picture_saturation{SpartanGraphics::PictureSaturationNeutral};
     /// HDR output's paper white and peak, in nits (SpartanGraphics::Hdr*; ini keys hdr_paper_white,

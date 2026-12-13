@@ -943,6 +943,12 @@ void ImageTab() {
                   "Widens or narrows the world's view at any render size, on the next frame. The HUD keeps its size. 100% is the game's own.");
         ImGui::EndTable();
     }
+    Separator("HUD (applied on restart)");
+    if (BeginRows("##hud")) {
+        SliderRow("HUD scale", s.hud_scale, G::HudScaleMin, G::HudScaleMax, "%d%%",
+                  "Size of the combat HUD and the button prompts, kept in the screen's corners. 100% is the game's own.");
+        ImGui::EndTable();
+    }
     DisabledText("F12 saves a screenshot to the user\\screenshots folder.");
     Separator("Information");
     if (BeginRows("##image_info")) {

@@ -171,6 +171,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
                                      : int(std::lround(std::clamp(scale < 10.0 ? scale * 100.0 : scale,
                                                                   double(SpartanGraphics::FovScaleMin),
                                                                   double(SpartanGraphics::FovScaleMax))));
+    } else if (key == "hud_scale") {
+        // Not a positive whole number: neutral, as the launcher reads it.
+        v.hud_scale = i > 0 ? std::clamp(i, SpartanGraphics::HudScaleMin, SpartanGraphics::HudScaleMax)
+                            : SpartanGraphics::HudScaleNeutral;
     } else if (key == "picture_gamma") {
         v.picture_gamma = SpartanGraphics::ParsePictureGamma(value);
     } else if (key == "hdr_paper_white") {
@@ -409,6 +413,7 @@ void Load() {
     v.startup_deferred_readback = v.deferred_readback;
     v.startup_stale_readback = v.stale_readback;
     v.startup_anisotropy = v.anisotropy;
+    v.startup_hud_scale = v.hud_scale;
     SyncFov();
 }
 
@@ -511,6 +516,7 @@ bool GraphicsNeedRestart() {
            v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback ||
            v.anisotropy != v.startup_anisotropy || v.glyph_style != v.startup_glyph_style ||
+           v.hud_scale != v.startup_hud_scale ||
            // The launcher patches the render size of the preset (or none without an upscaler).
            v.preset != v.startup_preset ||
            (v.upscaler == UpscalerOff) != (v.startup_upscaler == UpscalerOff) ||
@@ -631,7 +637,8 @@ void Save() {
     std::fprintf(file, "picture_brightness=%d\npicture_contrast=%d\npicture_gamma=%d\npicture_saturation=%d\n",
                  v.picture_brightness.load(), v.picture_contrast.load(), v.picture_gamma.load(),
                  v.picture_saturation.load());
-    std::fprintf(file, "fov_scale=%d\nhud_hidden=%d\n", v.fov_scale.load(), int(v.hud_hidden.load()));
+    std::fprintf(file, "fov_scale=%d\nhud_hidden=%d\nhud_scale=%d\n", v.fov_scale.load(), int(v.hud_hidden.load()),
+                 v.hud_scale.load());
     std::fprintf(file, "hdr_paper_white=%d\nhdr_peak=%d\nhdr_auto=%d\nhdr_native=%d\n", v.hdr_paper_white.load(),
                  v.hdr_peak.load(), int(v.hdr_auto.load()), int(v.hdr_native.load()));
     for (std::size_t h = 0; h < SpartanHdrSettings::Count; ++h) {
@@ -1022,6 +1029,7 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             v.motion_blur = true;
             v.bloom = true;
             v.fov_scale = SpartanGraphics::FovScaleNeutral;
+            v.hud_scale = SpartanGraphics::HudScaleNeutral;
             SpartanSettings::Save();
             return 0;
         }
@@ -1037,6 +1045,19 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             static thread_local char fov[8];
             std::snprintf(fov, sizeof(fov), "%d%%", v.fov_scale.load());
             return text(fov);
+        }
+        // Row 10, HUD Scale: 0xf7a reads it, 0xf8a and 0xf9a step it by 10. The launcher places the
+        // HUD when the game starts, so Apply and Restart asks for it (GraphicsNeedRestart).
+        if (index == 10 && group < 0xfa0) {
+            const int step = group == 0xf80 ? -10 : group == 0xf90 ? 10 : 0;
+            if (step) {
+                v.hud_scale = std::clamp(v.hud_scale.load() + step, SpartanGraphics::HudScaleMin,
+                                         SpartanGraphics::HudScaleMax);
+                SpartanSettings::Save();
+            }
+            static thread_local char hud[8];
+            std::snprintf(hud, sizeof(hud), "%d%%", v.hud_scale.load());
+            return text(hud);
         }
         // Rows 5..8 apply live (src/graphics_hook.h ids, offset by 5): Texture Quality steps and
         // stops at both ends (0xf85 toward High, 0xf95 toward Very Low); the others toggle.

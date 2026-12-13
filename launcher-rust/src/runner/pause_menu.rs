@@ -46,7 +46,7 @@ use crate::runner::glyphs::{entries, Entry};
 use crate::runner::hud_layout::{self, Layout};
 
 /// Of the patch: a change rebuilds the cached copy.
-pub const VERSION: u32 = 29;
+pub const VERSION: u32 = 30;
 pub const WAD: &str = "EXEC/WAD/PS4_LE/R_UI.WAD";
 
 /// The Exit to Desktop row's text in one language.
@@ -281,7 +281,7 @@ fn control_change(index: usize, direction: i32) -> usize {
 struct Texts {
     /// The Graphics Settings page: its title, its nine controls, Restore Defaults and Apply.
     graphics_title: &'static str,
-    graphics_names: [&'static str; 12],
+    graphics_names: [&'static str; GRAPHICS_CONTROLS + 2],
     /// The question Restore Defaults asks, and its answers.
     restore_graphics: &'static str,
     yes_no: [&'static str; 2],
@@ -310,6 +310,7 @@ static ENGLISH: Texts = Texts {
         "Motion Blur",
         "Bloom",
         "Field of View",
+        "HUD Scale",
         "Restore Graphics Defaults",
         "Apply and Restart",
     ],
@@ -358,6 +359,7 @@ static PORTUGUESE: Texts = Texts {
         "Desfoque de movimento",
         "Bloom",
         "Campo de visão",
+        "Escala do HUD",
         "Restaurar padrões gráficos",
         "Aplicar e reiniciar",
     ],
@@ -1703,7 +1705,7 @@ impl Emitter<'_, '_> {
     /// The Graphics Settings page's title and the eight rows it shows from row `first` (`selected`
     /// with its arrows; `change`, the builtin that changes it, runs instead of its query). The
     /// Sharpening Strength slider shows only while the page is at the top; scrollbar 13 follows the
-    /// 8 rows of 11.
+    /// 8 rows of 13.
     fn graphics_window(
         &mut self,
         first: usize,
@@ -1721,7 +1723,7 @@ impl Emitter<'_, '_> {
                 .ok_or_else(|| script("list index out of range"))?;
             self.string(name.as_bytes())?;
             self.assign(1 + slot)?;
-            if row < 10 {
+            if row < GRAPHICS_CONTROLS {
                 let read = match change {
                     Some(change) if selected == Some(row) => change,
                     _ => 0xf70 + row,
@@ -1736,7 +1738,7 @@ impl Emitter<'_, '_> {
             self.slider(3, Some(0xfa3))?;
         }
         self.bars(first == 0, &[3])?;
-        self.scrollbar(13, first, 12, 8)
+        self.scrollbar(13, first, GRAPHICS_CONTROLS + 2, 8)
     }
 
     fn selection(
@@ -1989,8 +1991,12 @@ fn kept_labels(
 }
 
 /// The Graphics Settings controls that move left and right (Frames Queued, Sharpening Strength,
-/// Anisotropic Filtering, Texture Quality, Field of View); the others toggle.
-const SLIDING_GRAPHICS: [usize; 5] = [0, 3, 4, 5, 9];
+/// Anisotropic Filtering, Texture Quality, Field of View, HUD Scale); the others toggle.
+const SLIDING_GRAPHICS: [usize; 6] = [0, 3, 4, 5, 9, 10];
+
+/// The Graphics Settings page's controls (builtins 0xf70 + i read them), before Restore Defaults and
+/// Apply and Restart.
+const GRAPHICS_CONTROLS: usize = 11;
 
 /// Native Options > Graphics Settings and Options > Cheats > Multipliers, and the port's display
 /// and control settings after the game's rows of Display and Controls (both pages scroll), sharing
@@ -2060,7 +2066,7 @@ pub fn native_cheats(
         link(),
     ));
     specs.push(Spec::new("NativeGraphics", "pause", back()));
-    for i in 0..10 {
+    for i in 0..GRAPHICS_CONTROLS {
         let events = if SLIDING_GRAPHICS.contains(&i) {
             vec![left.clone(), right.clone(), up.clone(), down.clone()]
         } else {
@@ -2334,12 +2340,12 @@ pub fn native_cheats(
         }
     }
 
-    // Graphics Settings: ten controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i
+    // Graphics Settings: eleven controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i
     // change them; Texture Quality, Shadows, Motion Blur, Bloom and Field of View, through
     // src/fov_hook.h, apply live), Restore Defaults
     // behind a Yes/No question (0xfb0 restores) and Apply and Restart, which asks only when a
     // change waits for a restart (0xfc9); eight rows show at a time.
-    let graphics_rows: Vec<String> = (0..10)
+    let graphics_rows: Vec<String> = (0..GRAPHICS_CONTROLS)
         .map(|i| format!("NativeGraphic{i}"))
         .chain(["NativeGraphicsReset", "NativeGraphicsApply"].map(String::from))
         .collect();
@@ -2387,7 +2393,7 @@ pub fn native_cheats(
         e.end();
         let targets = new_states(rows);
         for (index, name) in rows.iter().enumerate() {
-            let control = graphics && index < 10;
+            let control = graphics && index < GRAPHICS_CONTROLS;
             let first = index.saturating_sub(7);
             if graphics {
                 e.begin(name, "entry");
@@ -3328,6 +3334,8 @@ pub fn build(
     let stamp = python_json(&stamp)?;
     let stamp_file = target.join("stamp.json");
     let layout_file = target.join("hud_layout.txt");
+    // The combat HUD camera's width bits when a HUD scale changed them (the F7 hook's mark).
+    let mark_file = target.join("hud_mark.txt");
     if std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
         let _ = std::fs::remove_dir_all(&target);
         // As the Python's mkdir(parents=True): a folder that could not be removed is an error.
@@ -3342,6 +3350,9 @@ pub fn build(
             let mut line = report.line(layout);
             if report.complete() {
                 original = moved;
+                if layout.mark() != hud_layout::combat_mark(hud_layout::SCALE_NEUTRAL) {
+                    atomic_write(&mark_file, format!("{:#010x}", layout.mark()).as_bytes())?;
+                }
             } else {
                 line.push_str("; not this game's R_UI.WAD, the HUD keeps the 16:9 layout");
             }
@@ -4741,26 +4752,46 @@ mod tests {
     }
 
     #[test]
+    fn graphics_hud_scale_steps_by_builtins_and_is_in_both_languages() {
+        for (language, label) in [("en", "HUD Scale"), ("pt", "Escala do HUD")] {
+            let data = native(language);
+            let s = Script::parse(&data).unwrap();
+            assert!(SLIDING_GRAPHICS.contains(&10));
+            let row = s.one("NativeGraphic10").unwrap();
+            assert!(calls(&block(&s, row, 1, None)).contains(&0xf7a));
+            let left = calls(&block(&s, row, 3, Some(&[0xe6, 0xf2])));
+            let right = calls(&block(&s, row, 3, Some(&[0xe2, 0xee])));
+            assert!(left.contains(&0xf8a) && !left.contains(&0xf9a));
+            assert!(right.contains(&0xf9a) && !right.contains(&0xf8a));
+            // The page shows rows 3 to 10 here: HUD Scale is the eighth, local 8.
+            let stored: String = label.bytes().map(char::from).collect();
+            assert_eq!(assignments(&s, &block(&s, row, 1, None))[&8], stored);
+        }
+    }
+
+    #[test]
     fn graphics_scrolls_and_hides_the_slider_and_its_scrollbar() {
         let data = native("en");
         let s = Script::parse(&data).unwrap();
         let entry = |name: &str| block(&s, s.one(name).unwrap(), 1, None);
-        // The eight first rows fit; Bloom, Field of View, Restore Defaults and Apply scroll the
-        // page by one row each.
+        // The eight first rows fit; Bloom, Field of View, HUD Scale, Restore Defaults and Apply
+        // scroll the page by one row each.
         let tops = [
             "Frames Queued",
             "Async Shader Compilation",
             "RCAS Sharpening",
             "Sharpening Strength",
             "Anisotropic Filtering",
+            "Texture Quality",
         ];
         for (name, first) in [
             ("NativeGraphic0", 0),
             ("NativeGraphic7", 0),
             ("NativeGraphic8", 1),
             ("NativeGraphic9", 2),
-            ("NativeGraphicsReset", 3),
-            ("NativeGraphicsApply", 4),
+            ("NativeGraphic10", 3),
+            ("NativeGraphicsReset", 4),
+            ("NativeGraphicsApply", 5),
         ] {
             let code = entry(name);
             let shown = assignments(&s, &code);
@@ -4980,7 +5011,7 @@ mod tests {
         let s = Script::parse(&data).unwrap();
         for name in ["NativeGraphicsReset", "NativeGraphicsApply"] {
             let texts = texts(&s, &block(&s, s.one(name).unwrap(), 1, None));
-            for text in ["Graphics Settings", "Anisotropic Filtering"] {
+            for text in ["Graphics Settings", "Texture Quality"] {
                 assert!(texts.iter().any(|t| t == text), "{name}: {text}");
             }
         }

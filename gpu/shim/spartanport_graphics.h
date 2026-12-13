@@ -189,6 +189,10 @@ inline float FovScale(int percent) {
     return float(std::clamp(percent, FovScaleMin, FovScaleMax)) / 100.0f;
 }
 
+/// Size of the combat HUD, percent (ini key hud_scale; launcher-rust/src/runner/hud_layout.rs). The
+/// launcher places the HUD in its copy of R_UI.WAD at start, so a change applies on restart.
+inline constexpr int HudScaleMin = 50, HudScaleMax = 150, HudScaleNeutral = 100;
+
 /// HDR output (post_process.frag, pp.hdr 2), in nits. Live. Paper white is where the SDR picture's
 /// white is shown; the highlights above it are boosted up to 1.5 times and fitted under the peak,
 /// which should be the display's own peak brightness.

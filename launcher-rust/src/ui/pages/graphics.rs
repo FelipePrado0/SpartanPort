@@ -21,6 +21,7 @@ pub const AA_HINT: &str = "Smooths jagged edges. FXAA is cheap and a little soft
 
 /// The hint of the Field of view row.
 pub const FOV_HINT: &str = "Widens or narrows the world's view at any render size, on the next frame; the HUD keeps its size. 100% is the game's own. Also in the in-game menu (Insert / R3+L2) > Image.";
+pub const HUD_SCALE_HINT: &str = "Size of the combat HUD and the button prompts, kept in the screen's corners. 100% is the game's own. Applies on the next start. Also in the in-game menu (Insert / R3+L2) > Image and in the pause menu's Options.";
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let lang = state.lang.as_str();
@@ -70,6 +71,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
     );
 
     let fov_label = tr(lang, "Field of view");
+    let hud_scale_label = format!("{}  ·  {}", tr(lang, "HUD scale"), tr(lang, "restart"));
 
     let shots = button(text(tr(lang, "Open the screenshots folder")))
         .style(theme::button_flat)
@@ -171,6 +173,12 @@ pub fn view(state: &State) -> Element<'_, Message> {
             &fov_label,
             slider("fov_scale", 50.0, 150.0, "%", ini_number(state, "fov_scale")),
             Some(&hint(FOV_HINT)),
+        ),
+        row(
+            state.rtl,
+            &hud_scale_label,
+            slider("hud_scale", 50.0, 150.0, "%", ini_number(state, "hud_scale")),
+            Some(&hint(HUD_SCALE_HINT)),
         ),
         section(state.rtl, &tr(lang, "Textures")),
         row(

@@ -623,6 +623,35 @@ int main() {
         assert(!SpartanSettings::GraphicsNeedRestart() && v.fov_world == 1.2f);
         v.fov_scale = 100;
         assert(!SpartanSettings::GraphicsNeedRestart());
+        // hud_scale (spec 3.3.0 item 3b): 100 by default, clamped to 50..150, kept by Save(); the
+        // launcher places the HUD at start, so a change waits for a restart.
+        assert(v.hud_scale == 100);
+        {
+            std::ofstream out(path);
+            out << "hud_scale=130\n";
+        }
+        SpartanSettings::Load();
+        assert(v.hud_scale == 130 && !SpartanSettings::GraphicsNeedRestart());
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_scale=130\n") != std::string::npos);
+        v.hud_scale = 150;
+        assert(SpartanSettings::GraphicsNeedRestart());
+        v.hud_scale = 130;
+        assert(!SpartanSettings::GraphicsNeedRestart());
+        for (const char* text : {"hud_scale=900\n", "hud_scale=10\n", "hud_scale=0\n", "hud_scale=\n", "hud_scale=big\n"}) {
+            {
+                std::ofstream out(path);
+                out << text;
+            }
+            SpartanSettings::Load();
+            const int want = std::string(text) == "hud_scale=900\n" ? 150 : std::string(text) == "hud_scale=10\n" ? 50 : 100;
+            assert(v.hud_scale == want);
+        }
+        {
+            std::ofstream out(path);
+            out << "hud_scale=100\n";
+        }
+        SpartanSettings::Load();
         // hud_hidden (F7): false when the ini lacks it, kept by Save(), read back.
         {
             std::ofstream out(path);
@@ -1066,6 +1095,19 @@ int main() {
     assert(std::string(text(0xf99)) == "150%" && std::string(text(0xf99)) == "150%" && v.fov_scale == 150);
     v.fov_scale = 52;
     assert(std::string(text(0xf89)) == "50%" && std::string(text(0xf89)) == "50%" && v.fov_scale == 50);
+    // Row 10, HUD Scale: 0xf7a reads, 0xf8a / 0xf9a step by 10 and stop at 50 and 150; Apply and Restart
+    // asks for it (the launcher places the HUD at start).
+    v.hud_scale = 100;
+    v.startup_hud_scale = 100;
+    assert(std::string(text(0xf7a)) == "100%" && v.hud_scale == 100 && !SpartanSettings::GraphicsNeedRestart());
+    assert(std::string(text(0xf9a)) == "110%" && v.hud_scale == 110 && SpartanSettings::GraphicsNeedRestart());
+    assert(Read(path).find("hud_scale=110\n") != std::string::npos);
+    assert(std::string(text(0xf8a)) == "100%" && std::string(text(0xf8a)) == "90%" && v.hud_scale == 90);
+    v.hud_scale = 145;
+    assert(std::string(text(0xf9a)) == "150%" && std::string(text(0xf9a)) == "150%" && v.hud_scale == 150);
+    v.hud_scale = 55;
+    assert(std::string(text(0xf8a)) == "50%" && std::string(text(0xf8a)) == "50%" && v.hud_scale == 50);
+    v.hud_scale = 130;
     v.fov_scale = 130;
     v.fps_limit = 144;
     v.engine_fps = 180;
@@ -1078,7 +1120,7 @@ int main() {
     assert(v.frames_queued == 1 && v.async_shaders && v.rcas && v.rcas_strength == 75);
     assert(v.fps_limit == 144 && v.engine_fps == 180 && v.render_resolution == 4 && !v.vsync);
     assert(v.anisotropy == 0 && v.cheats[0] && v.damage_dealt == 2.0f);
-    assert(v.fov_scale == 100);
+    assert(v.fov_scale == 100 && v.hud_scale == 100);
     v.rcas_strength = 0;
     SpartanSettings::Load();
     assert(v.rcas_strength == 75 && v.async_shaders && v.frames_queued == 1 && v.rcas);
