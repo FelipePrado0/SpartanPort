@@ -18,6 +18,7 @@
 #include "ledge_hook.h"
 #include "damage_hook.h"
 #include "fov_hook.h"
+#include "hud_hook.h"
 #include "menu_hook.h"
 #include "camera_hook.h"
 #include "graphics_hook.h"
@@ -390,6 +391,7 @@ extern uintptr_t spartanport_orb_pickup_multiplier(unsigned kind);
 extern void spartanport_stat_multipliers_status(int damage, int orb_pickup);
 extern uintptr_t spartanport_fov_world(void);
 extern void spartanport_fov_status(int ready, float shape);
+extern uintptr_t spartanport_hud_camera(void);
 extern uintptr_t spartanport_qte_state_address(void);
 extern void spartanport_qte_status(int supported);
 extern uintptr_t spartanport_auto_qte_flag(void);
@@ -945,6 +947,20 @@ static void install_fov_hook(Segment *segments, uint64_t count, uint64_t size) {
         puts("FOV: live unavailable (camera site already patched)");
     else puts("FOV: live unavailable (code not found in this eboot.bin)");
 }
+/* F7 (src/hud_hook.h): hides the combat HUD's camera; the wide patches' cave 0 ends before the site. */
+static void install_hud_hook(Segment *segments, uint64_t count, uint64_t size) {
+    const uint64_t at = spartanport_signature_find(image, size, &spartanport_hud_site);
+    int ready = at != UINT64_MAX && mapped(segments, count, at, SPARTAN_HUD_HOOK_LENGTH) &&
+                spartanport_hud_signature_match(image + at, size - at);
+    unsigned char *stub = ready ? allocate(page_size) : NULL;
+    if (stub) {
+        spartanport_hud_build_stub(stub, spartanport_hud_camera(), spartanport_hud_table(image + at),
+                                   (uintptr_t)(image + at + SPARTAN_HUD_HOOK_LENGTH));
+        protect(stub, page_size, 5);
+        ready = install_jump(at, SPARTAN_HUD_HOOK_LENGTH, stub);
+    }
+    puts(ready ? "HUD: F7 hook ready (combat HUD camera)" : "HUD: F7 unavailable (code not found in this eboot.bin)");
+}
 /* Options > Graphics (src/graphics_hook.h): bloom and motion blur, toggled live through bytes the
  * settings own. A site whose code does not match leaves its row "Unavailable". */
 extern uintptr_t spartanport_graphics_flag(unsigned id);
@@ -1493,6 +1509,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_wall_seam_fix(segments, ns, size);
     if (gpu_enabled) install_stat_multipliers(segments, ns, size);
     if (gpu_enabled) install_fov_hook(segments, ns, size);
+    if (gpu_enabled) install_hud_hook(segments, ns, size);
     if (gpu_enabled) install_camera_hook(segments, ns, size);
     if (gpu_enabled) install_graphics(segments, ns, size);
     if (gpu_enabled) install_auto_qte_hooks(segments, ns, size, install_qte_hooks(segments, ns, size));

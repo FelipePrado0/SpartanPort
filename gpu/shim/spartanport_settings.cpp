@@ -742,7 +742,20 @@ extern "C" void spartanportgpu_engine_fps_cap(int fps) {
 }
 
 extern "C" void spartanportgpu_hud_blocked(int blocked) {
-    SpartanSettings::Get().hud_context_blocked.store(blocked != 0, std::memory_order_relaxed);
+    auto& v = SpartanSettings::Get();
+    v.hud_context_blocked.store(blocked != 0, std::memory_order_relaxed);
+    v.hud_camera[0].store(v.HudHidden(), std::memory_order_relaxed);
+    static bool logged = false;
+    if (!logged && v.hud_camera[1].load(std::memory_order_relaxed)) {
+        logged = true;
+        std::printf("HUD: F7 hides the combat HUD camera\n");
+    }
+}
+
+/// The flag pair the F7 stub reads (src/hud_hook.h).
+extern "C" uintptr_t spartanport_hud_camera() {
+    static_assert(sizeof(std::atomic<uint32_t>) == 4 && std::atomic<uint32_t>::is_always_lock_free);
+    return reinterpret_cast<uintptr_t>(SpartanSettings::Get().hud_camera);
 }
 
 extern "C" void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type) {

@@ -130,6 +130,9 @@ struct Values {
     /// is up (set by the pad, src/runtime_pad.c), which makes the HUD show regardless.
     std::atomic<bool> hud_hidden{false};
     std::atomic<bool> hud_context_blocked{false};
+    /// What the F7 stub reads (src/hud_hook.h): [0] HudHidden() as the pad last saw it, [1] how many
+    /// times the stub collapsed the combat HUD's camera.
+    std::atomic<uint32_t> hud_camera[2]{};
     bool HudHidden() const {
         return SpartanHud::HiddenNow(hud_hidden.load(std::memory_order_relaxed),
                                      hud_context_blocked.load(std::memory_order_relaxed));
