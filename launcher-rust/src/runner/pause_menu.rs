@@ -45,7 +45,7 @@ use crate::core::python::python_json;
 use crate::runner::glyphs::{entries, Entry};
 
 /// Of the patch: a change rebuilds the cached copy.
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 pub const WAD: &str = "EXEC/WAD/PS4_LE/R_UI.WAD";
 
 /// The Exit to Desktop row's text in one language.
@@ -3237,7 +3237,29 @@ pub fn patch(data: &[u8], language: Option<&str>, env: Lookup) -> Result<Vec<u8>
     spans.push((pause_pieces.entry, new_code_end));
     display_health_bar(&mut work, &mut spans)?;
     native_cheats(&mut work, &spans, language, env)?;
+    mark_combat_hud(&mut work);
     Ok(work)
+}
+
+/// Marks the combat HUD's camera for F7 (`src/hud_hook.h`): its width, 32.0 like the pause, video,
+/// end and loading cameras, goes one unit up (0x42000001), which the game's projection cannot tell
+/// apart and the probe's hook can. Only the 2D record (flags byte 0x40 at 0x169) with 32.0; false
+/// when there is none (F7 then leaves the HUD on).
+pub fn mark_combat_hud(data: &mut [u8]) -> bool {
+    const NAME: &[u8] = b"CAM_HUDCombatCam\0";
+    const WIDTH: usize = 0x1b0;
+    let mut at = 0;
+    while let Some(found) = find(data, NAME, at, data.len()) {
+        at = found + 1;
+        let Some(width) = data.get_mut(found + WIDTH..found + WIDTH + 4) else {
+            break;
+        };
+        if *width == 32.0f32.to_le_bytes() && data[found + 0x169] & 0x40 != 0 {
+            data[found + WIDTH..found + WIDTH + 4].copy_from_slice(&0x4200_0001u32.to_le_bytes());
+            return true;
+        }
+    }
+    false
 }
 
 /// `str(Path(path))` of the Python: the platform's separators, without `.` parts or doubled
@@ -3348,6 +3370,43 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    /// A camera record as `R_UI.WAD` has them: the name, the width 0x1b0 in, the flags byte of the
+    /// 2D cameras (0x40) at 0x169.
+    fn camera(name: &str, width: f32, flags: u8) -> Vec<u8> {
+        let mut record = vec![0u8; 0x200];
+        record[..name.len()].copy_from_slice(name.as_bytes());
+        record[0x1b0..0x1b4].copy_from_slice(&width.to_le_bytes());
+        record[0x169] = flags;
+        record
+    }
+
+    #[test]
+    fn only_the_combat_hud_camera_is_marked_for_f7() {
+        let mut data = [
+            camera("CAM_HUDPauseCam", 32.0, 0xc0),
+            camera("CAM_HUDCombatCam", 32.0, 0xc0),
+            camera("CAM_HUDCombatCam", 0.0, 0),
+            camera("CAM_HUDCombatCam2", 32.0, 0xc0),
+            camera("CAM_HUDMpegCam", 32.0, 0xc0),
+        ]
+        .concat();
+        let before = data.clone();
+        assert!(mark_combat_hud(&mut data));
+        let width =
+            |at: usize| u32::from_le_bytes(data[at + 0x1b0..at + 0x1b4].try_into().unwrap());
+        assert_eq!(width(0x200), 0x4200_0001);
+        for at in [0, 0x400, 0x600, 0x800] {
+            assert_eq!(
+                width(at),
+                u32::from_le_bytes(before[at + 0x1b0..at + 0x1b4].try_into().unwrap())
+            );
+        }
+        assert_eq!(data.iter().zip(&before).filter(|(a, b)| a != b).count(), 1);
+        // Already marked, or not there: nothing to do.
+        assert!(!mark_combat_hud(&mut data));
+        assert!(!mark_combat_hud(&mut camera("CAM_HUDPauseCam", 32.0, 0xc0)));
     }
 
     /// The stamp `build` keeps beside the copy (`json.dumps([VERSION, str(source), size, mtime, key])`).

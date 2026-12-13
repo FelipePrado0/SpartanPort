@@ -924,6 +924,28 @@ fn real_menu_display_initializes_health_value_before_the_row_is_selected() {
 }
 
 #[test]
+fn real_menu_marks_only_the_combat_hud_camera() {
+    let Some(m) = menu() else {
+        return;
+    };
+    // src/hud_hook.h: F7 finds the combat HUD's camera by its width bits, 32.0 one unit up.
+    let at = find(&m.data, b"CAM_HUDCombatCam\0").unwrap();
+    assert_eq!(m.data[at + 0x1b0..at + 0x1b4], 0x4200_0001u32.to_le_bytes());
+    assert_eq!(
+        count(&m.data, &0x4200_0001u32.to_le_bytes()),
+        count(&m.original, &0x4200_0001u32.to_le_bytes()) + 1
+    );
+    for other in [
+        &b"CAM_HUDPauseCam\0"[..],
+        b"CAM_HUDMpegCam\0",
+        b"CAM_HUDEndCam\0",
+    ] {
+        let at = find(&m.data, other).unwrap();
+        assert_eq!(m.data[at + 0x1b0..at + 0x1b4], 32.0f32.to_le_bytes());
+    }
+}
+
+#[test]
 fn real_menu_pause_row() {
     let Some(m) = menu() else {
         return;
