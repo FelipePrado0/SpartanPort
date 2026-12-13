@@ -437,8 +437,11 @@ pub fn upscale_render_size(preset: &str, output: (u32, u32)) -> Option<(u32, u32
     let scale = *PRESET_SCALES.get(preset.trim().parse::<usize>().ok()?)?;
     let even = |value: f64| ((value / 2.0).round() * 2.0) as u32;
     // The 640x360 floor and 7680x4320 ceiling follow the output's orientation.
-    let ((min_w, min_h), (max_w, max_h)) =
-        if output.0 >= output.1 { ((640, 360), (7680, 4320)) } else { ((360, 360), (4320, 7680)) };
+    let ((min_w, min_h), (max_w, max_h)) = if output.0 >= output.1 {
+        ((640, 360), (7680, 4320))
+    } else {
+        ((360, 360), (4320, 7680))
+    };
     let size = (
         even(f64::from(output.0) / scale).clamp(min_w, max_w),
         even(f64::from(output.1) / scale).clamp(min_h, max_h),
