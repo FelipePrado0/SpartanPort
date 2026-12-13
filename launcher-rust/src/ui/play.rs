@@ -331,12 +331,19 @@ fn checks(state: &mut State, declined: Option<&str>) -> Task<Message> {
 
 /// The settings the risky-configuration checks read.
 fn preflight_config(state: &State) -> Config {
-    let wall_seam_fix = state
-        .installation
-        .title_id()
-        .and_then(|id| state.store.json("game_patches")?.get(id)?.as_array())
-        // No saved list: the defaults apply, and the fix is one of them.
-        .is_none_or(|chosen| chosen.iter().any(|name| name == preflight::WALL_SEAM_PATCH));
+    let fix = preflight::WALL_SEAM_PATCH;
+    let wall_seam_fix = if state.patches.title_id.is_some() {
+        // The game's patch list is read: only a fix this game offers can be missing.
+        !state.patches.selectable.iter().any(|meta| meta.name == fix)
+            || state.patches.chosen.contains(fix)
+    } else {
+        state
+            .installation
+            .title_id()
+            .and_then(|id| state.store.json("game_patches")?.get(id)?.as_array())
+            // No saved list: the defaults apply, and the fix is one of them.
+            .is_none_or(|chosen| chosen.iter().any(|name| name == fix))
+    };
     Config {
         motion_blur: state.store.flag("motion_blur"),
         anti_aliasing: state.store.text("anti_aliasing"),
@@ -370,9 +377,7 @@ fn run_preflight(state: &mut State) -> Task<Message> {
         preflight::DEADLINE,
     );
     let shown = match &outcome {
-        Outcome::Found(found) => {
-            preflight::unmuted(found, state.store.json(preflight::MUTED_KEY))
-        }
+        Outcome::Found(found) => preflight::unmuted(found, state.store.json(preflight::MUTED_KEY)),
         Outcome::Skipped(_) => Vec::new(),
     };
     state.preflight.outcome = Some(outcome);
@@ -401,7 +406,11 @@ pub fn preflight_text(lang: &str, warnings: &[Warning]) -> String {
     };
     let mut text = head;
     for warning in warnings {
-        text.push_str(&format!("\n\n[!] {}\n{}", warning.code, warning.render(lang)));
+        text.push_str(&format!(
+            "\n\n[!] {}\n{}",
+            warning.code,
+            warning.render(lang)
+        ));
     }
     text
 }

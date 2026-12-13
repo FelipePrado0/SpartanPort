@@ -16,10 +16,15 @@ use crate::ui::theme::{self, palette, CINZEL_BOLD};
 pub enum ModalKind {
     Info,
     Error,
-    YesNo { yes: Message, no: Message },
+    YesNo {
+        yes: Message,
+        no: Message,
+    },
     /// The warnings PLAY found (spec 3.3.0 item 12): Play anyway, Cancel, Copy report, and
     /// whether "Don't warn me about these again" is ticked.
-    Preflight { mute: bool },
+    Preflight {
+        mute: bool,
+    },
 }
 
 /// An open dialog.

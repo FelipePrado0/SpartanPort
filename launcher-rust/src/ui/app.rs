@@ -145,6 +145,8 @@ pub struct State {
     /// it, to keep the reference images small.
     pub art_override: Option<home::Art>,
     pub modal: Option<Modal>,
+    /// The warnings PLAY checks for before the start.
+    pub preflight: play::Preflight,
     /// Whether `settings.json` or the ini could not be read at start and nothing was saved since:
     /// only Save and PLAY write then (spec §6), not closing, opening the ini or Add to Steam.
     pub settings_unreadable: bool,
@@ -260,6 +262,7 @@ impl State {
             home: Default::default(),
             art_override: None,
             modal: None,
+            preflight: play::Preflight::default(),
             settings_unreadable: !unreadable.is_empty(),
             settings_file,
             setup: None,
@@ -407,9 +410,18 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             // A dialog takes no keys, so none reaches what lies under it: Esc only closes a
             // dialog that asks nothing (ruling R66).
             if let Some(open) = &state.modal {
-                let dismissible = matches!(open.kind, ModalKind::Info | ModalKind::Error);
+                let warnings = matches!(open.kind, ModalKind::Preflight { .. });
+                let dismissible =
+                    warnings || matches!(open.kind, ModalKind::Info | ModalKind::Error);
                 if dismissible && key == Key::Named(Named::Escape) {
                     state.modal = None;
+                }
+                // Play anyway is the warnings' default answer.
+                if warnings && key == Key::Named(Named::Enter) {
+                    return play::update(
+                        state,
+                        play::GameMessage::Preflight(play::PreflightAnswer::PlayAnyway),
+                    );
                 }
                 return Task::none();
             }
