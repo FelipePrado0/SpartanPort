@@ -89,6 +89,10 @@ int main() {
     }
     assert(I::Rows(info, Shout)[2].second == "6 <cores>, 12 <threads>");
     assert(I::Rows(info, Shout)[13].second == "<Off>");
+    info.upscaler = "off"; // the log's English word; the menu says it in the player's language
+    assert(I::Rows(info, Shout)[11].second == "<Off>");
+    assert(I::Header(info).find("upscaler off,") != std::string::npos);
+    info.upscaler = "FSR 3.1";
     assert(I::Header(empty).find("System: CPU unavailable, RAM unavailable\n") != std::string::npos);
     empty.hdr = 1;
     assert(I::Rows(empty)[13].second == "On");

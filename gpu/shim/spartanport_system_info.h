@@ -91,7 +91,7 @@ inline std::vector<std::pair<const char*, std::string>> Rows(const Info& info, T
         {"Display", info.display},
         {"Output resolution", info.output},
         {"Render resolution", info.render},
-        {"Upscaler", info.upscaler},
+        {"Upscaler", info.upscaler == "off" ? std::string(tr("Off")) : info.upscaler},
         {"Renderer", info.renderer},
         {"HDR", info.hdr < 0 ? std::string() : tr(info.hdr ? "On" : "Off")},
         {"Game", info.game},
