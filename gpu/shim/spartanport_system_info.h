@@ -20,6 +20,7 @@ namespace SpartanSystemInfo {
 
 struct Info {
     std::string port, cpu, os, gpu, driver, vulkan, display, output, render, upscaler, renderer, game;
+    std::string started; ///< local start time, "2026-12-13 09:40:12 -0300"
     unsigned cores = 0, threads = 0;
     double ram_gb = -1.0, vram_gb = -1.0;
     int hdr = -1; ///< -1 unknown, 0 off, 1 on
@@ -108,7 +109,7 @@ inline std::string Header(const Info& info) {
     const auto v = [](const std::string& text) { return text.empty() ? std::string("unavailable") : text; };
     const std::string cores = CoresText(info, Same);
     std::string out;
-    out += "System: port " + v(info.port) + "\n";
+    out += "System: port " + v(info.port) + (info.started.empty() ? "" : ", started " + info.started) + "\n";
     out += "System: CPU " + v(info.cpu) + (cores.empty() ? "" : " (" + cores + ")") + ", RAM " + v(Gb(info.ram_gb)) +
            "\n";
     out += "System: OS " + v(info.os) + "\n";
@@ -152,6 +153,17 @@ inline std::string RedactUser(std::string text, std::string_view user) {
         text = out + text.substr(from);
     }
     return text;
+}
+
+/// The name RedactUser hides: the last part of `userprofile` (USERPROFILE), which can differ from
+/// `username` (USERNAME) after an account rename; `username` when there is no profile.
+inline std::string ProfileUser(std::string_view userprofile, std::string_view username) {
+    while (!userprofile.empty() && (userprofile.back() == '\\' || userprofile.back() == '/')) {
+        userprofile.remove_suffix(1);
+    }
+    const size_t slash = userprofile.find_last_of("\\/");
+    const std::string_view leaf = slash == std::string_view::npos ? userprofile : userprofile.substr(slash + 1);
+    return std::string(leaf.empty() ? username : leaf);
 }
 
 /// The settings file on one line: "key=value" pairs, trimmed; comments and blank lines left out.
@@ -206,7 +218,7 @@ const Info& Collect(const Vulkan::Instance& instance, bool hdr, const std::strin
 const Info& Get();
 /// spartanport.ini as it is now, on one line (IniLine).
 std::string SettingsLine();
-/// The Windows user name (USERNAME), for RedactUser.
+/// The Windows user name (ProfileUser of USERPROFILE and USERNAME), for RedactUser.
 std::string UserName();
 
 } // namespace SpartanSystemInfo

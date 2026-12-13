@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -182,6 +183,12 @@ const Info& Collect(const Vulkan::Instance& instance, bool hdr, const std::strin
         return info;
     }
     collected = true;
+    const std::time_t now = std::time(nullptr);
+    char started[40];
+    if (const std::tm* local = std::localtime(&now);
+        local && std::strftime(started, sizeof(started), "%Y-%m-%d %H:%M:%S %z", local)) {
+        info.started = started;
+    }
     info.port = std::string(SPARTAN_PORT_VERSION) + (*SPARTAN_COMMIT ? " (" SPARTAN_COMMIT ")" : "");
     info.cpu = Cpu();
     info.cores = PhysicalCores();
@@ -227,7 +234,7 @@ std::string SettingsLine() {
 }
 
 std::string UserName() {
-    return Env("USERNAME").empty() ? Env("USER") : Env("USERNAME");
+    return ProfileUser(Env("USERPROFILE"), Env("USERNAME").empty() ? Env("USER") : Env("USERNAME"));
 }
 
 } // namespace SpartanSystemInfo

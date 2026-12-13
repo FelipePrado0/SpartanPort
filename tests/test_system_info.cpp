@@ -74,6 +74,10 @@ int main() {
     assert(header.find("System: render 2646x1108, output 3440x1440, upscaler FSR 3.1, renderer Emulated (Vulkan), "
                        "HDR off\n") != std::string::npos);
     assert(header.back() == '\n');
+    assert(header.find("System: started") == std::string::npos); // no start time read: no line
+    info.started = "2026-12-13 09:40:12 -0300";
+    assert(I::Header(info).find("System: port 3.3.0 (264eaebf8), started 2026-12-13 09:40:12 -0300\n") == 0);
+    info.started.clear();
 
     // A value that cannot be read is \"unavailable\" (translated in the menu), never a crash or a blank.
     I::Info empty;
@@ -96,6 +100,10 @@ int main() {
     assert(I::RedactUser("/home/felip/.local", "felip") == "/home/<user>/.local");
     assert(I::RedactUser("felip plays", "felip") == "felip plays");
     assert(I::RedactUser("C:\\Users\\felip", "") == "C:\\Users\\felip");
+    // The name to hide is the profile folder's (it can differ from USERNAME after a rename).
+    assert(I::ProfileUser("C:\\Users\\Felipe Prado", "felip") == "Felipe Prado");
+    assert(I::ProfileUser("C:/Users/felip/", "x") == "felip");
+    assert(I::ProfileUser("", "felip") == "felip");
 
     // The active spartanport.ini on one line; comments and blank lines left out.
     assert(I::IniLine("# c\r\nfov=90\r\n\r\n; x\nhdr=0\n  vsync = 1 \n") == "fov=90 hdr=0 vsync=1");
