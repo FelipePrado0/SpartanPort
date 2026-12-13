@@ -43,6 +43,7 @@ use crate::core::env::Lookup;
 use crate::core::fs::atomic_write;
 use crate::core::python::python_json;
 use crate::runner::glyphs::{entries, Entry};
+use crate::runner::hud_layout::{self, Layout};
 
 /// Of the patch: a change rebuilds the cached copy.
 pub const VERSION: u32 = 29;
@@ -3289,13 +3290,16 @@ fn mtime_ns(meta: &std::fs::Metadata) -> io::Result<i64> {
 /// The patched copy of `source` (the game's own `R_UI.WAD` when `None`, else another patched copy)
 /// for the runner to mount; `None` when there is no source or the script is not the one this patch
 /// knows (said on `log`). The copy in `out/pause_menu` is kept until the source or the language
-/// changes; `stamp.json` records them as the Python's `json.dumps` does.
+/// changes; `stamp.json` records them as the Python's `json.dumps` does. The combat HUD's `layout`
+/// (`hud_layout`) goes in first, on the source's bytes, and only when every piece of it is found;
+/// its Log line is kept beside the copy and said at every start.
 pub fn build(
     game: &Path,
     out: &Path,
     source: Option<&Path>,
     language: Option<&str>,
     env: Lookup,
+    layout: &Layout,
     log: &mut dyn FnMut(String),
 ) -> Result<Option<PathBuf>, MenuError> {
     let source = match source.filter(|source| !source.as_os_str().is_empty()) {
@@ -3309,14 +3313,21 @@ pub fn build(
     }
     let label = resolve_label(language, env);
     let meta = std::fs::metadata(&source)?;
-    let stamp = python_json(&serde_json::json!([
+    let mut stamp = serde_json::json!([
         VERSION,
         python_path(&source),
         meta.len(),
         mtime_ns(&meta)?,
         label.key
-    ]))?;
+    ]);
+    if !layout.is_neutral() {
+        if let Some(parts) = stamp.as_array_mut() {
+            parts.push(layout.key().into());
+        }
+    }
+    let stamp = python_json(&stamp)?;
     let stamp_file = target.join("stamp.json");
+    let layout_file = target.join("hud_layout.txt");
     if std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
         let _ = std::fs::remove_dir_all(&target);
         // As the Python's mkdir(parents=True): a folder that could not be removed is an error.
@@ -3324,7 +3335,19 @@ pub fn build(
             std::fs::create_dir_all(parent)?;
         }
         std::fs::create_dir(&target)?;
-        let data = match patch(&std::fs::read(&source)?, Some(label.key), env) {
+        let mut original = std::fs::read(&source)?;
+        if !layout.is_neutral() {
+            let mut moved = original.clone();
+            let report = hud_layout::apply(&mut moved, layout);
+            let mut line = report.line(layout);
+            if report.complete() {
+                original = moved;
+            } else {
+                line.push_str("; not this game's R_UI.WAD, the HUD keeps the 16:9 layout");
+            }
+            atomic_write(&layout_file, line.as_bytes())?;
+        }
+        let data = match patch(&original, Some(label.key), env) {
             Ok(data) => data,
             Err(MenuError::Script(error)) => {
                 log(format!("Pause menu: {error}; no Exit to Desktop row"));
@@ -3337,6 +3360,9 @@ pub fn build(
     }
     if !copy.is_file() {
         return Ok(None);
+    }
+    if let Ok(line) = std::fs::read_to_string(&layout_file) {
+        log(line);
     }
     Ok(Some(copy))
 }
@@ -3457,6 +3483,7 @@ mod tests {
             Some(&source),
             None,
             &no_env,
+            &Layout::neutral(),
             &mut |line| log.push(line),
         );
         assert_eq!(made.unwrap(), None);
@@ -3543,6 +3570,7 @@ mod tests {
             Some(&source),
             Some("ja"),
             &no_env,
+            &Layout::neutral(),
             &mut |_| {},
         );
         assert_eq!(made.unwrap(), None);
@@ -3561,6 +3589,7 @@ mod tests {
             Some(&source),
             None,
             &japanese,
+            &Layout::neutral(),
             &mut |_| {},
         );
         assert_eq!(made.unwrap(), None);
@@ -3572,6 +3601,7 @@ mod tests {
             Some(&source),
             None,
             &english,
+            &Layout::neutral(),
             &mut |_| {},
         );
         assert!(made.unwrap().is_some());
@@ -3589,6 +3619,7 @@ mod tests {
             Some(&source),
             Some("EN "),
             &no_env,
+            &Layout::neutral(),
             &mut |line| log.push(line),
         );
         let copy = dir.path().join("pause_menu").join("R_UI.WAD");
@@ -4500,6 +4531,7 @@ mod tests {
             Some(&source),
             Some("en"),
             &no_env,
+            &Layout::neutral(),
             &mut |line| log.push(line),
         );
         assert_eq!(made.unwrap(), None);

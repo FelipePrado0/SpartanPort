@@ -629,9 +629,16 @@ fn real_menu_wad_matches_python() {
             })
             .unwrap_or_default();
         let mut log = Vec::new();
-        let args = pause_menu_args(&game, &rust, &mounts, language, &|_| None, &mut |line| {
-            log.push(line)
-        });
+        let neutral = spartanport_launcher::runner::hud_layout::Layout::neutral();
+        let args = pause_menu_args(
+            &game,
+            &rust,
+            &mounts,
+            language,
+            &|_| None,
+            &neutral,
+            &mut |line| log.push(line),
+        );
         assert!(log.is_empty(), "{case}: {log:?}");
         let copy = rust.join("pause_menu").join("R_UI.WAD");
         assert_eq!(
@@ -943,6 +950,29 @@ fn real_menu_marks_only_the_combat_hud_camera() {
         let at = find(&m.data, other).unwrap();
         assert_eq!(m.data[at + 0x1b0..at + 0x1b4], 32.0f32.to_le_bytes());
     }
+}
+
+#[test]
+fn real_hud_layout_finds_every_piece_and_the_pause_menu_still_patches() {
+    use spartanport_launcher::runner::hud_layout::{apply, Layout};
+    let Some(m) = menu() else {
+        return;
+    };
+    let mut data = m.original.clone();
+    let report = apply(&mut data, &Layout::new(3440, 1440));
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.flash_vertices, 12);
+    // The meters' frame keeps its 16:9 distance from the left edge (k = 1.34375 at 3440x1440).
+    let at = find(&data, b"goblmainmeter\0").unwrap();
+    let x = f32::from_le_bytes(data[at + 0x9c..at + 0xa0].try_into().unwrap());
+    assert!(
+        (x - (f32::from_bits(0xc143_a090) - 16.0 * 0.34375)).abs() < 1e-4,
+        "{x}"
+    );
+    pause_menu::patch(&data, Some("en"), &|_| None).unwrap();
+    let mut same = m.original.clone();
+    apply(&mut same, &Layout::new(1920, 1080));
+    assert!(same == m.original);
 }
 
 #[test]

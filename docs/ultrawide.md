@@ -37,9 +37,9 @@ Every size but 1440x1080, 2048x1536 and 2560x1920 was tested in game: on an RX 6
 
 They come from the game, which is built for 16:9, and are already known; they will be fixed soon:
 
-- **Menus**: the darkened background covers only the middle 16:9 area, so the sides stay lighter, and on the
-  start menu Kratos is half covered by the fade.
-- **QTE prompts and some HUD elements** keep a 16:9 layout.
+- **Start menu**: its darkened background covers only the middle 16:9 area, so the sides stay lighter, and
+  Kratos is half covered by the fade. The pause, options and Power Up backgrounds reach the sides.
+- **Portrait and other sizes taller than 16:9**: the HUD keeps its 16:9 layout in the middle.
 - The sides can **flash black for a moment** in the transition from a camera sequence back to gameplay.
 - **Startup logo screens** are stretched to the whole screen.
 - **Pre-rendered videos** (cutscenes, intros) keep their native 16:9 size, with black bars at the sides.
@@ -64,8 +64,13 @@ What you get:
   rest of the screen (at 16:9 there is no rest), so the last game frame used to stay in the bars. While the
   video decoder hands out pictures, the presenter now draws everything outside that picture black
   (`video_core/renderer_vulkan/movie_bars.h`; render sizes within 1% of 16:9 are left alone).
-- **Menus are 16:9.** The game fits its menus and HUD to a 16:9 area in the middle, so the darkened
-  background of a menu does not reach the sides (the top and bottom at 16:10).
+- **The HUD sits at the screen's edges.** Meters, weapon icons, orb, god and hit counters, the tutorial box
+  and the side and paired QTE prompts keep their 16:9 distance from the edges (centred prompts stay
+  centred), and the pause, options and Power Up backgrounds and the HUD's fades reach the sides. The
+  launcher moves them in its copy of `R_UI.WAD`, by record name and original value
+  (`launcher-rust/src/runner/hud_layout.rs`; the Log says `HUD layout: 79/79 anchors, ...`); a WAD where
+  anything does not match is left as the game's. The menus themselves stay 16:9 in the middle (the top and
+  bottom at 16:10).
 - At 32:9 the field of view is multiplied by 2 horizontally. It is rectilinear, so objects at the very
   edges look stretched, as in any game with a very wide field of view.
 

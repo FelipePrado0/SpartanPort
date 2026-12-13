@@ -7,6 +7,7 @@ pub mod game_update;
 pub mod glyphs;
 pub mod guest_memory;
 pub mod host;
+pub mod hud_layout;
 pub mod isa_rewrite;
 pub mod link_libc;
 pub mod link_modules;
@@ -584,7 +585,12 @@ impl<'a> Runner<'a> {
             chosen.min(engine_fps)
         ));
         // 13. The controller glyphs and the pause menu's Exit to Desktop row.
-        let mount_args = self.mounts(&plan, &probe_text, &game);
+        // The combat HUD at the screen's edges past 16:9, for the size the game renders.
+        let hud = crate::core::options::resolution_size(&graphics.options.render_resolution)
+            .map_or_else(hud_layout::Layout::neutral, |(w, h)| {
+                hud_layout::Layout::new(w, h)
+            });
+        let mount_args = self.mounts(&plan, &probe_text, &game, &hud);
         if self.host.interrupted() {
             return INTERRUPTED;
         }
@@ -828,7 +834,13 @@ impl<'a> Runner<'a> {
     /// switch attacks' tutorial texts; sets `SPARTAN_GLYPHS` (the in-game menu names the buttons the
     /// same way). Failures only reach the output: the game then keeps its own icons, starts without
     /// the row, or keeps its tutorial texts.
-    fn mounts(&mut self, plan: &RunPlan, probe: &str, game: &Path) -> Vec<String> {
+    fn mounts(
+        &mut self,
+        plan: &RunPlan,
+        probe: &str,
+        game: &Path,
+        layout: &hud_layout::Layout,
+    ) -> Vec<String> {
         let (port, out) = (&plan.port, &plan.out);
         let assets = glyphs::Assets::in_port(port);
         let (glyph_args, style) = {
@@ -859,6 +871,7 @@ impl<'a> Runner<'a> {
             &glyph_args,
             plan.language.as_deref(),
             &lookup,
+            layout,
             &mut |line| say(log, &line),
         );
         let text_args = switch_text_mounts(env, game, out, &mut |line| say(log, &line));
@@ -1075,6 +1088,7 @@ pub fn pause_menu_args(
     mounts: &[String],
     language: Option<&str>,
     env: Lookup,
+    layout: &hud_layout::Layout,
     log: &mut dyn FnMut(String),
 ) -> Vec<String> {
     let guest = format!("/app0/{}=", pause_menu::WAD);
@@ -1082,7 +1096,7 @@ pub fn pause_menu_args(
         .iter()
         .find_map(|part| part.strip_prefix(guest.as_str()))
         .map(Path::new);
-    match pause_menu::build(game, out, source, language, env, log) {
+    match pause_menu::build(game, out, source, language, env, layout, log) {
         Ok(made) => made
             .into_iter()
             .flat_map(|path| ["--pause-menu".to_string(), pause_menu::python_path(&path)])
@@ -1549,9 +1563,16 @@ mod tests {
     /// What `pause_menu_args` returned and the Log lines.
     fn menu_args(game: &Path, out: &Path, mounts: &[String]) -> (Vec<String>, Vec<String>) {
         let mut log = Vec::new();
-        let args = pause_menu_args(game, out, mounts, Some("en"), &|_| None, &mut |line| {
-            log.push(line)
-        });
+        let neutral = hud_layout::Layout::neutral();
+        let args = pause_menu_args(
+            game,
+            out,
+            mounts,
+            Some("en"),
+            &|_| None,
+            &neutral,
+            &mut |line| log.push(line),
+        );
         (args, log)
     }
 
