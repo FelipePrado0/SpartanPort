@@ -342,7 +342,7 @@ fn play_runs_the_fake_game_and_shows_its_lines_then_the_exit() {
     );
     // The advice opened the Log page (2.7.0); Esc brings the Home back, where PLAY is back with
     // the hint under the settings line.
-    assert_eq!(state.page, Page::Log);
+    assert_eq!(state.page, Page::Support);
     send(&mut state, Message::CloseDrawer);
     assert!(idle(&state));
     assert!(state.status.is_empty());
@@ -493,7 +493,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
             hint: Some(ExitHint::GuestMemory),
         })),
     );
-    assert_eq!(state.page, Page::Log);
+    assert_eq!(state.page, Page::Support);
     let text = state.log.text();
     assert!(
         text.contains("The game exited (code 21).\nWindows could not reserve"),
@@ -519,7 +519,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
     );
     assert!(state.visible);
     assert!(!play::exit_after_game(&state));
-    assert_eq!(state.page, Page::Log);
+    assert_eq!(state.page, Page::Support);
 
     // test_clean_exit_destroys_root_when_hidden_for_game: nothing shows the window again.
     send(&mut state, Message::Play);

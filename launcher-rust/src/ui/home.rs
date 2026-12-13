@@ -701,9 +701,17 @@ pub fn top_right(state: &State, version: bool) -> Element<'_, Message> {
     let buttons = if !version {
         row![language]
     } else if state.rtl {
-        row![language, version_menu::button_view(state)]
+        row![
+            language,
+            version_menu::button_view(state),
+            community_links(state)
+        ]
     } else {
-        row![version_menu::button_view(state), language]
+        row![
+            community_links(state),
+            version_menu::button_view(state),
+            language
+        ]
     };
     container(buttons.spacing(8).wrap())
         .width(Fill)
@@ -719,6 +727,25 @@ pub fn top_right(state: &State, version: bool) -> Element<'_, Message> {
             state.rtl,
         ))
         .into()
+}
+
+/// Small Discord and GitHub buttons (spec 3.3.0 item 10), faded and off as the other corner
+/// buttons behind a wide drawer.
+fn community_links(state: &State) -> Element<'_, Message> {
+    let enabled = home_interactive_enabled(state);
+    let opacity = home_interactive_opacity(state);
+    let link = |label: &'static str, url: &str| {
+        button(text(label).size(12))
+            .padding([3, 10])
+            .style(move |theme, status| faded_button(button_flat(theme, status), opacity))
+            .on_press_maybe(enabled.then(|| Message::OpenUrl(url.to_string())))
+    };
+    row![
+        link("Discord", crate::ui::pages::support::DISCORD),
+        link("GitHub", crate::ui::pages::support::GITHUB),
+    ]
+    .spacing(8)
+    .into()
 }
 
 /// The monogram in the top corner, drawn once the splash is gone.

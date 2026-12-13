@@ -36,6 +36,7 @@ use crate::ui::home::{self, HomeFacts};
 use crate::ui::hover_menu::HoverMenu;
 use crate::ui::lang_menu::{self, LangMenu, LangMessage};
 use crate::ui::pages::advanced;
+use crate::ui::pages::cheats;
 use crate::ui::pages::control_center::{self, LivePad};
 use crate::ui::pages::controls::{self, ControlsMessage, ControlsView};
 use crate::ui::pages::game::{self, BackupMessage, PatchesView};
@@ -100,6 +101,10 @@ pub struct State {
     /// The program PLAY starts with `--run`; `None` is this program (tests name a copy in a port).
     pub launcher_exe: Option<PathBuf>,
     pub log: LogBuffer,
+    /// Which lines of the log the Support page shows; not saved.
+    pub log_filter: log::LogFilter,
+    /// The folded groups the user opened (`Message::Fold`); every fold starts closed.
+    pub folds: std::collections::BTreeSet<&'static str>,
     pub gpus: Vec<GpuRow>,
     /// The Aspect ratio filter of the Performance page: not saved, it follows the render resolution.
     pub aspect: String,
@@ -147,7 +152,7 @@ pub struct State {
     pub settings_file: SettingsFile,
     /// The first-run setup while it is open; `None` on every other start.
     pub setup: Option<SetupState>,
-    /// What the Linux options of the Advanced page can use, probed once at the start.
+    /// What the Linux options of the Launcher page can use, probed once at the start.
     pub linux_tools: LinuxTools,
     pub fire: Fire,
     /// Whether the window is shown; `close_on_play` hides it while the game runs.
@@ -226,6 +231,8 @@ impl State {
             launch_command: None,
             launcher_exe: None,
             log: LogBuffer::new(MAX_LOG_LINES),
+            log_filter: log::LogFilter::default(),
+            folds: Default::default(),
             gpus: Vec::new(),
             // What a render resolution without an aspect shows; the start's read below sets the
             // aspect of the saved one.
@@ -297,7 +304,7 @@ pub enum Message {
     Browsed(String, Option<PathBuf>),
     /// A game patch check box of the Game page.
     PatchToggled(String, bool),
-    /// Turn off all cheats (Game page): every cheat off, every multiplier 1x (#1135).
+    /// Turn off all cheats (Cheats page): every cheat off, every multiplier 1x (#1135).
     CheatsOff,
     /// The trophy notification sound of the Game page (#1243).
     TrophySound(TrophySound),
@@ -306,6 +313,8 @@ pub enum Message {
     MonitorsListed(Vec<Display>),
     /// Opens a file or folder with the desktop's program for it.
     OpenPath(PathBuf),
+    /// A web page, in the browser (the Support page's links).
+    OpenUrl(String),
     /// Makes the folder when it is missing, then opens it (Python `open_path`).
     OpenFolder(PathBuf),
     /// Saves, then opens `spartanport.ini` (Python `open_path` of an `.ini`).
@@ -338,6 +347,8 @@ pub enum Message {
     Trophies(TrophiesMessage),
     Mods(ModsMessage),
     Log(LogMessage),
+    /// Opens or closes the folded group with this id (a section heading that folds its rows).
+    Fold(&'static str),
     Controls(ControlsMessage),
     Mapper(MapperMessage),
     DesktopShortcut,
@@ -346,7 +357,7 @@ pub enum Message {
     AddToSteam,
     /// The Steam bridge finished: the dialog text.
     SteamDone(Result<String, String>),
-    /// Delete shader cache (Performance) and Clear shader cache (Advanced): the size is read first.
+    /// Delete shader cache (Performance) and Clear shader cache (Support): the size is read first.
     ClearShaderCache,
     /// The bytes the shader cache holds: none says so, any asks before deleting.
     ShaderCacheSized(u64),
@@ -354,12 +365,18 @@ pub enum Message {
     ClearShaderCacheConfirmed,
     /// Done, or the cache folder that would not go.
     ShaderCacheCleared(Result<(), String>),
-    /// Export recorded shaders (Advanced): the save dialog opens.
+    /// Export recorded shaders (Support): the save dialog opens.
     ExportShaders,
     /// The file the dialog chose; none when cancelled.
     ShaderExportPicked(Option<PathBuf>),
     /// The file and how many recorded files went in (0: nothing recorded), or why not.
     ShadersExported(PathBuf, Result<usize, String>),
+    /// Export logs (Support): the save dialog opens.
+    ExportLogs,
+    /// The file the dialog chose; none when cancelled.
+    LogsExportPicked(Option<PathBuf>),
+    /// The file and how many logs went in (0: none yet), or why not.
+    LogsExported(PathBuf, Result<usize, String>),
     Noop,
 }
 
@@ -529,6 +546,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             })
             .map(|()| Message::Noop);
         }
+        Message::OpenUrl(url) => {
+            return blocking(move || {
+                let _ = crate::core::desktop::open_url(&url);
+            })
+            .map(|()| Message::Noop);
+        }
         // Task 21 filled Modal(Dismiss)
         Message::Modal(ModalMessage::Dismiss) => state.modal = None,
         Message::Browse(key) => return browse(state, key),
@@ -544,7 +567,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::Browsed(_, None) => {}
         Message::PatchToggled(name, on) => game::patch_toggled(state, &name, on),
         Message::Backup(message) => return game::backup_update(state, message),
-        Message::CheatsOff => return game::cheats_off(state),
+        Message::CheatsOff => return cheats::cheats_off(state),
         Message::TrophySound(sound) => state.trophy_sound = sound,
         Message::WindowFocused(focused) => {
             state.focused = focused;
@@ -587,6 +610,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::Trophies(message) => return trophies::update(state, message),
         Message::Mods(message) => return mods::update(state, message),
         Message::Log(message) => return log::update(state, message),
+        Message::Fold(id) => {
+            if !state.folds.remove(id) {
+                state.folds.insert(id);
+            }
+        }
         Message::Controls(message) => return controls::update(state, message),
         Message::Mapper(message) => return mapper::update(state, message),
         message @ (Message::DesktopShortcut
@@ -599,7 +627,10 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         | Message::ShaderCacheCleared(_)
         | Message::ExportShaders
         | Message::ShaderExportPicked(_)
-        | Message::ShadersExported(..)) => return advanced::update(state, message),
+        | Message::ShadersExported(..)
+        | Message::ExportLogs
+        | Message::LogsExportPicked(_)
+        | Message::LogsExported(..)) => return advanced::update(state, message),
         Message::OpenFolder(folder) => {
             // As the Python's `mkdir`: Explorer would open Documents instead, and `xdg-open`
             // would fail without a word. A folder that cannot be made is opened all the same.
@@ -844,7 +875,7 @@ pub fn version_label(installed: &ReleaseId, windows: bool) -> String {
 /// The id of the red line along the bar's top edge.
 pub const BAR_EDGE_ID: &str = "bar-edge";
 
-/// The bottom bar: the red line on top (mockup `#bar` border-top), the nine tabs and the version.
+/// The bottom bar: the red line on top (mockup `#bar` border-top), the ten tabs and the version.
 fn bar(state: &State) -> Element<'_, Message> {
     let tabs = Page::ALL
         .into_iter()

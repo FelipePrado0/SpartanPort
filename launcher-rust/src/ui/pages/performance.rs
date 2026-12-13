@@ -21,11 +21,14 @@ use crate::core::patches::resolution_names;
 use crate::ui::app::{Message, State};
 use crate::ui::theme;
 use crate::ui::widgets::{
-    checkbox, choice_pairs, min_width, row, section, select_pairs, slider, SELECT_MIN, SELECT_TEXT,
+    checkbox, choice_pairs, fold, min_width, row, section, select_pairs, slider, SELECT_MIN,
+    SELECT_TEXT,
 };
 
 /// Suffix of the labels of the sizes a mod adds.
 const MOD_SUFFIX: &str = " (mod)";
+/// The fold of the less used shader rows (`Message::Fold`, spec 3.3.0 item 10).
+pub const SHADERS_FOLD: &str = "performance-shaders";
 
 pub const NO_MSAA_HINT: &str = "The game's 2-sample depth buffer, read as a texture by its lighting. AMD's and Intel's Windows drivers read it wrong and the lighting shows black lines, so Automatic turns multisampling off on those cards (Radeon, Arc) and keeps it on elsewhere (NVIDIA). Off and On force the choice on any card.";
 
@@ -292,8 +295,8 @@ fn select_from<'a>(rows: &[SelectRow], key: &str) -> Element<'a, Message> {
 pub fn view(state: &State) -> Element<'_, Message> {
     let lang = state.lang.as_str();
     let hint = |english: &str| tr(lang, english);
-    // A row that needs a new start of the game carries a small `restart` note.
-    let restart = |english: &str| format!("{}  ·  {}", tr(lang, english), tr(lang, "restart"));
+    // A row that needs a new start of the game carries the restart mark.
+    let restart = |english: &str| crate::ui::widgets::row::restart(lang, english);
 
     let aspect = min_width(
         SELECT_MIN,
@@ -309,6 +312,61 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let selects = rows(state, lang);
     let pick = |key: &str| select_from(&selects, key);
 
+    // Spec 3.3.0 item 10: the less used shader rows wait under a fold.
+    let shaders_open = state.folds.contains(SHADERS_FOLD);
+    let more_shaders: Element<'_, Message> = if shaders_open {
+        column![
+                checkbox(
+                    state.rtl,
+                    "disk_shaders",
+                    &restart("Reuse compiled shaders from disk"),
+                    state.store.flag("disk_shaders"),
+                    Some(&hint(
+                        "Shaders compiled in earlier sessions load from the shader cache instead of compiling again, so objects no longer appear a few frames late after starting or loading a save, and the cache is not rewritten every session (antivirus scans each written file). The first launch with it on rebuilds the cache once. Switch it off if an object, effect or color looks wrong only after a restart and is fine on the first run of a new cache."
+                    )),
+                ),
+                checkbox(
+                    state.rtl,
+                    "shader_prefetch",
+                    &restart("Read the shader cache into memory at start"),
+                    state.store.flag("shader_prefetch"),
+                    Some(&hint(
+                        "A background thread reads the saved shaders into memory while the game starts; a note in the lower right corner shows the progress. Loading a shader then does not hold up a frame. Needs the option above. Switch it off on a slow hard drive or with little free RAM if the first minute stutters more or the game starts slower."
+                    )),
+                ),
+                checkbox(
+                    state.rtl,
+                    "shader_prefetch_wait",
+                    &restart("Read the shader cache before the game starts"),
+                    state.store.flag("shader_prefetch_wait"),
+                    Some(&hint(
+                        "Recommended on a hard disk (HDD): the loading screen waits until the saved shaders are read, so the disk does not serve the read and the game at once and the game does not stutter. Esc or Circle starts the game earlier. After a PC restart the read can take several minutes. Needs the option above."
+                    )),
+                ),
+                checkbox(
+                    state.rtl,
+                    "shader_notes",
+                    &restart("Show shader notes in the corner"),
+                    state.store.flag("shader_notes"),
+                    Some(&hint(
+                        "A note in the lower right corner shows the shader cache being read at start and the shaders being compiled, so a short stutter has a visible reason. Switch it off to keep the screen clean."
+                    )),
+                ),
+                checkbox(
+                    state.rtl,
+                    "parallel_warmup",
+                    &tr(lang, "Fast shader cache loading (parallel)"),
+                    state.store.flag("parallel_warmup"),
+                    Some(&hint(
+                        "Loading screen only: builds the cached pipelines on several CPU threads."
+                    )),
+                ),
+        ]
+        .spacing(2)
+        .into()
+    } else {
+        column![].into()
+    };
     column![
         section(state.rtl, &tr(lang, "Frame rate")),
         row(
@@ -342,6 +400,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
                 "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during the Cronos blade pull, then goes back to the engine frame rate."
             )),
         ),
+        section(state.rtl, &tr(lang, "Resolution")),
         row(
             state.rtl,
             &tr(lang, "Aspect ratio"),
@@ -386,47 +445,11 @@ pub fn view(state: &State) -> Element<'_, Message> {
         ),
         checkbox(
             state.rtl,
-            "disk_shaders",
-            &restart("Reuse compiled shaders from disk"),
-            state.store.flag("disk_shaders"),
-            Some(&hint(
-                "Shaders compiled in earlier sessions load from the shader cache instead of compiling again, so objects no longer appear a few frames late after starting or loading a save, and the cache is not rewritten every session (antivirus scans each written file). The first launch with it on rebuilds the cache once. Switch it off if an object, effect or color looks wrong only after a restart and is fine on the first run of a new cache."
-            )),
-        ),
-        checkbox(
-            state.rtl,
             "shader_precompile",
             &restart("Prepare all shaders on first start"),
             state.store.flag("shader_precompile"),
             Some(&hint(
                 "Compiles the shipped shader list before the game runs, on the first launch or after a driver update, so new areas stutter less. Esc or Circle skips it. Switch it off to start the game immediately without waiting."
-            )),
-        ),
-        checkbox(
-            state.rtl,
-            "shader_prefetch",
-            &restart("Read the shader cache into memory at start"),
-            state.store.flag("shader_prefetch"),
-            Some(&hint(
-                "A background thread reads the saved shaders into memory while the game starts; a note in the lower right corner shows the progress. Loading a shader then does not hold up a frame. Needs the option above. Switch it off on a slow hard drive or with little free RAM if the first minute stutters more or the game starts slower."
-            )),
-        ),
-        checkbox(
-            state.rtl,
-            "shader_prefetch_wait",
-            &restart("Read the shader cache before the game starts"),
-            state.store.flag("shader_prefetch_wait"),
-            Some(&hint(
-                "Recommended on a hard disk (HDD): the loading screen waits until the saved shaders are read, so the disk does not serve the read and the game at once and the game does not stutter. Esc or Circle starts the game earlier. After a PC restart the read can take several minutes. Needs the option above."
-            )),
-        ),
-        checkbox(
-            state.rtl,
-            "shader_notes",
-            &restart("Show shader notes in the corner"),
-            state.store.flag("shader_notes"),
-            Some(&hint(
-                "A note in the lower right corner shows the shader cache being read at start and the shaders being compiled, so a short stutter has a visible reason. Switch it off to keep the screen clean."
             )),
         ),
         row(
@@ -437,15 +460,13 @@ pub fn view(state: &State) -> Element<'_, Message> {
                 "Deletes the saved shaders and pipelines of this saves folder. Use it if graphics look wrong after an update or the cache grew too big; the next start compiles everything again."
             )),
         ),
-        checkbox(
+        fold(
             state.rtl,
-            "parallel_warmup",
-            &tr(lang, "Fast shader cache loading (parallel)"),
-            state.store.flag("parallel_warmup"),
-            Some(&hint(
-                "Loading screen only: builds the cached pipelines on several CPU threads."
-            )),
+            &tr(lang, "More shader options"),
+            SHADERS_FOLD,
+            shaders_open,
         ),
+        more_shaders,
         section(state.rtl, &tr(lang, "GPU data")),
         row(
             state.rtl,

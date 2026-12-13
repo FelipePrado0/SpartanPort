@@ -1,5 +1,5 @@
-//! The Log page: the game's output over the drawer background, with Copy, Clear and a shortcut
-//! to `last_run.log`.
+//! The log of the Support page: the game's output over the drawer background, with Copy, Clear
+//! and a shortcut to `last_run.log`.
 
 use iced::widget::operation::{snap_to, RelativeOffset};
 use iced::widget::scrollable::{Direction, Scrollbar};
@@ -17,10 +17,36 @@ pub enum LogMessage {
     Copy,
     Clear,
     OpenLastRun,
+    Filter(LogFilter),
+}
+
+/// Which lines the log shows (spec 3.3.0 item 10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LogFilter {
+    #[default]
+    All,
+    Errors,
+    Warnings,
+}
+
+impl LogFilter {
+    pub const ALL: [LogFilter; 3] = [LogFilter::All, LogFilter::Errors, LogFilter::Warnings];
+
+    /// The English button label, which is also the translation key.
+    pub fn english(self) -> &'static str {
+        match self {
+            LogFilter::All => "All lines",
+            LogFilter::Errors => "Errors",
+            LogFilter::Warnings => "Warnings",
+        }
+    }
 }
 
 /// The id of the red line between the buttons and the log (mockup `#logbox` border-top).
 pub const SEPARATOR_ID: &str = "log-separator";
+
+/// The log's height on the Support page, which scrolls around it.
+pub const LOG_HEIGHT: f32 = 420.0;
 
 /// The id the log body is scrolled by.
 pub fn scroll_id() -> Id {
@@ -65,41 +91,83 @@ fn flat<'a>(label: String, message: Option<LogMessage>) -> Element<'a, Message> 
     b.into()
 }
 
+/// The log's text with only the lines `filter` keeps.
+pub fn shown_text(state: &State) -> String {
+    let wanted: &[&str] = match state.log_filter {
+        LogFilter::All => return state.log.text(),
+        LogFilter::Errors => &["error", "fail", "fault", "stop:", "assert", "panic"],
+        LogFilter::Warnings => &["warn"],
+    };
+    state
+        .log
+        .lines()
+        .filter(|line| {
+            let line = line.to_lowercase();
+            wanted.iter().any(|word| line.contains(word))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn view(state: &State) -> Element<'_, Message> {
     let lang = state.lang.as_str();
     let has_text = !state.log.is_empty();
     let on = |message| has_text.then_some(message);
-    let header = row![
+    let mut header = row![
         flat(tr(lang, "Copy"), on(LogMessage::Copy)),
         flat(tr(lang, "Clear"), on(LogMessage::Clear)),
         flat(tr(lang, "Open last_run.log"), Some(LogMessage::OpenLastRun)),
-        text(tr_fmt(lang, "{} lines kept", &[&kept_lines()])).style(theme::text_muted),
     ]
     .spacing(6)
     .align_y(Center);
+    // The chosen filter is the red one without a press (spec 3.3.0 item 10).
+    for filter in LogFilter::ALL {
+        let chosen = state.log_filter == filter;
+        let mut pick = button(text(tr(lang, filter.english()))).style(move |theme, status| {
+            let mut style = theme::button_flat(theme, status);
+            if chosen {
+                style.text_color = theme::palette::RED_HI;
+            }
+            style
+        });
+        if !chosen {
+            pick = pick.on_press(Message::Log(LogMessage::Filter(filter)));
+        }
+        header = header.push(pick);
+    }
+    let header =
+        header.push(text(tr_fmt(lang, "{} lines kept", &[&kept_lines()])).style(theme::text_muted));
     // No dark box (spec L2): the drawer's panel shows through.
-    let body = scrollable(text(state.log.text()).font(MONO_FONT).size(12))
+    let body = scrollable(text(shown_text(state)).font(MONO_FONT).size(12))
         .id(scroll_id())
         .direction(Direction::Both {
             vertical: Scrollbar::default(),
             horizontal: Scrollbar::default(),
         })
         .width(iced::Fill)
-        .height(iced::Fill);
+        .height(LOG_HEIGHT);
     // Mockup: 12 px from the buttons to the line and from the line to the text.
-    column![header, hairline(SEPARATOR_ID), body]
-        .spacing(12)
-        .into()
+    column![
+        header.wrap().vertical_spacing(6),
+        hairline(SEPARATOR_ID),
+        body
+    ]
+    .spacing(12)
+    .into()
 }
 
 /// Applies the page's events.
 pub fn update(state: &mut State, message: LogMessage) -> Task<Message> {
     match message {
-        LogMessage::Copy => iced::clipboard::write(state.log.text()),
+        LogMessage::Copy => iced::clipboard::write(shown_text(state)),
         LogMessage::Clear => {
             state.log.clear();
             scroll_to_end()
         }
         LogMessage::OpenLastRun => Task::done(open_last_run_message(state)),
+        LogMessage::Filter(filter) => {
+            state.log_filter = filter;
+            Task::none()
+        }
     }
 }

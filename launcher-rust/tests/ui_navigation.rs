@@ -30,26 +30,27 @@ use spartanport_launcher::ui::update::UpdateMessage;
 use spartanport_launcher::ui::widgets;
 use spartanport_launcher::ui::widgets::modal::{Modal, ModalKind, ModalMessage};
 
-/// The page order of the Global Constraints.
-const ORDER: [Page; 9] = [
+/// The page order of spec 3.3.0 item 10.
+const ORDER: [Page; 10] = [
     Page::Home,
     Page::Graphics,
     Page::Performance,
     Page::Game,
-    Page::Trophies,
+    Page::Cheats,
     Page::Controls,
+    Page::Trophies,
     Page::Mods,
-    Page::Advanced,
-    Page::Log,
+    Page::Support,
+    Page::Launcher,
 ];
 
-/// The pages whose drawer takes 72 % of the window (R95 adds Performance).
+/// The pages whose drawer takes 72 % of the window (R95 adds Performance; Support holds the log).
 const WIDE: [Page; 5] = [
     Page::Performance,
     Page::Trophies,
     Page::Controls,
     Page::Mods,
-    Page::Log,
+    Page::Support,
 ];
 
 /// A state over `dir` only: data and ini live there.
@@ -131,8 +132,8 @@ fn the_drawer_width_slides_between_the_two_sizes() {
     tick(&mut state, opened + Duration::from_secs(1));
     assert!(!app::drawer_animating(&state));
 
-    // Ruling R81: Graphics (46 %) to Log (72 %) in the slide's 220 ms.
-    let _ = app::update(&mut state, Message::ShowPage(Page::Log));
+    // Ruling R81: Graphics (46 %) to Support (72 %) in the slide's 220 ms.
+    let _ = app::update(&mut state, Message::ShowPage(Page::Support));
     let switched = state.now;
     tick(&mut state, switched + Duration::from_millis(110));
     let width = drawer_width(&state);
@@ -403,52 +404,28 @@ fn a_red_hairline_tops_the_bar_and_edges_the_drawer() {
     );
 }
 
-/// The drawer subtitles of the mockup (`launcher-mockup-v13.html`), without its sample counts.
-const SUBTITLES: [(Page, &str); 8] = [
-    (
-        Page::Graphics,
-        "Stored in spartanport.ini; the in-game menu (Insert or R3+L2) changes the same values.",
-    ),
-    (
-        Page::Performance,
-        "Frame rate, shaders and GPU data paths. Applied when the game starts.",
-    ),
-    (Page::Game, "Your game dump, saves and the game patches."),
-    (
-        Page::Trophies,
-        "The trophies this port recorded while you played.",
-    ),
-    (Page::Controls, "Keyboard, mouse and gamepad mapping."),
-    (
-        Page::Mods,
-        "Change textures, sounds and text. Your game files stay untouched.",
-    ),
-    (
-        Page::Advanced,
-        "Launcher options, diagnostics and system tools.",
-    ),
-    (
-        Page::Log,
-        "Output of the last start. last_run.log holds the same text.",
-    ),
-];
-
 #[test]
-fn every_drawer_has_its_subtitle() {
+fn tab_drawers_show_only_their_title() {
+    // Spec 3.3.0 item 9, rule 6: the long subtitles under the drawer titles are gone; the
+    // controller mapper, which has no tab, keeps its instruction.
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
-    for (page, english) in SUBTITLES {
-        for lang in ["en", "pt"] {
-            state.lang = lang.into();
-            let shown = tr(lang, english);
-            if lang == "pt" {
-                assert_ne!(shown, english, "{page:?} has no Portuguese subtitle");
-            }
-            let _ = app::update(&mut state, Message::ShowPage(page));
-            let mut ui = settled_ui(&mut state);
-            assert!(ui.find(shown.as_str()).is_ok(), "{page:?} {lang}: {shown}");
+    let gone = [
+        "Stored in spartanport.ini; the in-game menu (Insert or R3+L2) changes the same values.",
+        "Frame rate, shaders and GPU data paths. Applied when the game starts.",
+        "Your game dump, saves and the game patches.",
+        "Launcher options, diagnostics and system tools.",
+        "Output of the last start. last_run.log holds the same text.",
+    ];
+    for page in Page::ALL.into_iter().filter(|page| *page != Page::Home) {
+        assert_eq!(page.subtitle_en(), "", "{page:?}");
+        let _ = app::update(&mut state, Message::ShowPage(page));
+        let mut ui = settled_ui(&mut state);
+        for english in gone {
+            assert!(ui.find(english).is_err(), "{page:?}: {english}");
         }
     }
+    assert!(!Page::Mapper.subtitle_en().is_empty());
 }
 
 #[test]
@@ -491,18 +468,9 @@ fn rtl_mirrors_the_drawer_rows_and_header() {
         control.x,
         name.x
     );
-    // The header: Save at the left, the title and its subtitle at the right.
+    // The header: Save at the left, the rows' names at the right.
     let save = ui.find(tr("ar", "Save")).unwrap().bounds();
-    let subtitle = ui
-        .find(tr("ar", Page::Graphics.subtitle_en()))
-        .unwrap()
-        .bounds();
-    assert!(
-        save.x < subtitle.x,
-        "Save at {}, subtitle at {}",
-        save.x,
-        subtitle.x
-    );
+    assert!(save.x < name.x, "Save at {}, name at {}", save.x, name.x);
     drop(ui);
 
     // Left to right nothing moves: the name first, Save at the right.
@@ -515,8 +483,7 @@ fn rtl_mirrors_the_drawer_rows_and_header() {
     let control = ui.find("Open the screenshots folder").unwrap().bounds();
     assert!(name.x < control.x);
     let save = ui.find("Save").unwrap().bounds();
-    let subtitle = ui.find(Page::Graphics.subtitle_en()).unwrap().bounds();
-    assert!(subtitle.x < save.x);
+    assert!(name.x < save.x);
 }
 
 /// The window of `state` at 1280 × 800, once the drawer has finished sliding.
@@ -565,4 +532,107 @@ fn the_drawer_scrollbar_sits_beside_the_page() {
         "the Open button ends at {}, under the scrollbar at {scrollbar}",
         open.x + open.width + 10.0
     );
+}
+
+/// Whether the window of `state`, with `page` open, shows `english` (in English).
+fn shows(state: &mut State, page: Page, english: &str) -> bool {
+    let _ = app::update(state, Message::ShowPage(page));
+    let mut ui = settled_ui(state);
+    ui.find(english).is_ok()
+}
+
+#[test]
+fn each_option_lives_on_its_new_tab() {
+    // Spec 3.3.0 item 10: (text, the tab that shows it, a tab that no longer does).
+    let moved = [
+        ("Infinite health", Page::Cheats, Page::Game),
+        ("Turn off all cheats", Page::Cheats, Page::Game),
+        ("Damage dealt", Page::Cheats, Page::Game),
+        ("Free camera", Page::Cheats, Page::Controls),
+        ("Open last_run.log", Page::Support, Page::Launcher),
+        ("Port folder", Page::Support, Page::Launcher),
+        ("Clear shader cache", Page::Support, Page::Launcher),
+        (
+            "DIAGNOSTICS (FOR DEVELOPMENT)",
+            Page::Support,
+            Page::Launcher,
+        ),
+        ("Discord", Page::Support, Page::Launcher),
+        ("GitHub", Page::Support, Page::Launcher),
+        ("Report an issue", Page::Support, Page::Launcher),
+        ("Launcher language", Page::Launcher, Page::Support),
+        ("Mute the trophy sound", Page::Game, Page::Cheats),
+        ("Game folder", Page::Game, Page::Cheats),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    state.lang = "en".into();
+    for (english, now, before) in moved {
+        assert!(
+            shows(&mut state, now, english),
+            "{english} is not on {now:?}"
+        );
+        assert!(
+            !shows(&mut state, before, english),
+            "{english} is still on {before:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cheat_keeps_its_ini_key_on_the_new_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    let _ = app::update(&mut state, Message::ShowPage(Page::Cheats));
+    assert!(!state.store.flag("cheat_health"));
+    assert!(!state.store.flag("free_camera"));
+    // A window tall enough for the whole page, once the drawer has finished sliding.
+    let _ = app::update(
+        &mut state,
+        Message::Tick(Instant::now() + Duration::from_secs(1)),
+    );
+    for label in ["Infinite health", "Free camera"] {
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(1280.0, 4000.0),
+            app::view(&state),
+        );
+        ui.click(label)
+            .unwrap_or_else(|error| panic!("click {label:?}: {error:?}"));
+        let sent: Vec<Message> = ui.into_messages().collect();
+        for message in sent {
+            let _ = app::update(&mut state, message);
+        }
+    }
+    assert!(state.store.flag("cheat_health"));
+    assert!(state.store.flag("free_camera"));
+}
+
+#[test]
+fn the_support_links_open_the_project_pages() {
+    use spartanport_launcher::ui::pages::support;
+    assert_eq!(
+        support::GITHUB,
+        "https://github.com/FelipePrado0/SpartanPort"
+    );
+    for (label, url) in [
+        ("GitHub", support::GITHUB.to_string()),
+        (
+            "Report an issue",
+            format!("{}/issues/new/choose", support::GITHUB),
+        ),
+        ("Release notes", format!("{}/releases", support::GITHUB)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        let _ = app::update(&mut state, Message::ShowPage(Page::Support));
+        let mut ui = settled_ui(&mut state);
+        ui.click(label).unwrap();
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            sent.iter()
+                .any(|m| matches!(m, Message::OpenUrl(u) if *u == url)),
+            "{label}: {sent:?}"
+        );
+    }
 }

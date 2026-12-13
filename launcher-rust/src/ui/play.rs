@@ -554,9 +554,9 @@ fn exited(state: &mut State, Exit { code, hint }: Exit) -> Task<Message> {
     let saves = follow(state, Cause::Keys(&["user_dir"]));
     let mut tasks = vec![log::scroll_to_end(), saves];
     if hint.is_some() {
-        // The advice is read on the Log page (the Python's `show_log`), and a window hidden for
+        // The advice is read in the Support page's log (the Python's `show_log`), and a window hidden for
         // the game comes back to show it instead of closing.
-        tasks.push(show_page(state, Page::Log));
+        tasks.push(show_page(state, Page::Support));
         if exit {
             state.visible = true;
             tasks

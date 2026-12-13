@@ -311,17 +311,30 @@ fn header<'a>(state: &State) -> Element<'a, Message> {
             .style(theme::button_flat)
             .on_press(Message::Trophies(message))
     };
-    row![
+    // Two lines (spec 3.3.0 item 10 adds Open folder): the narrowest drawer cannot hold all of
+    // them on one in the longer languages.
+    let lists = row![
         text(summary).size(18).font(theme::CINZEL_BOLD),
         space::horizontal(),
         order_box(state),
         filter_box(state),
-        flat(tr(lang, "Reset trophies"), TrophiesMessage::Reset),
-        flat(tr(lang, "Refresh"), TrophiesMessage::Refresh),
     ]
     .spacing(8)
-    .align_y(Center)
-    .into()
+    .align_y(Center);
+    let actions = row![
+        space::horizontal(),
+        flat(tr(lang, "Reset trophies"), TrophiesMessage::Reset),
+        flat(tr(lang, "Refresh"), TrophiesMessage::Refresh),
+        // trophies.dat lives in the saves folder.
+        button(text(tr(lang, "Open folder")))
+            .style(theme::button_flat)
+            .on_press(Message::OpenFolder(
+                state.paths.user_dir(&state.store.text("user_dir"))
+            )),
+    ]
+    .spacing(8)
+    .align_y(Center);
+    column![lists, actions].spacing(6).into()
 }
 
 fn card<'a>(state: &State, id: u32) -> Option<Element<'a, Message>> {

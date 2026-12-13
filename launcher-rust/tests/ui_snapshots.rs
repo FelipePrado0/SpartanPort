@@ -424,8 +424,13 @@ fn mapper() {
 }
 
 #[test]
-fn advanced() {
-    check(Shot::Page(Page::Advanced));
+fn cheats() {
+    check(Shot::Page(Page::Cheats));
+}
+
+#[test]
+fn launcher() {
+    check(Shot::Page(Page::Launcher));
 }
 
 #[test]
@@ -444,8 +449,8 @@ fn setup_video() {
 }
 
 #[test]
-fn log() {
-    check(Shot::Page(Page::Log));
+fn support() {
+    check(Shot::Page(Page::Support));
 }
 
 #[test]
@@ -516,7 +521,7 @@ fn the_home_block_behind_a_wide_drawer_has_no_shade_box() {
     let (width, height) = (1920, 1080);
     let dir = tempfile::tempdir().unwrap();
     let size = Size::new(width as f32, height as f32);
-    let state = fixture(dir.path(), Shot::Page(Page::Log), size, "en");
+    let state = fixture(dir.path(), Shot::Page(Page::Support), size, "en");
     let image = render(&state, width, height);
     let settings = Settings {
         fonts: theme::font_bytes().map(Cow::Borrowed).to_vec(),

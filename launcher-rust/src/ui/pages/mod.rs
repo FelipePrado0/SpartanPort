@@ -1,7 +1,8 @@
-//! The nine pages of the tab bar, the controller mapper's page (opened from Controls, with no tab)
+//! The ten pages of the tab bar, the controller mapper's page (opened from Controls, with no tab)
 //! and the drawer body of each.
 
 pub mod advanced;
+pub mod cheats;
 pub mod control_center;
 pub mod controls;
 pub mod game;
@@ -10,6 +11,7 @@ pub mod log;
 pub mod mapper;
 pub mod mods;
 pub mod performance;
+pub mod support;
 pub mod trophies;
 
 use iced::widget::text;
@@ -25,27 +27,31 @@ pub enum Page {
     Graphics,
     Performance,
     Game,
-    Trophies,
+    Cheats,
     Controls,
+    Trophies,
     Mods,
-    Advanced,
-    Log,
+    /// Help links, the log, files and diagnostics.
+    Support,
+    /// The launcher's own options.
+    Launcher,
     /// "Set up a controller", opened from the Controls page; it has no tab of its own.
     Mapper,
 }
 
 impl Page {
     /// Tab order, which is also the order of the arrow keys.
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Home,
         Page::Graphics,
         Page::Performance,
         Page::Game,
-        Page::Trophies,
+        Page::Cheats,
         Page::Controls,
+        Page::Trophies,
         Page::Mods,
-        Page::Advanced,
-        Page::Log,
+        Page::Support,
+        Page::Launcher,
     ];
 
     /// The English tab label, which is also the translation key.
@@ -55,11 +61,12 @@ impl Page {
             Page::Graphics => "Graphics",
             Page::Performance => "Performance",
             Page::Game => "Game",
+            Page::Cheats => "Cheats",
             Page::Trophies => "Trophies",
             Page::Controls => "Controls",
             Page::Mods => "Mods",
-            Page::Advanced => "Advanced",
-            Page::Log => "Log",
+            Page::Support => "Support",
+            Page::Launcher => "Launcher",
             Page::Mapper => "Set up a controller",
         }
     }
@@ -81,17 +88,17 @@ impl Page {
                 | Page::Trophies
                 | Page::Controls
                 | Page::Mods
-                | Page::Log
+                | Page::Support
                 | Page::Mapper
         )
     }
 
-    /// The tab to the right, wrapping from Log to Home.
+    /// The tab to the right, wrapping from the last tab to Home.
     pub fn next(self) -> Page {
         Page::ALL[(self.index() + 1) % Page::ALL.len()]
     }
 
-    /// The tab to the left, wrapping from Home to Log.
+    /// The tab to the left, wrapping from Home to the last tab.
     pub fn previous(self) -> Page {
         Page::ALL[(self.index() + Page::ALL.len() - 1) % Page::ALL.len()]
     }
@@ -119,11 +126,12 @@ pub fn view(state: &State, page: Page) -> Element<'_, Message> {
         Page::Graphics => graphics::view(state),
         Page::Performance => performance::view(state),
         Page::Game => game::view(state),
+        Page::Cheats => cheats::view(state),
         Page::Trophies => trophies::view(state),
         Page::Controls => controls::view(state),
         Page::Mods => mods::view(state),
-        Page::Advanced => advanced::view(state),
-        Page::Log => log::view(state),
+        Page::Support => support::view(state),
+        Page::Launcher => advanced::view(state),
         Page::Mapper => mapper::view(state),
     }
 }
