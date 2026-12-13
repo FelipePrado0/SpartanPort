@@ -97,10 +97,9 @@ impl RunLog {
     /// truncates the file, and does the same for `last_run.jsonl` beside it; a file that fails is
     /// left closed. A previous run that failed or left no exit record is named on the first line.
     pub fn open(path: &Path) -> RunLog {
-        let user = ["USERNAME", "USER"]
-            .iter()
-            .find_map(|key| std::env::var(key).ok().filter(|name| !name.is_empty()));
-        RunLog::open_as(path, user)
+        let var = |key: &str| std::env::var(key).ok();
+        let name = var("USERNAME").filter(|name| !name.is_empty()).or_else(|| var("USER"));
+        RunLog::open_as(path, profile_user(var("USERPROFILE").as_deref(), name.as_deref()))
     }
 
     /// [`RunLog::open`] for the user name `user`.
@@ -176,7 +175,8 @@ impl RunLog {
 fn previous_run_note(journal: &Path) -> Option<String> {
     let text = std::fs::read_to_string(journal).ok()?;
     let last = text.lines().rev().find(|line| !line.trim().is_empty())?;
-    let record: Value = serde_json::from_str(last).unwrap_or(Value::Null);
+    // Text that is not a record (an older launcher's journal) says nothing about that run.
+    let record: Value = serde_json::from_str(last).ok()?;
     if record["type"] != "exit" {
         return Some(
             "Previous run: ended abnormally, no exit was recorded (the game, the launcher or the PC \
@@ -193,6 +193,18 @@ fn previous_run_note(journal: &Path) -> Option<String> {
             "Previous run: its exit code could not be read; its log is previous_run.log".to_string(),
         ),
     }
+}
+
+/// The user name the logs leave out: the last part of `profile` (USERPROFILE), which can differ
+/// from `name` (USERNAME) after an account rename; `name` when there is no profile.
+fn profile_user(profile: Option<&str>, name: Option<&str>) -> Option<String> {
+    let leaf = profile
+        .map(|path| path.trim_end_matches(['\\', '/']))
+        .and_then(|path| path.rsplit(['\\', '/']).next())
+        .filter(|leaf| !leaf.is_empty());
+    leaf.or(name)
+        .filter(|user| !user.is_empty())
+        .map(str::to_string)
 }
 
 /// `text` with the folder named `user` under `Users\` or `home/` (any case, either slash) as
@@ -1122,6 +1134,7 @@ mod tests {
         let mut log = RunLog {
             file: File::create(&log_path).ok(),
             journal: Some(journal),
+            user: None,
         };
         log.write("one\n");
         assert!(
@@ -1171,10 +1184,15 @@ mod tests {
         let path = dir.path().join("last_run.log");
         let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap_or_default();
         std::fs::write(&path, "one\n").unwrap();
-        RunLog::open(&path).write("two\n");
+        let run = |text: &str| {
+            let mut log = RunLog::open(&path);
+            log.write(text);
+            log.finish(Some(0), None);
+        };
+        run("two\n");
         assert_eq!(read("previous_run.log"), "one\n");
-        RunLog::open(&path).write("three\n");
-        RunLog::open(&path).write("four\n");
+        run("three\n");
+        run("four\n");
         assert_eq!(read("last_run.log"), "four\n");
         assert_eq!(read("previous_run.log"), "three\n");
         assert_eq!(read("previous_run_2.log"), "two\n");
@@ -1208,6 +1226,17 @@ mod tests {
         RunLog::open(&path).finish(Some(0), None);
         drop(RunLog::open(&path));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn the_name_hidden_is_the_profile_folders() {
+        assert_eq!(
+            profile_user(Some(r"C:\Users\Felipe Prado"), Some("felip")).as_deref(),
+            Some("Felipe Prado")
+        );
+        assert_eq!(profile_user(Some("C:/Users/felip/"), None).as_deref(), Some("felip"));
+        assert_eq!(profile_user(None, Some("felip")).as_deref(), Some("felip"));
+        assert_eq!(profile_user(Some(""), Some("")), None);
     }
 
     #[test]
