@@ -165,8 +165,7 @@ float base_scale = 1.0f;
 // Present rate for the FPS counter.
 std::chrono::steady_clock::time_point last_present{};
 float frame_ms_avg = 0.0f;
-std::atomic<u32> output_width{0}, output_height{0}; // the swapchain's, for the System section
-std::atomic<bool> report_wanted{false};             // "Copy report": the window thread copies it
+std::atomic<bool> report_wanted{false}; // "Copy report": the window thread copies it
 
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
@@ -490,13 +489,10 @@ std::string OverlayText() {
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
-// What the System section and the report show: the start's reading with the live output size
-// and upscaler.
+// What the System section and the report show: the start's reading (the output size is the game's
+// picture, as in last_run.log's header; the window is the Display row) with the live upscaler.
 SpartanSystemInfo::Info LiveSystemInfo() {
     SpartanSystemInfo::Info info = SpartanSystemInfo::Get();
-    if (output_width) {
-        info.output = std::to_string(output_width.load()) + "x" + std::to_string(output_height.load());
-    }
     const char* upscaler = UpscalerLabel(SpartanSettings::Get().upscaler);
     info.upscaler = *upscaler ? upscaler : "off";
     return info;
@@ -3616,8 +3612,6 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
     }
     SpartanFrameStats::Note(ms);
-    output_width = extent.width;
-    output_height = extent.height;
     ConfirmRestart();
     if (!Visible()) {
         return;
