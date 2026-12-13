@@ -23,6 +23,7 @@ pub mod pad_model;
 pub mod patches;
 pub mod paths;
 pub mod platform;
+pub mod preflight;
 pub mod psarc;
 pub mod python;
 pub mod release;
