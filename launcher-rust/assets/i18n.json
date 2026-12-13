@@ -2693,7 +2693,9 @@
    "{} warnings. The game may work anyway.": "{} avisos. O jogo pode funcionar mesmo assim.",
    "Copy report": "Copiar relatório",
    "Play anyway": "Jogar mesmo assim",
-   "Don't warn me about these again": "Não avisar de novo sobre estes"
+   "Don't warn me about these again": "Não avisar de novo sobre estes",
+   "Centered HUD (16:9)": "HUD centralizado (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "Mantém o HUD no meio em telas mais largas que 16:9."
   },
   "es": {
    "The launcher cannot write to {}, so it cannot replace itself there. Open the releases page to download the new version by hand?": "El launcher no puede escribir en {}, así que no puede reemplazarse ahí. ¿Abrir la página de releases para descargar la versión nueva a mano?",
@@ -3135,7 +3137,9 @@
    "{} warnings. The game may work anyway.": "{} avisos. El juego puede funcionar igualmente.",
    "Copy report": "Copiar informe",
    "Play anyway": "Jugar de todos modos",
-   "Don't warn me about these again": "No volver a avisar de estos"
+   "Don't warn me about these again": "No volver a avisar de estos",
+   "Centered HUD (16:9)": "HUD centrado (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "Mantiene el HUD en el centro en pantallas más anchas que 16:9."
   },
   "pl": {
    "Polish": "Polski",
@@ -3243,7 +3247,9 @@
    "{} warnings. The game may work anyway.": "Ostrzeżenia: {}. Gra może mimo to działać.",
    "Copy report": "Kopiuj raport",
    "Play anyway": "Graj mimo to",
-   "Don't warn me about these again": "Nie ostrzegaj ponownie o tych"
+   "Don't warn me about these again": "Nie ostrzegaj ponownie o tych",
+   "Centered HUD (16:9)": "HUD wyśrodkowany (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "Trzyma HUD na środku na ekranach szerszych niż 16:9."
   },
   "fr": {
    "Polish": "Polonais",
@@ -3351,7 +3357,9 @@
    "{} warnings. The game may work anyway.": "{} avertissements. Le jeu peut fonctionner quand même.",
    "Copy report": "Copier le rapport",
    "Play anyway": "Jouer quand même",
-   "Don't warn me about these again": "Ne plus m'avertir pour ceux-ci"
+   "Don't warn me about these again": "Ne plus m'avertir pour ceux-ci",
+   "Centered HUD (16:9)": "HUD centré (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "Garde le HUD au milieu sur les écrans plus larges que 16:9."
   },
   "de": {
    "Polish": "Polnisch",
@@ -3459,7 +3467,9 @@
    "{} warnings. The game may work anyway.": "{} Warnungen. Das Spiel kann trotzdem funktionieren.",
    "Copy report": "Bericht kopieren",
    "Play anyway": "Trotzdem spielen",
-   "Don't warn me about these again": "Vor diesen nicht mehr warnen"
+   "Don't warn me about these again": "Vor diesen nicht mehr warnen",
+   "Centered HUD (16:9)": "HUD zentriert (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "Hält das HUD auf Bildschirmen breiter als 16:9 in der Mitte."
   },
   "it": {
    "Polish": "Polacco",
@@ -3567,7 +3577,9 @@
    "{} warnings. The game may work anyway.": "{} avvisi. Il gioco può funzionare lo stesso.",
    "Copy report": "Copia rapporto",
    "Play anyway": "Gioca comunque",
-   "Don't warn me about these again": "Non avvisarmi più per questi"
+   "Don't warn me about these again": "Non avvisarmi più per questi",
+   "Centered HUD (16:9)": "HUD centrato (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "Tiene l'HUD al centro sugli schermi più larghi di 16:9."
   },
   "tr": {
    "Polish": "Lehçe",
@@ -3675,7 +3687,9 @@
    "{} warnings. The game may work anyway.": "{} uyarı. Oyun yine de çalışabilir.",
    "Copy report": "Raporu kopyala",
    "Play anyway": "Yine de oyna",
-   "Don't warn me about these again": "Bunlar için bir daha uyarma"
+   "Don't warn me about these again": "Bunlar için bir daha uyarma",
+   "Centered HUD (16:9)": "Ortalanmış HUD (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "16:9'dan geniş ekranlarda HUD'u ortada tutar."
   },
   "ar": {
    "Polish": "البولندية",
@@ -3784,7 +3798,9 @@
    "{} warnings. The game may work anyway.": "{} تحذيرات. قد تعمل اللعبة رغم ذلك.",
    "Copy report": "نسخ التقرير",
    "Play anyway": "العب على أي حال",
-   "Don't warn me about these again": "لا تحذرني من هذه مرة أخرى"
+   "Don't warn me about these again": "لا تحذرني من هذه مرة أخرى",
+   "Centered HUD (16:9)": "واجهة HUD في المنتصف (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "يبقي واجهة HUD في المنتصف على الشاشات الأعرض من 16:9."
   },
   "zh": {
    "Polish": "波兰语",
@@ -4291,7 +4307,9 @@
    "{} warnings. The game may work anyway.": "{} 条警告。游戏可能仍能正常运行。",
    "Copy report": "复制报告",
    "Play anyway": "仍然开始",
-   "Don't warn me about these again": "不再提醒这些"
+   "Don't warn me about these again": "不再提醒这些",
+   "Centered HUD (16:9)": "HUD 居中 (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "在宽于 16:9 的屏幕上将 HUD 保持在中间。"
   },
   "ja": {
    "Polish": "ポーランド語",
@@ -4401,7 +4419,9 @@
    "{} warnings. The game may work anyway.": "警告が {} 件あります。それでもゲームは動作する可能性があります。",
    "Copy report": "レポートをコピー",
    "Play anyway": "このままプレイ",
-   "Don't warn me about these again": "これらを今後警告しない"
+   "Don't warn me about these again": "これらを今後警告しない",
+   "Centered HUD (16:9)": "HUD を中央に (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "16:9 より横長の画面で HUD を中央に保ちます。"
   },
   "ko": {
    "Polish": "폴란드어",
@@ -5024,7 +5044,9 @@
    "{} warnings. The game may work anyway.": "경고 {}개. 그래도 게임이 작동할 수 있습니다.",
    "Copy report": "보고서 복사",
    "Play anyway": "그래도 플레이",
-   "Don't warn me about these again": "이 경고를 다시 표시하지 않기"
+   "Don't warn me about these again": "이 경고를 다시 표시하지 않기",
+   "Centered HUD (16:9)": "HUD 가운데 (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "16:9보다 넓은 화면에서 HUD를 가운데에 둡니다."
   },
   "id": {
    "Polish": "Polandia",
@@ -5440,7 +5462,9 @@
    "{} warnings. The game may work anyway.": "{} peringatan. Game mungkin tetap berjalan.",
    "Copy report": "Salin laporan",
    "Play anyway": "Tetap main",
-   "Don't warn me about these again": "Jangan ingatkan lagi tentang ini"
+   "Don't warn me about these again": "Jangan ingatkan lagi tentang ini",
+   "Centered HUD (16:9)": "HUD di tengah (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "Menjaga HUD di tengah pada layar yang lebih lebar dari 16:9."
   },
   "cs": {
    "Trophies": "Trofeje",
@@ -5915,7 +5939,9 @@
    "{} warnings. The game may work anyway.": "Varování: {}. Hra může přesto fungovat.",
    "Copy report": "Kopírovat hlášení",
    "Play anyway": "Přesto hrát",
-   "Don't warn me about these again": "Na tato varování už neupozorňovat"
+   "Don't warn me about these again": "Na tato varování už neupozorňovat",
+   "Centered HUD (16:9)": "HUD uprostřed (16:9)",
+   "Keeps the HUD in the middle on screens wider than 16:9.": "Drží HUD uprostřed na obrazovkách širších než 16:9."
   }
  },
  "ru": {
@@ -6145,7 +6171,9 @@
   "{} warnings. The game may work anyway.": "Предупреждений: {}. Игра всё равно может работать.",
   "Copy report": "Скопировать отчёт",
   "Play anyway": "Всё равно играть",
-  "Don't warn me about these again": "Больше не предупреждать об этом"
+  "Don't warn me about these again": "Больше не предупреждать об этом",
+  "Centered HUD (16:9)": "HUD по центру (16:9)",
+  "Keeps the HUD in the middle on screens wider than 16:9.": "Оставляет HUD в центре на экранах шире 16:9."
  },
  "windows_languages": {
   "25": "ru",

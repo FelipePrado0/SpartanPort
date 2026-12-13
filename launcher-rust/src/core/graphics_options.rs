@@ -509,6 +509,13 @@ pub fn hud_scale(config: &Path) -> u32 {
         })
 }
 
+/// Whether the combat HUD stays in the 16:9 middle past 16:9 (`spartanport.ini` `hud_centered`).
+pub fn hud_centered(config: &Path) -> bool {
+    read_file_values(config)
+        .get("hud_centered")
+        .is_some_and(|value| value.trim() == "1")
+}
+
 /// `(width, height, output)` when a temporal upscaler preset renders below the output size. The
 /// output is the chosen render resolution: the upscaler delivers it and the preset renders below
 /// it. The launcher's upscaler switch must be on; `SPARTAN_UPSCALER` and `SPARTAN_UPSCALE_PRESET`
@@ -1307,6 +1314,17 @@ mod tests {
         ] {
             fs::write(&ini, format!("fov_scale=120\nhud_scale={value}\n")).unwrap();
             assert_eq!(hud_scale(&ini), percent, "{value}");
+        }
+    }
+
+    #[test]
+    fn hud_centered_is_on_only_when_the_ini_says_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("spartanport.ini");
+        assert!(!hud_centered(&ini));
+        for (value, on) in [("1", true), ("0", false), ("", false), ("yes", false)] {
+            fs::write(&ini, format!("hud_centered={value}\n")).unwrap();
+            assert_eq!(hud_centered(&ini), on, "{value}");
         }
     }
 

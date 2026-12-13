@@ -590,7 +590,8 @@ impl<'a> Runner<'a> {
         let (width, height) =
             crate::core::options::resolution_size(&graphics.options.render_resolution)
                 .unwrap_or((1920, 1080));
-        let hud = hud_layout::Layout::new(width, height, graphics_options::hud_scale(&plan.config));
+        let hud = hud_layout::Layout::new(width, height, graphics_options::hud_scale(&plan.config))
+            .centred(graphics_options::hud_centered(&plan.config));
         let mount_args = self.mounts(&plan, &probe_text, &game, &hud);
         if self.host.interrupted() {
             return INTERRUPTED;

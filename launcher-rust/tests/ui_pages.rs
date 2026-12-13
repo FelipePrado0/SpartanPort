@@ -3566,6 +3566,19 @@ fn graphics_offers_saturation_and_the_f7_hud_switch() {
 }
 
 #[test]
+fn graphics_offers_the_centred_hud_for_wide_screens() {
+    // Spec 3.3.0 part 3: the HUD in the 16:9 middle instead of the corners, read at start.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    open(&mut state, Page::Graphics);
+    let label = "Centered HUD (16:9)  \u{21bb}";
+    page_has(&state, &[label]);
+    assert_eq!(state.store.text("hud_centered"), "0");
+    click_tall(&mut state, label);
+    assert_eq!(state.store.text("hud_centered"), "1");
+}
+
+#[test]
 fn game_audio_offers_volume_and_speakers() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state(dir.path());

@@ -188,6 +188,13 @@ pub fn view(state: &State) -> Element<'_, Message> {
         ),
         checkbox(
             state.rtl,
+            "hud_centered",
+            &restart(lang, "Centered HUD (16:9)"),
+            state.store.flag("hud_centered"),
+            Some(&hint("Keeps the HUD in the middle on screens wider than 16:9.")),
+        ),
+        checkbox(
+            state.rtl,
             "hud_hidden",
             &tr(lang, "Hide HUD (F7)"),
             state.store.flag("hud_hidden"),

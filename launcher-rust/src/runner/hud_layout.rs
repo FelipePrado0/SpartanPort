@@ -31,6 +31,8 @@ pub struct Layout {
     k: f32,
     /// HUD scale, percent.
     percent: u32,
+    /// The HUD stays in the 16:9 middle (`hud_centered`); the screen-wide fades still widen.
+    centred: bool,
 }
 
 /// The width the combat HUD's camera gets for a HUD scale (percent), marked one unit up for the F7
@@ -56,6 +58,7 @@ impl Layout {
         Self {
             k: if k > 1.01 { k } else { 1.0 },
             percent: percent.clamp(SCALE_MIN, SCALE_MAX),
+            centred: false,
         }
     }
 
@@ -64,6 +67,7 @@ impl Layout {
         Self {
             k: 1.0,
             percent: SCALE_NEUTRAL,
+            centred: false,
         }
     }
 
@@ -85,6 +89,24 @@ impl Layout {
         HALF_WIDTH * self.combat_x() - HALF_WIDTH
     }
 
+    /// Keeps the HUD in the 16:9 middle (`spartanport.ini` `hud_centered`).
+    pub fn centred(self, on: bool) -> Self {
+        Self {
+            centred: on,
+            ..self
+        }
+    }
+
+    /// How far the HUD pieces move out: to the frame's edges, or only by the HUD scale when
+    /// centred (the wider camera then shows them in its 16:9 middle).
+    pub fn anchor_dx(&self) -> f32 {
+        if self.centred {
+            HALF_WIDTH / self.scale() - HALF_WIDTH
+        } else {
+            self.dx()
+        }
+    }
+
     /// How far the pieces near the top and bottom move out, in the camera's units.
     pub fn dy(&self) -> f32 {
         HALF_HEIGHT / self.scale() - HALF_HEIGHT
@@ -97,7 +119,8 @@ impl Layout {
 
     /// What the copy's stamp records, so a new size or scale rebuilds it.
     pub fn key(&self) -> String {
-        format!("hud k {:.4} scale {}%", self.k, self.percent)
+        let centred = if self.centred { " centred" } else { "" };
+        format!("hud k {:.4} scale {}%{centred}", self.k, self.percent)
     }
 }
 
@@ -540,7 +563,8 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
     if layout.is_neutral() {
         return report;
     }
-    let (dx, dy) = (layout.dx(), layout.dy());
+    // The screen-edge flash follows the frame; the HUD pieces follow `anchor_dx`.
+    let (dx, dy, flash_dx) = (layout.anchor_dx(), layout.dy(), layout.dx());
     let mut names: Vec<&str> = ANCHORS
         .iter()
         .chain(&RIGHT_ANCHORS)
@@ -653,7 +677,7 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
             && get(data, i + 8) == Some(FLASH_Z)
         {
             let x = f32::from_bits(get(data, i).unwrap_or(0));
-            set(data, i, x + x.signum() * dx);
+            set(data, i, x + x.signum() * flash_dx);
             report.flash_vertices += 1;
         }
         i += 4;
@@ -996,5 +1020,37 @@ mod tests {
         // The pause camera keeps its size: its darkening too.
         assert_eq!((at(1, 0), at(1, 4)), (-16.0, 9.0));
         assert_eq!(report.quads.0, 2);
+    }
+
+    #[test]
+    fn a_centred_hud_stays_in_the_16_9_middle_but_the_fades_still_cover_the_frame() {
+        let full = [
+            (-16.0, 9.0, 0.0),
+            (16.0, -9.0, 0.0),
+            (16.0, 9.0, 0.0),
+            (-16.0, -9.0, 0.0),
+        ];
+        let mut data = [
+            record(
+                "goblhealthmeter",
+                &[(0x9c, 0xc132_a29c), (0xa0, 7.0f32.to_bits())],
+            ),
+            quad_mesh("MG_20743d53_0", full),
+        ]
+        .concat();
+        let layout = Layout::new(5120, 1440, 100).centred(true);
+        assert!(!layout.is_neutral());
+        assert_ne!(layout.key(), Layout::new(5120, 1440, 100).key());
+        apply(&mut data, &layout);
+        // The meter keeps the game's place, inside the 16:9 middle of the wider camera.
+        assert_eq!(
+            x_at(&data, "goblhealthmeter", 0x9c),
+            f32::from_bits(0xc132_a29c)
+        );
+        // The combat fade still spans the whole 32:9 frame (k 2).
+        assert_eq!(f32::from_bits(get(&data, 0x700 + 0x40).unwrap()), -32.0);
+        // With a HUD scale the pieces only follow the scale, as at 16:9.
+        let scaled = Layout::new(5120, 1440, 50).centred(true);
+        assert!((scaled.anchor_dx() - Layout::new(1920, 1080, 50).dx()).abs() < 1e-4);
     }
 }
