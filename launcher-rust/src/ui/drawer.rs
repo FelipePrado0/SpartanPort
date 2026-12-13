@@ -67,17 +67,21 @@ pub fn panel_id() -> Id {
 pub fn view(state: &State, page: Page) -> Element<'_, Message> {
     let width = drawer_width(state);
     let progress = state.drawer_progress.interpolate(0.0, 1.0, state.now);
-    let title = column![
-        text(tr(&state.lang, page.label_en()))
-            .font(CINZEL_BLACK)
-            .size(30),
-        text(tr(&state.lang, page.subtitle_en()))
-            .size(12)
-            .style(text_muted),
-    ]
-    .spacing(4)
-    // The title takes what Save leaves, so a long subtitle wraps instead of squeezing Save.
-    .width(Fill);
+    let mut title = column![text(tr(&state.lang, page.label_en()))
+        .font(CINZEL_BLACK)
+        .size(30)]
+    .spacing(4);
+    // Only the controller mapper keeps a subtitle (spec 3.3.0 item 9).
+    if !page.subtitle_en().is_empty() {
+        title = title.push(
+            text(tr(&state.lang, page.subtitle_en()))
+                .size(12)
+                .style(text_muted),
+        );
+    }
+    let title = title
+        // The title takes what Save leaves, so a long subtitle wraps instead of squeezing Save.
+        .width(Fill);
     // Right to left the header is mirrored: Save at the left, the title against the right edge.
     let header = if state.rtl {
         row![save_button(state), title.align_x(Right)]

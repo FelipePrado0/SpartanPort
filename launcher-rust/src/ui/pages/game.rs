@@ -379,7 +379,15 @@ pub fn folder_row<'a>(state: &State, key: &str, label: &str, note: &str) -> Elem
         (!value.is_empty()).then(|| PathBuf::from(&value))
     };
     column![
-        folder(state.rtl, key, label, &value, "", open, &state.lang),
+        folder(
+            state.rtl,
+            key,
+            text(label.to_string()).into(),
+            &value,
+            "",
+            open,
+            &state.lang
+        ),
         text(note.to_string()).size(13).style(theme::text_muted)
     ]
     .spacing(2)

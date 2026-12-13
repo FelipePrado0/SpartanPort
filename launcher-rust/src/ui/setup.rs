@@ -332,11 +332,7 @@ fn video_body(state: &State) -> Element<'_, Message> {
         .text_size(SELECT_TEXT)
         .style(theme::pick_list_dark),
     );
-    let resolution = format!(
-        "{}  ·  {}",
-        tr(lang, "Render resolution"),
-        tr(lang, "restart")
-    );
+    let resolution = crate::ui::widgets::row::restart(lang, "Render resolution");
     column![
         labeled_row(
             state.rtl,
