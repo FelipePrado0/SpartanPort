@@ -259,7 +259,7 @@ pub fn relaunch_appimage(target: &Path, env: &IndexMap<String, String>) -> io::R
 }
 
 /// Names the player owns: an update never copies them over, at any depth.
-pub const USER_FILES: [&str; 12] = [
+pub const USER_FILES: [&str; 14] = [
     "user",
     "out",
     "mods",
@@ -271,6 +271,8 @@ pub const USER_FILES: [&str; 12] = [
     "patches.json",
     "last_run.log",
     "last_run.jsonl",
+    "previous_run.log",
+    "previous_run_2.log",
     "gamecontrollerdb.txt",
 ];
 
@@ -732,6 +734,8 @@ mod tests {
                 "patches.json",
                 "last_run.log",
                 "last_run.jsonl",
+                "previous_run.log",
+                "previous_run_2.log",
                 "gamecontrollerdb.txt",
             ]
         );
