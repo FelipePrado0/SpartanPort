@@ -489,6 +489,26 @@ pub fn live_path_fallback(
         .then_some("fsr3")
 }
 
+/// The combat HUD's scale in percent (`spartanport.ini` `hud_scale`, 50 to 150; 100 when unset or
+/// not a whole number). Read at start: the game places the HUD when it loads it.
+pub fn hud_scale(config: &Path) -> u32 {
+    read_file_values(config)
+        .get("hud_scale")
+        .and_then(|value| {
+            value
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|&percent| percent > 0)
+        })
+        .map_or(crate::runner::hud_layout::SCALE_NEUTRAL, |percent| {
+            percent.clamp(
+                crate::runner::hud_layout::SCALE_MIN,
+                crate::runner::hud_layout::SCALE_MAX,
+            )
+        })
+}
+
 /// `(width, height, output)` when a temporal upscaler preset renders below the output size. The
 /// output is the chosen render resolution: the upscaler delivers it and the preset renders below
 /// it. The launcher's upscaler switch must be on; `SPARTAN_UPSCALER` and `SPARTAN_UPSCALE_PRESET`
@@ -1270,6 +1290,24 @@ mod tests {
         assert!(built_in.contains("Address=\"0x005f0b57\" Value=\"0000103f0000103f\""));
         assert!(built_in.contains("Address=\"0x005f0b3b\" Value=\"38040000\""));
         assert!(built_in.contains("Address=\"0x005f0b43\" Value=\"80070000\""));
+    }
+
+    #[test]
+    fn hud_scale_reads_the_ini_like_the_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("spartanport.ini");
+        assert_eq!(hud_scale(&ini), 100);
+        for (value, percent) in [
+            ("130", 130),
+            ("900", 150),
+            ("10", 50),
+            ("0", 100),
+            ("", 100),
+            ("big", 100),
+        ] {
+            fs::write(&ini, format!("fov_scale=120\nhud_scale={value}\n")).unwrap();
+            assert_eq!(hud_scale(&ini), percent, "{value}");
+        }
     }
 
     fn dmi(vendor: &str, product: &str) -> tempfile::TempDir {

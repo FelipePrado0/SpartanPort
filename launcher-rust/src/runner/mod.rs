@@ -585,11 +585,12 @@ impl<'a> Runner<'a> {
             chosen.min(engine_fps)
         ));
         // 13. The controller glyphs and the pause menu's Exit to Desktop row.
-        // The combat HUD at the screen's edges past 16:9, for the size the game renders.
-        let hud = crate::core::options::resolution_size(&graphics.options.render_resolution)
-            .map_or_else(hud_layout::Layout::neutral, |(w, h)| {
-                hud_layout::Layout::new(w, h)
-            });
+        // The combat HUD at the screen's edges past 16:9, for the size the game renders, at the
+        // player's HUD scale.
+        let (width, height) =
+            crate::core::options::resolution_size(&graphics.options.render_resolution)
+                .unwrap_or((1920, 1080));
+        let hud = hud_layout::Layout::new(width, height, graphics_options::hud_scale(&plan.config));
         let mount_args = self.mounts(&plan, &probe_text, &game, &hud);
         if self.host.interrupted() {
             return INTERRUPTED;
@@ -1099,7 +1100,18 @@ pub fn pause_menu_args(
     match pause_menu::build(game, out, source, language, env, layout, log) {
         Ok(made) => made
             .into_iter()
-            .flat_map(|path| ["--pause-menu".to_string(), pause_menu::python_path(&path)])
+            .flat_map(|path| {
+                // A HUD scale resized the combat HUD's camera: the F7 hook finds it by these bits.
+                let mark = path
+                    .parent()
+                    .and_then(|dir| std::fs::read_to_string(dir.join("hud_mark.txt")).ok())
+                    .map(|bits| vec!["--hud-mark".to_string(), bits.trim().to_string()]);
+                [
+                    vec!["--pause-menu".to_string(), pause_menu::python_path(&path)],
+                    mark.unwrap_or_default(),
+                ]
+                .concat()
+            })
             .collect(),
         Err(error) => {
             log(format!("Pause menu: {error}; no Exit to Desktop row"));

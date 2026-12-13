@@ -959,7 +959,7 @@ fn real_hud_layout_finds_every_piece_and_the_pause_menu_still_patches() {
         return;
     };
     let mut data = m.original.clone();
-    let report = apply(&mut data, &Layout::new(3440, 1440));
+    let report = apply(&mut data, &Layout::new(3440, 1440, 100));
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.flash_vertices, 12);
     // The meters' frame keeps its 16:9 distance from the left edge (k = 1.34375 at 3440x1440).
@@ -971,8 +971,45 @@ fn real_hud_layout_finds_every_piece_and_the_pause_menu_still_patches() {
     );
     pause_menu::patch(&data, Some("en"), &|_| None).unwrap();
     let mut same = m.original.clone();
-    apply(&mut same, &Layout::new(1920, 1080));
+    apply(&mut same, &Layout::new(1920, 1080, 100));
     assert!(same == m.original);
+}
+
+#[test]
+fn real_hud_scale_resizes_the_combat_camera_and_tells_the_probe_its_mark() {
+    use spartanport_launcher::runner::hud_layout::{combat_mark, Layout};
+    let Some(game) = dump() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = Vec::new();
+    let layout = Layout::new(1920, 1080, 150);
+    let args = pause_menu_args(
+        &game,
+        dir.path(),
+        &[],
+        Some("en"),
+        &|_| None,
+        &layout,
+        &mut |line| log.push(line),
+    );
+    let mark = format!("{:#010x}", combat_mark(150));
+    assert_eq!(args[2..], ["--hud-mark".to_string(), mark], "{log:?}");
+    assert!(
+        log[0].starts_with("HUD layout: 117/117 anchors, 11/11"),
+        "{log:?}"
+    );
+    let copy = fs::read(dir.path().join("pause_menu").join("R_UI.WAD")).unwrap();
+    let at = find(&copy, b"CAM_HUDCombatCam\0").unwrap();
+    assert_eq!(copy[at + 0x1b0..at + 0x1b4], combat_mark(150).to_le_bytes());
+    // The pause menu's own mark (32.0 one unit up) went nowhere else.
+    assert_eq!(
+        count(&copy, &0x4200_0001u32.to_le_bytes()),
+        count(
+            &fs::read(game.join(pause_menu::WAD)).unwrap(),
+            &0x4200_0001u32.to_le_bytes()
+        )
+    );
 }
 
 #[test]

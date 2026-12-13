@@ -12,18 +12,42 @@
 
 /// The HUD's half width at 16:9, in its camera's units.
 const HALF_WIDTH: f32 = 16.0;
+/// Its half height.
+const HALF_HEIGHT: f32 = 9.0;
+/// The combat HUD camera's width in `R_UI.WAD`.
+const CAMERA_WIDTH: f32 = 32.0;
+/// HUD scale range, percent (`spartanport.ini` `hud_scale`).
+pub const SCALE_MIN: u32 = 50;
+pub const SCALE_MAX: u32 = 150;
+pub const SCALE_NEUTRAL: u32 = 100;
+/// Pieces this far from the middle, up or down, are near the top or bottom edge: with a HUD scale
+/// they keep their distance from it (the hit counter and the side prompts, near the middle, stay).
+const NEAR_EDGE_Y: f32 = 3.0;
 
-/// The layout for one render size.
+/// The layout for one render size and HUD scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     /// How much wider than 16:9 the picture is (1 at 16:9 and narrower).
     k: f32,
+    /// HUD scale, percent.
+    percent: u32,
+}
+
+/// The width the combat HUD's camera gets for a HUD scale (percent), marked one unit up for the F7
+/// hook (`src/hud_hook.h`): 32.0 one unit up at 100%, the game's width with the old mark.
+pub fn combat_mark(percent: u32) -> u32 {
+    (CAMERA_WIDTH / scale_of(percent)).to_bits() + 1
+}
+
+fn scale_of(percent: u32) -> f32 {
+    percent.clamp(SCALE_MIN, SCALE_MAX) as f32 / 100.0
 }
 
 impl Layout {
-    /// The layout of a `width` x `height` picture; 16:9 and narrower keep the game's layout, as do
-    /// sizes within 1% of 16:9 (the even render sizes of the upscalers).
-    pub fn new(width: u32, height: u32) -> Self {
+    /// The layout of a `width` x `height` picture with the HUD at `percent` (clamped to 50 to 150);
+    /// 16:9 and narrower keep the game's layout, as do sizes within 1% of 16:9 (the even render sizes
+    /// of the upscalers), unless the scale changes.
+    pub fn new(width: u32, height: u32, percent: u32) -> Self {
         let k = if height == 0 {
             1.0
         } else {
@@ -31,26 +55,49 @@ impl Layout {
         };
         Self {
             k: if k > 1.01 { k } else { 1.0 },
+            percent: percent.clamp(SCALE_MIN, SCALE_MAX),
         }
     }
 
     /// The game's own layout.
     pub fn neutral() -> Self {
-        Self { k: 1.0 }
+        Self {
+            k: 1.0,
+            percent: SCALE_NEUTRAL,
+        }
     }
 
     pub fn is_neutral(&self) -> bool {
-        self.k == 1.0
+        self.k == 1.0 && self.percent == SCALE_NEUTRAL
     }
 
-    /// How far the edge pieces move out, in the camera's units.
+    fn scale(&self) -> f32 {
+        scale_of(self.percent)
+    }
+
+    /// The combat HUD camera's half width over its 16:9 one: the frame's k, over the HUD scale.
+    fn combat_x(&self) -> f32 {
+        self.k / self.scale()
+    }
+
+    /// How far the edge pieces move out (in when negative), in the camera's units.
     pub fn dx(&self) -> f32 {
-        HALF_WIDTH * self.k - HALF_WIDTH
+        HALF_WIDTH * self.combat_x() - HALF_WIDTH
     }
 
-    /// What the copy's stamp records, so a new size rebuilds it.
+    /// How far the pieces near the top and bottom move out, in the camera's units.
+    pub fn dy(&self) -> f32 {
+        HALF_HEIGHT / self.scale() - HALF_HEIGHT
+    }
+
+    /// The width bits of the combat HUD's camera, marked for F7.
+    pub fn mark(&self) -> u32 {
+        combat_mark(self.percent)
+    }
+
+    /// What the copy's stamp records, so a new size or scale rebuilds it.
     pub fn key(&self) -> String {
-        format!("hud k {:.4}", self.k)
+        format!("hud k {:.4} scale {}%", self.k, self.percent)
     }
 }
 
@@ -254,6 +301,9 @@ struct Quad {
 
 #[derive(Clone, Copy, PartialEq)]
 enum QuadKind {
+    /// The combat HUD camera's: both axes checked; fitted to that camera's whole view (wider past
+    /// 16:9, and with the HUD scale both ways).
+    Fade,
     /// Both axes checked; widened about its centre.
     Backdrop,
     /// x checked only; widened with its texture repeating further when tiled.
@@ -281,7 +331,7 @@ const QUADS: [Quad; 11] = [
         half_width: bits(16.0),
         half_height: bits(9.0),
         depth: bits(0.0),
-        kind: QuadKind::Backdrop,
+        kind: QuadKind::Fade,
     },
     Quad {
         mesh: "MG_dad833e9_0",
@@ -289,7 +339,7 @@ const QUADS: [Quad; 11] = [
         half_width: bits(16.0),
         half_height: bits(9.0),
         depth: bits(0.0),
-        kind: QuadKind::Backdrop,
+        kind: QuadKind::Fade,
     },
     Quad {
         mesh: "MG_b3856aa1_0",
@@ -297,7 +347,7 @@ const QUADS: [Quad; 11] = [
         half_width: bits(16.0),
         half_height: bits(9.0),
         depth: bits(0.0),
-        kind: QuadKind::Backdrop,
+        kind: QuadKind::Fade,
     },
     // The pause camera's: darkening and vignette, display settings and brightness backdrops, the quit
     // confirmation (38.4 by 21.6) with its key-pattern strip, the options' text mask.
@@ -377,6 +427,54 @@ const QUADS: [Quad; 11] = [
 const FLASH_X: u32 = 0x4181_999a;
 const FLASH_Z: u32 = 0xbe4c_cc00;
 
+/// Centred prompts near the top or bottom edge: record name and its y (record + 0xa0, float bits).
+/// Only a HUD scale moves them, up or down by their sign, keeping their distance from that edge.
+const CENTRED: [(&str, u32); 37] = [
+    ("gopb_trianglebg", 0x40ec_0000),
+    ("gopb_trianglebtn", 0x40ec_0000),
+    ("gopb_trianglebtnwin", 0x40ec_0000),
+    ("gopb_trianglebtnfail", 0x40ec_0000),
+    ("gopb_xbg", 0xc0e8_0000),
+    ("gopb_xbtn", 0xc0e8_0000),
+    ("gopb_xbtnwin", 0xc0e8_0000),
+    ("gopb_xbtnfail", 0xc0e8_0000),
+    ("gopb_l1_r1", 0x40ca_0000),
+    ("gopb_l2_r2", 0x40c0_ef0b),
+    ("gopb_l3bg", 0xc0e8_0000),
+    ("gopb_r3bg", 0xc0e8_0000),
+    ("gopb_l3_r3", 0xc0e8_0000),
+    ("gopb_360cwbg", 0xc0a0_0000),
+    ("gopb_360cw", 0xc0a0_0000),
+    ("gopb_360cwwin", 0xc0a0_0000),
+    ("gopb_360cwfail", 0xc0a0_0000),
+    ("gopb_360ccwbg", 0xc0a0_0000),
+    ("gopb_360ccw", 0xc0a0_0000),
+    ("gopb_360ccwwin", 0xc0a0_0000),
+    ("gopb_360ccwfail", 0xc0a0_0000),
+    ("gopb_up180cwbg", 0xc0a0_0000),
+    ("gopb_up180cw", 0xc0a0_0000),
+    ("gopb_up180cwwin", 0xc0a0_0000),
+    ("gopb_up180cwfail", 0xc0a0_0000),
+    ("gopb_up180ccwbg", 0xc0a0_0000),
+    ("gopb_up180ccw", 0xc0a0_0000),
+    ("gopb_up180ccwwin", 0xc0a0_0000),
+    ("gopb_up180ccwfail", 0xc0a0_0000),
+    ("gopb_down180cwbg", 0xc0a0_0000),
+    ("gopb_down180cw", 0xc0a0_0000),
+    ("gopb_down180cwwin", 0xc0a0_0000),
+    ("gopb_down180cwfail", 0xc0a0_0000),
+    ("gopb_down180ccwbg", 0xc0a0_0000),
+    ("gopb_down180ccw", 0xc0a0_0000),
+    ("gopb_down180ccwwin", 0xc0a0_0000),
+    ("gopb_down180ccwfail", 0xc0a0_0000),
+];
+
+/// The combat HUD's camera: its name, its width (32.0) and its 2D flag byte (0x40), as
+/// `pause_menu::mark_combat_hud` finds it.
+const CAMERA: &str = "CAM_HUDCombatCam";
+const CAMERA_WIDTH_AT: usize = 0x1b0;
+const CAMERA_FLAGS_AT: usize = 0x169;
+
 const VERTEX: usize = 20;
 
 fn get(data: &[u8], at: usize) -> Option<u32> {
@@ -434,7 +532,7 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
     let mut report = Report {
         anchors: (
             0,
-            ANCHORS.len() + RIGHT_ANCHORS.len() + PAIRED_PROMPTS.len() * 4 * 3,
+            ANCHORS.len() + RIGHT_ANCHORS.len() + PAIRED_PROMPTS.len() * 4 * 3 + CENTRED.len() + 1,
         ),
         quads: (0, QUADS.len()),
         flash_vertices: 0,
@@ -442,14 +540,16 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
     if layout.is_neutral() {
         return report;
     }
-    let dx = layout.dx();
+    let (dx, dy) = (layout.dx(), layout.dy());
     let mut names: Vec<&str> = ANCHORS
         .iter()
         .chain(&RIGHT_ANCHORS)
+        .chain(&CENTRED)
         .map(|(n, _)| *n)
         .collect();
     names.extend(PAIRED_PROMPTS.iter().flat_map(|(m, c, _)| [*m, *c]));
     names.extend(QUADS.iter().map(|q| q.mesh));
+    names.push(CAMERA);
     names.sort_unstable();
     names.dedup();
     let found = find_names(data, &names);
@@ -462,6 +562,13 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
             .map(|record| record + offset)
             .find(|&f| get(data, f) == Some(original))
     };
+    // A piece near the top or bottom edge keeps its distance from it (HUD scale).
+    let lift = |data: &mut [u8], y_at: usize| {
+        let y = f32::from_bits(get(data, y_at).unwrap_or(0));
+        if y.abs() >= NEAR_EDGE_Y {
+            set(data, y_at, y + y.signum() * dy);
+        }
+    };
     let anchors = ANCHORS
         .iter()
         .map(|&(n, x)| (n, x, if f32::from_bits(x) < 0.0 { -1.0 } else { 1.0 }))
@@ -469,8 +576,30 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
     for (name, x, side) in anchors {
         if let Some(f) = field(data, name, 0x9c, x) {
             set(data, f, f32::from_bits(x) + side * dx);
+            lift(data, f + 4);
             report.anchors.0 += 1;
         }
+    }
+    for &(name, y) in &CENTRED {
+        if let Some(f) = field(data, name, 0xa0, y) {
+            lift(data, f);
+            report.anchors.0 += 1;
+        }
+    }
+    // The camera: narrower for a bigger HUD, wider for a smaller one, marked for F7 (at 100% the
+    // pause menu's patch marks it).
+    let camera = at(CAMERA).iter().copied().find(|&record| {
+        get(data, record + CAMERA_WIDTH_AT) == Some(CAMERA_WIDTH.to_bits())
+            && data
+                .get(record + CAMERA_FLAGS_AT)
+                .is_some_and(|f| f & 0x40 != 0)
+    });
+    if let Some(record) = camera {
+        if layout.percent != SCALE_NEUTRAL {
+            let w = record + CAMERA_WIDTH_AT;
+            data[w..w + 4].copy_from_slice(&layout.mark().to_le_bytes());
+        }
+        report.anchors.0 += 1;
     }
     for (model, clip, joints) in &PAIRED_PROMPTS {
         for joint in joints {
@@ -509,7 +638,7 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
         let mut fitted = false;
         let mut vertex = start + (4 - start % 4) % 4;
         while vertex + 4 * VERTEX <= end {
-            if fit(data, vertex, quad, layout.k) {
+            if fit(data, vertex, quad, layout) {
                 fitted = true;
                 vertex += 4 * VERTEX;
             } else {
@@ -533,7 +662,7 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
 }
 
 /// Widens the quad at `at` when its 4 vertices (and the UVs after them, for a strip) are `quad`'s.
-fn fit(data: &mut [u8], at: usize, quad: &Quad, k: f32) -> bool {
+fn fit(data: &mut [u8], at: usize, quad: &Quad, layout: &Layout) -> bool {
     let xy = |data: &[u8], i: usize| {
         (
             get(data, at + i * VERTEX),
@@ -547,7 +676,7 @@ fn fit(data: &mut [u8], at: usize, quad: &Quad, k: f32) -> bool {
         };
         let (x, y) = (f32::from_bits(x), f32::from_bits(y));
         match quad.kind {
-            QuadKind::Backdrop => {
+            QuadKind::Fade | QuadKind::Backdrop => {
                 (x - quad.centre).abs().to_bits() == quad.half_width
                     && y.abs().to_bits() == quad.half_height
                     && z == quad.depth
@@ -571,6 +700,11 @@ fn fit(data: &mut [u8], at: usize, quad: &Quad, k: f32) -> bool {
         QuadKind::View { left, right, .. } => (f32::from_bits(left) + f32::from_bits(right)) / 2.0,
         _ => quad.centre,
     };
+    // The combat HUD's camera follows the HUD scale both ways; the pause and 3D ones only the frame.
+    let (k, ky) = match quad.kind {
+        QuadKind::Fade => (layout.combat_x(), 1.0 / layout.scale()),
+        _ => (layout.k, 1.0),
+    };
     if let QuadKind::Strip { tiled: true } = quad.kind {
         let uv = at + 4 * VERTEX;
         let us: Vec<f32> = (0..4)
@@ -590,6 +724,10 @@ fn fit(data: &mut [u8], at: usize, quad: &Quad, k: f32) -> bool {
     for i in 0..4 {
         let x = f32::from_bits(get(data, at + i * VERTEX).unwrap_or(0));
         set(data, at + i * VERTEX, centre + (x - centre) * k);
+        if ky != 1.0 {
+            let y = f32::from_bits(get(data, at + i * VERTEX + 4).unwrap_or(0));
+            set(data, at + i * VERTEX + 4, y * ky);
+        }
     }
     true
 }
@@ -632,13 +770,13 @@ mod tests {
 
     #[test]
     fn only_sizes_wider_than_16_9_move_the_hud() {
-        assert!(Layout::new(1920, 1080).is_neutral());
-        assert!(Layout::new(1904, 1072).is_neutral()); // an upscaler's even 16:9
-        assert!(Layout::new(1280, 960).is_neutral());
-        assert!(Layout::new(1080, 1920).is_neutral());
-        assert!((Layout::new(2560, 1080).dx() - 16.0 / 3.0).abs() < 1e-4);
-        assert!((Layout::new(3440, 1440).dx() - (9.0 * 3440.0 / 1440.0 - 16.0)).abs() < 1e-4);
-        assert!((Layout::new(5120, 1440).dx() - 16.0).abs() < 1e-4);
+        assert!(Layout::new(1920, 1080, 100).is_neutral());
+        assert!(Layout::new(1904, 1072, 100).is_neutral()); // an upscaler's even 16:9
+        assert!(Layout::new(1280, 960, 100).is_neutral());
+        assert!(Layout::new(1080, 1920, 100).is_neutral());
+        assert!((Layout::new(2560, 1080, 100).dx() - 16.0 / 3.0).abs() < 1e-4);
+        assert!((Layout::new(3440, 1440, 100).dx() - (9.0 * 3440.0 / 1440.0 - 16.0)).abs() < 1e-4);
+        assert!((Layout::new(5120, 1440, 100).dx() - 16.0).abs() < 1e-4);
     }
 
     #[test]
@@ -656,7 +794,7 @@ mod tests {
         ]
         .concat();
         let before = data.clone();
-        let layout = Layout::new(5120, 1440); // k 2: the 16:9 frame's edges at +-32
+        let layout = Layout::new(5120, 1440, 100); // k 2: the 16:9 frame's edges at +-32
         let dx = layout.dx();
         assert!((dx - 16.0).abs() < 1e-4);
         let report = apply(&mut data, &layout);
@@ -683,7 +821,7 @@ mod tests {
         assert_eq!(again, data);
         // 16:9 leaves every byte.
         let mut same = before.clone();
-        assert_eq!(apply(&mut same, &Layout::new(1920, 1080)).anchors.0, 0);
+        assert_eq!(apply(&mut same, &Layout::new(1920, 1080, 100)).anchors.0, 0);
         assert_eq!(same, before);
     }
 
@@ -702,7 +840,7 @@ mod tests {
         ]
         .concat();
         data[0x700 + 0x312..0x700 + 0x314].copy_from_slice(&0x4980u16.to_le_bytes());
-        let layout = Layout::new(2560, 1080);
+        let layout = Layout::new(2560, 1080, 100);
         let report = apply(&mut data, &layout);
         let dx = layout.dx();
         assert!((dx - 16.0 / 3.0).abs() < 1e-4);
@@ -741,7 +879,7 @@ mod tests {
             quad_mesh("MG_f99c80cd_0", full.map(|(x, y, _)| (x, y, 0.8))),
         ]
         .concat();
-        let report = apply(&mut data, &Layout::new(3440, 1440));
+        let report = apply(&mut data, &Layout::new(3440, 1440, 100));
         let k = (3440.0f32 / 1440.0) / (16.0 / 9.0);
         let x = |mesh: usize| f32::from_bits(get(&data, mesh * 0xe0 + 0x40).unwrap());
         assert_eq!(x(0), -16.0 * k);
@@ -758,7 +896,7 @@ mod tests {
             data[at..at + 4].copy_from_slice(&x.to_le_bytes());
             data[at + 8..at + 12].copy_from_slice(&FLASH_Z.to_le_bytes());
         }
-        let layout = Layout::new(5120, 1440);
+        let layout = Layout::new(5120, 1440, 100);
         let report = apply(&mut data, &layout);
         let dx = layout.dx();
         assert_eq!(
@@ -770,5 +908,93 @@ mod tests {
             -f32::from_bits(0x4181_999a) - dx
         );
         assert_eq!(report.flash_vertices, 2);
+    }
+
+    #[test]
+    fn hud_scale_is_clamped_and_alone_moves_the_hud() {
+        assert_eq!(
+            Layout::new(1920, 1080, 10),
+            Layout::new(1920, 1080, SCALE_MIN)
+        );
+        assert_eq!(
+            Layout::new(1920, 1080, 900),
+            Layout::new(1920, 1080, SCALE_MAX)
+        );
+        assert!(!Layout::new(1920, 1080, 150).is_neutral());
+        assert!(!Layout::new(1080, 1920, 50).is_neutral());
+        assert_ne!(
+            Layout::new(3440, 1440, 100).key(),
+            Layout::new(3440, 1440, 120).key()
+        );
+        assert_eq!(combat_mark(100), 0x4200_0001);
+        assert_eq!(f32::from_bits(combat_mark(150) - 1), 32.0 / 1.5);
+        assert_eq!(f32::from_bits(combat_mark(50) - 1), 64.0);
+    }
+
+    #[test]
+    fn a_hud_scale_resizes_the_camera_and_keeps_the_pieces_in_their_corners() {
+        let mut camera = record("CAM_HUDCombatCam", &[(0x1b0, 32.0f32.to_bits())]);
+        camera[0x169] = 0xc0;
+        let mut data = [
+            record(
+                "goblhealthmeter",
+                &[(0x9c, 0xc132_a29c), (0xa0, 7.025f32.to_bits())],
+            ),
+            record(
+                "gohitcounter",
+                &[(0x9c, 0x4148_0000), (0xa0, 1.0f32.to_bits())],
+            ),
+            record(
+                "gopb_trianglebg",
+                &[(0x9c, 0xbad7_0002), (0xa0, 0x40ec_0000)],
+            ),
+            camera,
+        ]
+        .concat();
+        let layout = Layout::new(1920, 1080, 150);
+        let (dx, dy) = (layout.dx(), layout.dy());
+        assert!((dx - (16.0 / 1.5 - 16.0)).abs() < 1e-4, "{dx}");
+        assert!((dy + 3.0).abs() < 1e-4, "{dy}");
+        let report = apply(&mut data, &layout);
+        // Top left: in from both edges by its 16:9 distance, grown with the HUD.
+        assert_eq!(
+            x_at(&data, "goblhealthmeter", 0x9c),
+            f32::from_bits(0xc132_a29c) - dx
+        );
+        assert_eq!(x_at(&data, "goblhealthmeter", 0xa0), 7.025 + dy);
+        // Near the middle, up and down: only sideways.
+        assert_eq!(x_at(&data, "gohitcounter", 0x9c), 12.5 + dx);
+        assert_eq!(x_at(&data, "gohitcounter", 0xa0), 1.0);
+        // Centred near the top: only up and down.
+        assert_eq!(
+            x_at(&data, "gopb_trianglebg", 0x9c),
+            f32::from_bits(0xbad7_0002)
+        );
+        assert_eq!(x_at(&data, "gopb_trianglebg", 0xa0), 7.375 + dy);
+        assert_eq!(get(&data, 3 * 0x700 + 0x1b0), Some(combat_mark(150)));
+        assert_eq!(report.anchors.0, 4);
+    }
+
+    #[test]
+    fn with_a_hud_scale_the_combat_fades_still_cover_the_screen() {
+        let full = [
+            (-16.0, 9.0, 0.0),
+            (16.0, -9.0, 0.0),
+            (16.0, 9.0, 0.0),
+            (-16.0, -9.0, 0.0),
+        ];
+        let mut data = [
+            quad_mesh("MG_20743d53_0", full),
+            quad_mesh("MG_f99c80cd_0", full.map(|(x, y, _)| (x, y, 0.8))),
+        ]
+        .concat();
+        let report = apply(&mut data, &Layout::new(1920, 1080, 50));
+        let at = |mesh: usize, field: usize| {
+            f32::from_bits(get(&data, mesh * 0xe0 + 0x40 + field).unwrap())
+        };
+        assert_eq!((at(0, 0), at(0, 4)), (-32.0, 18.0));
+        // The pause camera keeps its size: its darkening too.
+        assert_eq!((at(1, 0), at(1, 4)), (-16.0, 9.0));
+        assert_eq!(report.quads.0, 2);
     }
 }

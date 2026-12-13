@@ -116,6 +116,17 @@ the start, which resized the HUD and needed a restart. An older patch file that 
 third-party one, or the Ultrawide mod of 3.2.x) makes the hook log `FOV: live unavailable (camera site already patched)` and keeps its own field of
 view; on success the log says `FOV: live hook ready (picture k ...)`.
 
+## HUD scale (`hud_scale`)
+
+`hud_scale` in `spartanport.ini` (percent, 50 to 150, default 100) sizes the combat HUD and the button prompts,
+which stay in the screen's corners. The launcher slider, the overlay (Insert) and the game's Graphics Settings
+change it; it applies on the next start, because the launcher places the HUD in its copy of `R_UI.WAD`
+(`launcher-rust/src/runner/hud_layout.rs`): the combat HUD camera (`CAM_HUDCombatCam`) gets a width of
+`32 / scale`, the corner pieces move by the difference so they keep their margin (scaled with them), and the
+prompts centred near the top and bottom move with the edge. The log says
+`HUD layout: ... (hud k ... scale N%)` and, when the scale is not 100, `HUD: F7 hook ready (combat HUD camera,
+scaled, mark ...)`: the F7 hook recognises the scaled camera by its own mark.
+
 ## Other resolutions
 
 `tools/make_ultrawide_patch.py` writes the entries of the mod (it needs the 6e72 `eboot.bin` and capstone):

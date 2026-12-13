@@ -117,7 +117,7 @@ static float Tangent(float sine, float cosine, float factor) {
 // Runs the F7 stub as the projection code would: rbx the view, rcx the 2D camera with its width bits
 // at +0xd8, xmm1 the width as loaded (a wide patch's cave scales it). Returns the width the code goes
 // on with and checks the replayed lea instructions (rsi, rax).
-static float HudWidth(uint32_t bits, uint32_t hide, float width, uint32_t* hits) {
+static float HudWidth(uint32_t bits, uint32_t hide, float width, uint32_t* hits, uint32_t mark = SPARTAN_HUD_MARK) {
     unsigned char* code = Executable();
     const unsigned char entry[] = {0x53, 0x48,0x89,0xfb, 0x48,0x89,0xf1, 0xc5,0xf8,0x28,0xc8,
                                    0xff,0x25,0,0,0,0};  // push rbx; rbx, rcx; xmm1 = width
@@ -126,7 +126,7 @@ static float HudWidth(uint32_t bits, uint32_t hide, float width, uint32_t* hits)
     std::memcpy(code + sizeof(entry), &stub, 8);
     std::atomic<uint32_t> flag[2]{hide, 0};
     const uintptr_t table = 0x123456789abcull;
-    assert(spartanport_hud_build_stub(code + 64, Address(flag), table, exit) < 448);
+    assert(spartanport_hud_build_stub(code + 64, Address(flag), table, exit, mark) < 448);
     const unsigned char leave[] = {0xc5,0xf8,0x28,0xc1, 0x48,0x89,0x33, 0x48,0x89,0x43,0x08, 0x5b, 0xc3};
     std::memcpy(code + 512, leave, sizeof(leave));
     Seal(code);
@@ -213,6 +213,20 @@ int main(int argc, char** argv) {
         for (const uint32_t other : {0x42000000u, 0x42000002u, 0x41ffffffu, 0u}) {
             assert(HudWidth(other, 1, 43.0f, &hits) == 43.0f && hits == 0);
         }
+        // A HUD scale resizes the camera (150%: 32 / 1.5, one unit up); the launcher passes those bits
+        // (--hud-mark) and only they collapse.
+        uint32_t scaled;
+        const float width = 32.0f / 1.5f;
+        std::memcpy(&scaled, &width, 4);
+        ++scaled;
+        assert(HudWidth(scaled, 1, 28.0f, &hits, scaled) >= 1e29f && hits == 1);
+        assert(HudWidth(SPARTAN_HUD_MARK, 1, 32.0f, &hits, scaled) == 32.0f && hits == 0);
+        assert(HudWidth(scaled, 1, 28.0f, &hits) == 28.0f && hits == 0);
+        assert(spartanport_hud_mark_parse("0x41aaaaac") == 0x41aaaaacu);
+        assert(spartanport_hud_mark_parse(nullptr) == SPARTAN_HUD_MARK);
+        assert(spartanport_hud_mark_parse("") == SPARTAN_HUD_MARK);
+        assert(spartanport_hud_mark_parse("wide") == SPARTAN_HUD_MARK);
+        assert(spartanport_hud_mark_parse("0x0") == SPARTAN_HUD_MARK);
     }
 
     const char* path = "stat-multipliers-test.ini";

@@ -2,6 +2,7 @@
 #ifndef SPARTAN_HUD_HOOK_H
 #define SPARTAN_HUD_HOOK_H
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "signature.h"
 
@@ -11,7 +12,8 @@
  * patches return here with it scaled). The combat HUD's camera (CAM_HUDCombatCam) has the same
  * width as the pause, video, end and loading cameras (32.0), and the game copies the camera out of
  * its R_UI.WAD record, so the launcher marks it in its copy of the WAD: 32.0 one unit up
- * (SPARTAN_HUD_MARK, launcher-rust/src/runner/pause_menu.rs). While the flag is set, the stub swaps
+ * (SPARTAN_HUD_MARK, launcher-rust/src/runner/pause_menu.rs; with a HUD scale the width is 32 / scale
+ * one unit up, passed as --hud-mark). While the flag is set, the stub swaps
  * the marked camera's width for 1e30: the projection scales every vertex of that camera onto the
  * centre, so meters, orbs, prompts and counters draw no pixel, while the world and the other 2D
  * cameras stay. flag[0] is the request (the pad clears it while the overlay or a QTE prompt is up),
@@ -34,7 +36,16 @@ static inline uintptr_t spartanport_hud_table(const unsigned char *site) {
     return (uintptr_t)site + SPARTAN_HUD_HOOK_LENGTH + (intptr_t)disp;
 }
 
-static inline unsigned spartanport_hud_build_stub(unsigned char *out, uintptr_t flag, uintptr_t table, uintptr_t resume) {
+/* The camera's width bits the stub looks for: --hud-mark (the launcher passes it when a HUD scale
+ * resized the camera, launcher-rust/src/runner/hud_layout.rs combat_mark), else SPARTAN_HUD_MARK. */
+static inline uint32_t spartanport_hud_mark_parse(const char *text) {
+    char *end = NULL;
+    const unsigned long bits = text && *text ? strtoul(text, &end, 0) : 0;
+    return bits && bits <= 0xffffffffUL && end && !*end ? (uint32_t)bits : SPARTAN_HUD_MARK;
+}
+
+static inline unsigned spartanport_hud_build_stub(unsigned char *out, uintptr_t flag, uintptr_t table, uintptr_t resume,
+                                                  uint32_t mark) {
     static const unsigned char body[] = {
         0x48,0xb8, 0,0,0,0,0,0,0,0,                         /*  0 movabs rax, flag */
         0x83,0x38,0x00,                                     /* 10 cmp dword [rax], 0 */
@@ -50,6 +61,7 @@ static inline unsigned spartanport_hud_build_stub(unsigned char *out, uintptr_t 
     };
     memcpy(out, body, sizeof(body));
     memcpy(out + 2, &flag, 8);
+    memcpy(out + 21, &mark, 4);
     memcpy(out + 49, &table, 8);
     memcpy(out + sizeof(body), &resume, 8);
     return sizeof(body) + 8;
