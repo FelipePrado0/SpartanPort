@@ -673,6 +673,21 @@ int main() {
         }
         SpartanSettings::Load();
         assert(!v.hud_hidden);
+        // hud_centered (launcher option, read at start by the launcher): kept by Save().
+        {
+            std::ofstream out(path);
+            out << "hud_centered=1\n";
+        }
+        SpartanSettings::Load();
+        assert(v.hud_centered);
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_centered=1\n") != std::string::npos);
+        {
+            std::ofstream out(path);
+            out << "hud_centered=0\n";
+        }
+        SpartanSettings::Load();
+        assert(!v.hud_centered);
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "");

@@ -129,6 +129,9 @@ struct Values {
     /// player who never touched it keeps the HUD). hud_context_blocked: the overlay is open or a QTE prompt
     /// is up (set by the pad, src/runtime_pad.c), which makes the HUD show regardless.
     std::atomic<bool> hud_hidden{false};
+    /// The combat HUD in the 16:9 middle past 16:9 (hud_centered): the launcher places it at start;
+    /// the game only keeps the key.
+    std::atomic<bool> hud_centered{false};
     std::atomic<bool> hud_context_blocked{false};
     /// What the F7 stub reads (src/hud_hook.h): [0] HudHidden() as the pad last saw it, [1] how many
     /// times the stub collapsed the combat HUD's camera.
