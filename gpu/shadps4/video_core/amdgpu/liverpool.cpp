@@ -810,7 +810,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     // spartanport: after the writes before it (the buffer label: WriteData, which
                     // may still be queued on the draw recording thread).
                     if (rasterizer) {
-                        rasterizer->NoteFlip();
                         rasterizer->RunInOrder(&SignalFlip, header, sizeof(u32),
                                                SpartanToggle::PipelinedMemoryWrites);
                     } else {

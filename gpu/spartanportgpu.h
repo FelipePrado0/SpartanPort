@@ -84,7 +84,7 @@ void spartanportgpu_engine_fps_cap(int fps);
 /* For the log line of the next cap: the prompt kinds counting (SPARTAN_QTE_KIND_* bits, src/qte_hook.h)
  * and the prompt type (+0x10 of the QTE block) when the update counts, else -1. */
 void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type);
-/* A game menu or a prompt is up: the hidden HUD shows meanwhile (spartanport_hud_rule.h). */
+/* The overlay or a QTE prompt is up: the hidden HUD shows meanwhile (src/hud_hook.h). */
 void spartanportgpu_hud_blocked(int blocked);
 /* The cap has been held 20 s: logged once, with the kinds still counting (a hook that also runs
  * outside prompts would keep the game at 60). */
