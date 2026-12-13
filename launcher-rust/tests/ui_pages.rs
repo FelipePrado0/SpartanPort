@@ -50,6 +50,35 @@ fn graphics_rows_change_the_right_keys() {
 }
 
 #[test]
+fn the_game_gets_the_dump_version_for_the_overlay() {
+    // The port's own param.sfo has no APP_VER: the overlay's Game row reads the dump's from here.
+    let dir = tempfile::tempdir().unwrap();
+    let dump = dir.path().join("dump");
+    std::fs::create_dir_all(dump.join("sce_sys")).unwrap();
+    std::fs::write(dump.join("eboot.bin"), b"elf").unwrap();
+    std::fs::write(
+        dump.join("sce_sys").join("param.sfo"),
+        sfo(&[("TITLE_ID", "CUSA01623"), ("APP_VER", "01.02")]),
+    )
+    .unwrap();
+    let mut state = state(dir.path());
+    let env = |state: &spartanport_launcher::ui::app::State| {
+        game_environment(
+            state.store.app(),
+            &state.paths,
+            "en",
+            &indexmap::IndexMap::new(),
+            true,
+        )
+    };
+    assert!(!env(&state).contains_key("SPARTAN_GAME_VERSION"));
+    state
+        .store
+        .set("game_dir", serde_json::json!(dump.display().to_string()));
+    assert_eq!(env(&state)["SPARTAN_GAME_VERSION"], "01.02");
+}
+
+#[test]
 fn a_stored_string_zero_shows_checked_like_the_game_gets_it() {
     // Python truthiness: "0" is a non-empty string, so the game gets SPARTAN_HDR=1, and the box
     // shows what the game gets.

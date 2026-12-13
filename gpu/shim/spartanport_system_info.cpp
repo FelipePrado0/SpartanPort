@@ -219,7 +219,7 @@ const Info& Collect(const Vulkan::Instance& instance, bool hdr, const std::strin
     info.renderer = "Emulated (Vulkan)";
     info.hdr = hdr ? 1 : 0;
     const auto& elf = Common::ElfInfo::Instance();
-    info.game = std::string(elf.GameSerial()) + (elf.AppVer().empty() ? "" : " v" + std::string(elf.AppVer()));
+    info.game = GameLabel(elf.GameSerial(), elf.AppVer(), Env("SPARTAN_GAME_VERSION"));
     std::printf("%sSettings: %s\nEnvironment: %s\n", Header(info).c_str(), Settings().c_str(), Environment().c_str());
     std::fflush(stdout);
     return info;

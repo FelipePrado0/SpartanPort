@@ -213,6 +213,10 @@ pub fn environment(
         env.insert("SPARTAN_PATCHES".into(), names.join(";"));
         env.insert("SPARTAN_PATCHES_ONLY".into(), "1".into());
     }
+    // The port's own param.sfo has no APP_VER: the overlay's Game row shows the dump's.
+    if let Some(info) = installation.info().filter(|info| info.version != "?") {
+        env.insert("SPARTAN_GAME_VERSION".into(), info.version.clone());
+    }
     let user_dir = settings.get_str("user_dir");
     if !user_dir.is_empty() {
         env.insert(var("user_dir").into(), user_dir);

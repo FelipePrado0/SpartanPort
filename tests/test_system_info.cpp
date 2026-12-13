@@ -39,6 +39,11 @@ int main() {
     assert(I::WindowsName(6, 1, 7601) == "Windows 6.1 (build 7601)");
     assert(I::WindowsName(0, 0, 0).empty());
 
+    // Game row: the eboot's APP_VER, else the dump's from the launcher (the port's SFO has none).
+    assert(I::GameLabel("CUSA01623", "01.02", "01.00") == "CUSA01623 v01.02");
+    assert(I::GameLabel("CUSA01623", "", "01.02") == "CUSA01623 v01.02");
+    assert(I::GameLabel("CUSA01623", "", "") == "CUSA01623");
+
     I::Info info;
     info.port = "3.3.0 (264eaebf8)";
     info.cpu = "AMD Ryzen 5 5600X 6-Core Processor";

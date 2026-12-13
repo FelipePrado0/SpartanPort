@@ -31,6 +31,13 @@ inline const char* Same(const char* text) {
     return text;
 }
 
+/// The Game row: serial and the eboot's APP_VER, else the dump's the launcher passes (the port's own
+/// param.sfo has none).
+inline std::string GameLabel(std::string_view serial, std::string_view app_ver, std::string_view launcher_ver) {
+    const std::string_view version = app_ver.empty() ? launcher_ver : app_ver;
+    return std::string(serial) + (version.empty() ? "" : " v" + std::string(version));
+}
+
 /// The CPUID brand string (leaves 0x80000002 to 0x80000004, EAX EBX ECX EDX each), trimmed.
 inline std::string CpuBrand(const uint32_t (&regs)[12]) {
     std::string text(reinterpret_cast<const char*>(regs), sizeof(regs));
