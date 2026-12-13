@@ -700,6 +700,13 @@ pub fn top_right(state: &State, version: bool) -> Element<'_, Message> {
     let language = lang_menu::button_view(state);
     let buttons = if !version {
         row![language]
+    } else if state.page != crate::ui::pages::Page::Home {
+        // The links belong to the Home (spec 3.3.0 item 10); a drawer has them on Support.
+        if state.rtl {
+            row![language, version_menu::button_view(state)]
+        } else {
+            row![version_menu::button_view(state), language]
+        }
     } else if state.rtl {
         row![
             language,
