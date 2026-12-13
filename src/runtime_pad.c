@@ -1423,13 +1423,19 @@ static void overlay_chords(PadData *d) {
     if (overlay_chord_hidden & BTN_R2) d->r2=0;
 }
 /* A hidden HUD (F7) shows while the overlay is open or a QTE prompt is up. Not on the game's menus:
- * the pad only guesses those (game_menu), and the guess kept F7 off on a pad standing still. */
+ * the pad only guesses those (game_menu), and the guess kept F7 off on a pad standing still. The
+ * QTE line names the prompt kinds: casting the R2 magic also yields for ~4 s, and the kind it
+ * trips tells which one to leave out (3.3.0 pending item). */
 static void note_hud_block(bool overlay, unsigned qte_kinds) {
     static int last=-1;
     const int reason=overlay ? 1 : qte_kinds ? 2 : 0;
     if (reason!=last) {
-        static const char *const why[]={"free","yields (overlay open)","yields (QTE prompt)"};
-        printf("HUD: F7 %s\n",why[reason]);
+        static const char *const why[]={"free","yields (overlay open)","yields (QTE prompt"};
+        static const char *const kind_names[SPARTAN_QTE_KINDS]={"update","timed","repeat","charged","circle"};
+        char kinds[64]="";
+        for (unsigned k=0;reason==2 && k<SPARTAN_QTE_KINDS;++k)
+            if (qte_kinds>>k & 1) snprintf(kinds+strlen(kinds),sizeof(kinds)-strlen(kinds),"%s%s",*kinds ? "+" : ": ",kind_names[k]);
+        printf("HUD: F7 %s%s%s\n",why[reason],kinds,reason==2 ? ")" : "");
         last=reason;
     }
     spartanportgpu_hud_blocked(reason!=0);
