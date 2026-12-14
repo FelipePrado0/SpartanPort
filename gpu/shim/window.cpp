@@ -280,6 +280,11 @@ bool WindowSDL::PollEvents() {
         }
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            // spartanport: the only way the window thread ends the game (exit code 0): say which.
+            std::printf("Window: %s\n", event.type == SDL_EVENT_QUIT
+                                             ? "quit requested (Ctrl+C, end of the Windows session)"
+                                             : "close requested (Alt+F4, the window's or the taskbar's close)");
+            std::fflush(stdout);
             is_open = false;
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
