@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Run: out/gpu/cache-storage-test <dir> (a new directory that the test creates and removes).
 // Exercise the production IO worker without a window, guest process or Vulkan device.
+#include <algorithm>
 #include <atomic>
 #include <barrier>
 #include <cassert>
@@ -161,9 +162,153 @@ int main(int argc, char** argv) {
     // A saved blob is on disk when Flush returns; a closed cache has nothing to flush.
     assert(cache.Save(Storage::BlobType::ShaderBinary, "flushed", std::vector<u32>{7}));
     assert(cache.Flush(std::chrono::seconds(5)));
-    assert(std::filesystem::file_size(cache_root / "TEST00000" / "flushed.spv") == sizeof(u32));
+    std::vector<u32> flushed;
+    cache.Load(Storage::BlobType::ShaderBinary, "flushed", flushed);
+    assert(flushed == std::vector<u32>{7});
     cache.Close();
     assert(cache.Flush(std::chrono::seconds(5)));
+
+    // Shader metas and binaries live in one pack file: an antivirus inspects every newly opened
+    // file (~3.5 ms each, ~10 ms with the prefetch threads), so tens of thousands of loose files
+    // stalled the GPU thread on every program it read.
+    const auto game_dir = cache_root / "TEST00000";
+    const auto loose_count = [&] {
+        size_t n = 0;
+        for (const auto& entry : std::filesystem::directory_iterator{game_dir}) {
+            const auto ext = entry.path().extension();
+            n += ext == ".spv" || ext == ".meta";
+        }
+        return n;
+    };
+    cache.Open();
+    assert(cache.Save(Storage::BlobType::ShaderBinary, "0xa_0", std::vector<u32>{1, 2, 3}));
+    assert(cache.Save(Storage::BlobType::ShaderMeta, "0xa", std::vector<u8>{4, 5}));
+    assert(cache.Flush(std::chrono::seconds(5)));
+    assert(loose_count() == 1); // the meta, kept loose for the launcher's shader export
+    std::filesystem::remove(game_dir / "0xa.meta"); // the pack's copy is the one read
+    std::vector<u32> spv;
+    std::vector<u8> meta;
+    cache.Load(Storage::BlobType::ShaderBinary, "0xa_0", spv);
+    cache.Load(Storage::BlobType::ShaderMeta, "0xa", meta);
+    assert((spv == std::vector<u32>{1, 2, 3}) && (meta == std::vector<u8>{4, 5}));
+    // The newest save of a name wins; the type keeps a meta and a binary of one name apart.
+    assert(cache.Save(Storage::BlobType::ShaderBinary, "0xa_0", std::vector<u32>{9}));
+    assert(cache.Save(Storage::BlobType::ShaderBinary, "0xa", std::vector<u32>{8}));
+    assert(cache.Flush(std::chrono::seconds(5)));
+    cache.Load(Storage::BlobType::ShaderBinary, "0xa_0", spv);
+    assert(spv == std::vector<u32>{9});
+    cache.Load(Storage::BlobType::ShaderMeta, "0xa", meta);
+    assert((meta == std::vector<u8>{4, 5}));
+    cache.Close();
+
+    // The pack survives a restart; a loose file from an older build loads and moves into the pack.
+    std::ofstream(game_dir / "0xb.meta", std::ios::binary) << "old";
+    cache.Open();
+    cache.Load(Storage::BlobType::ShaderBinary, "0xa_0", spv);
+    assert(spv == std::vector<u32>{9});
+    cache.Load(Storage::BlobType::ShaderMeta, "0xb", meta);
+    assert((meta == std::vector<u8>{'o', 'l', 'd'}));
+    assert(cache.Flush(std::chrono::seconds(5)));
+    assert(std::filesystem::exists(game_dir / "0xb.meta"));
+    std::filesystem::remove(game_dir / "0xb.meta");
+    cache.Load(Storage::BlobType::ShaderMeta, "0xb", meta);
+    assert((meta == std::vector<u8>{'o', 'l', 'd'}));
+    // Prefetch moves a loose blob too (the startup prefetch converts the whole folder).
+    std::ofstream(game_dir / "0xc_0.spv", std::ios::binary) << "abcd";
+    cache.Prefetch(Storage::BlobType::ShaderBinary, "0xc_0");
+    assert(cache.Flush(std::chrono::seconds(5)));
+    assert(!std::filesystem::exists(game_dir / "0xc_0.spv"));
+    // Names list packed and loose blobs once each.
+    std::ofstream(game_dir / "0xd.meta", std::ios::binary) << "d";
+    auto metas = cache.ListBlobs(Storage::BlobType::ShaderMeta);
+    std::ranges::sort(metas);
+    assert((metas == std::vector<std::string>{"0xa", "0xb", "0xd"}));
+    auto binaries = cache.ListBlobs(Storage::BlobType::ShaderBinary);
+    std::ranges::sort(binaries);
+    assert((binaries == std::vector<std::string>{"0xa", "0xa_0", "0xc_0", "flushed"}));
+    cache.Close();
+
+    // A game that ends mid-write leaves a partial index entry and pack tail: earlier blobs load,
+    // later saves still land, and a damaged blob reads as a miss instead of a wrong shader.
+    std::ofstream(game_dir / "shaders.pidx", std::ios::binary | std::ios::app)
+        << std::string("\x05\x00xy", 4);
+    std::ofstream(game_dir / "shaders.pack", std::ios::binary | std::ios::app) << "zz";
+    cache.Open();
+    cache.Load(Storage::BlobType::ShaderMeta, "0xb", meta);
+    assert((meta == std::vector<u8>{'o', 'l', 'd'}));
+    assert(cache.Save(Storage::BlobType::ShaderBinary, "0xe_0", std::vector<u32>{7}));
+    assert(cache.Flush(std::chrono::seconds(5)));
+    cache.Close();
+    cache.Open();
+    cache.Load(Storage::BlobType::ShaderBinary, "0xe_0", spv);
+    assert(spv == std::vector<u32>{7});
+    cache.Close();
+    {
+        std::fstream pack(game_dir / "shaders.pack", std::ios::binary | std::ios::in | std::ios::out);
+        pack.seekg(0, std::ios::end);
+        const auto size = static_cast<std::streamoff>(pack.tellg());
+        pack.seekp(size - 1); // the last byte is 0xe_0's binary
+        pack.put('\x55');
+    }
+    cache.Open();
+    spv = {1};
+    cache.Load(Storage::BlobType::ShaderBinary, "0xe_0", spv);
+    assert(spv.empty());
+    // A damaged meta falls back to its loose copy, which goes back into the pack.
+    assert(cache.Save(Storage::BlobType::ShaderMeta, "0xh", std::vector<u8>{6}));
+    assert(cache.Flush(std::chrono::seconds(5)));
+    cache.Close();
+    {
+        std::fstream pack(game_dir / "shaders.pack", std::ios::binary | std::ios::in | std::ios::out);
+        pack.seekg(0, std::ios::end);
+        pack.seekp(static_cast<std::streamoff>(pack.tellg()) - 1);
+        pack.put('\x55');
+    }
+    cache.Open();
+    cache.Load(Storage::BlobType::ShaderMeta, "0xh", meta);
+    assert(meta == std::vector<u8>{6});
+    assert(cache.Flush(std::chrono::seconds(5)));
+    std::filesystem::remove(game_dir / "0xh.meta");
+    cache.Load(Storage::BlobType::ShaderMeta, "0xh", meta);
+    assert(meta == std::vector<u8>{6});
+    cache.Load(Storage::BlobType::ShaderMeta, "0xb", meta);
+    assert((meta == std::vector<u8>{'o', 'l', 'd'}));
+
+    // Readers on several threads while the IO thread appends.
+    {
+        std::vector<std::thread> loaders;
+        std::atomic<bool> bad{false};
+        for (unsigned t = 0; t < 4; ++t) {
+            loaders.emplace_back([&] {
+                for (unsigned i = 0; i < 200; ++i) {
+                    std::vector<u8> m;
+                    cache.Load(Storage::BlobType::ShaderMeta, "0xb", m);
+                    bad = bad || m != std::vector<u8>{'o', 'l', 'd'};
+                }
+            });
+        }
+        for (unsigned i = 0; i < 200; ++i) {
+            cache.Save(Storage::BlobType::ShaderBinary, fmt::format("0xf_{}", i), std::vector<u32>{i});
+        }
+        for (auto& loader : loaders) {
+            loader.join();
+        }
+        assert(!bad);
+        assert(cache.Flush(std::chrono::seconds(5)));
+        cache.Load(Storage::BlobType::ShaderBinary, "0xf_199", spv);
+        assert(spv == std::vector<u32>{199});
+    }
+
+    // Clear empties the pack too, and the store keeps working afterwards.
+    cache.Clear();
+    cache.Load(Storage::BlobType::ShaderMeta, "0xb", meta);
+    assert(meta.empty());
+    assert(cache.ListBlobs(Storage::BlobType::ShaderMeta).empty());
+    assert(cache.Save(Storage::BlobType::ShaderMeta, "0xg", std::vector<u8>{3}));
+    assert(cache.Flush(std::chrono::seconds(5)));
+    cache.Load(Storage::BlobType::ShaderMeta, "0xg", meta);
+    assert(meta == std::vector<u8>{3});
+    cache.Close();
     SetUserPath(PathType::CacheDir, original_cache);
 
     std::filesystem::remove_all(root); // Only the directory this test creates above.

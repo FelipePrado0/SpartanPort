@@ -1620,6 +1620,7 @@ static std::vector<DiskBlob> ReadDiskProgram(u64 hash, const std::vector<u32>& i
 
 // spartanport: worker threads read saved programs in sorted directory order at startup, so the GPU
 // thread finds the files in the system's file cache instead of waiting on mechanical disk seeks.
+// Thread 0 first reads the shader pack in order; loose files of older builds move into the pack.
 struct PipelineCache::DiskPrefetch {
     std::mutex mutex;
     std::unordered_set<u64> claimed;
@@ -1657,6 +1658,9 @@ void PipelineCache::StartDiskPrefetch() {
             Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
             SpartanThreads::MakeBackground();
             auto& db = Storage::DataBase::Instance();
+            if (t == 0) {
+                db.PrefetchPack([&stop] { return stop.stop_requested(); });
+            }
             while (!stop.stop_requested()) {
                 const size_t i = next_index->fetch_add(1, std::memory_order_relaxed);
                 if (i >= total) {
