@@ -648,6 +648,45 @@ fn the_release_notes_show_once_after_an_update() {
 }
 
 #[test]
+fn the_faq_answers_ten_questions_in_every_language() {
+    // Parte 4 item 20: a folded FAQ on Support, in the 15 languages.
+    use spartanport_launcher::ui::pages::support::FAQ;
+    assert_eq!(FAQ.len(), 10);
+    for lang in [
+        "pt", "es", "pl", "fr", "de", "it", "tr", "ar", "zh", "ja", "ko", "id", "cs", "ru",
+    ] {
+        for text in FAQ
+            .iter()
+            .flat_map(|(q, a)| [*q, *a])
+            .chain(["Frequently asked questions"])
+        {
+            assert_ne!(tr(lang, text), text, "{lang}: {text}");
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    for lang in ["en", "pt", "ko"] {
+        state.lang = lang.into();
+        let title: &'static str = Box::leak(
+            tr(lang, "Frequently asked questions")
+                .to_uppercase()
+                .into_boxed_str(),
+        );
+        let first: &'static str = Box::leak(tr(lang, FAQ[0].0).into_boxed_str());
+        let last: &'static str = Box::leak(tr(lang, FAQ[9].1).into_boxed_str());
+        assert!(!shows(&mut state, Page::Support, first), "{lang}: folded");
+        let mut ui = settled_ui(&mut state);
+        ui.click(title).unwrap();
+        for message in ui.into_messages().collect::<Vec<_>>() {
+            let _ = app::update(&mut state, message);
+        }
+        assert!(shows(&mut state, Page::Support, first), "{lang}");
+        assert!(shows(&mut state, Page::Support, last), "{lang}");
+        state.folds.clear();
+    }
+}
+
+#[test]
 fn support_says_nothing_is_sent_on_its_own() {
     // Spec 3.3.0 Parte 4 item 19: no telemetry, said plainly, in every language.
     use spartanport_launcher::core::i18n::tr;

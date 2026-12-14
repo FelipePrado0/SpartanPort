@@ -176,6 +176,52 @@ pub fn report_zip(user: &Path, ini: &Path, out: &Path) -> Result<usize, String> 
     write_zip(&files, out).map(|()| files.len())
 }
 
+/// Spec 3.3.0 Parte 4 item 20: the ten most common questions in the project's issues, answered
+/// in short (English; the other languages come from the i18n table).
+pub const FAQ: [(&str, &str); 10] = [
+    (
+        "The first start after an update is slow or stutters. Is something wrong?",
+        "No. After a SpartanPort update or a new GPU driver the game prepares its shaders once, for a few minutes. Later starts are quick. Stutter in the first minutes of play is the shader cache being read; Performance > \"Read the shader cache before the game starts\" waits for it instead.",
+    ),
+    (
+        "The game loads forever or crashes at the same place.",
+        "Check the game dump first: the game folder is about 40 GB and the launcher warns before playing when a file looks short. Then send a report with Support > Report a bug.",
+    ),
+    (
+        "Which version of the game do I need?",
+        "A full dump of God of War III Remastered for PS4 with its update; CUSA01623 v01.02 is the reference. The Home page shows the code and version the launcher found.",
+    ),
+    (
+        "How do I report a crash or a bug?",
+        "Support > Report a bug saves a zip with the logs and settings and opens a GitHub form with your PC's details filled in. Attach the zip and submit. Nothing is sent on its own.",
+    ),
+    (
+        "How do I get more FPS?",
+        "Lower the render resolution in Performance or turn on an upscaler (FSR or XeSS) in Graphics. Press Insert in game to see FPS, CPU and GPU in the overlay.",
+    ),
+    (
+        "Does it run on Intel integrated graphics?",
+        "It can, at a low resolution with an upscaler. Update the Intel driver first; crashes inside the Intel driver are reported with Support > Report a bug.",
+    ),
+    (
+        "Where are my saves and logs?",
+        "In the user folder of the port. Support > Open logs folder opens it; the saves are backed up there at every start.",
+    ),
+    (
+        "My controller does not work or the buttons are wrong.",
+        "Set it up in Controls; the mapper there reads any controller. Keyboard and mouse work too, and their keys are in Controls.",
+    ),
+    (
+        "A quick time event is too hard (for example L3+R3 on Poseidon).",
+        "Turn on Automatic QTE in the port's menu in game (Insert, or R3+L2 on a controller).",
+    ),
+    (
+        "How do I change the field of view or hide the HUD?",
+        "In game, hold F9 and press Up or Down to change the field of view, or use the overlay (Insert) or the pause menu. F7 hides the combat HUD. On wide screens the HUD sits at the corners; Graphics can keep it in the 16:9 middle.",
+    ),
+];
+pub const FAQ_FOLD: &str = "support-faq";
+
 /// The links of the Community section: (English label, address).
 fn links() -> [(&'static str, String); 6] {
     [
@@ -240,11 +286,32 @@ pub fn view(state: &State) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Center);
 
+    let faq_open = state.folds.contains(FAQ_FOLD);
+    let mut faq = column![fold(
+        state.rtl,
+        &tr(lang, "Frequently asked questions"),
+        FAQ_FOLD,
+        faq_open
+    )]
+    .spacing(2);
+    if faq_open {
+        for (question, answer) in FAQ {
+            faq = faq.push(
+                column![
+                    text(tr(lang, question)).size(14),
+                    text(tr(lang, answer)).size(13).style(theme::text_muted),
+                ]
+                .spacing(2)
+                .padding([6, 0]),
+            );
+        }
+    }
     let diagnostics_open = state.folds.contains(DIAGNOSTICS_FOLD);
     let mut page = column![
         section(state.rtl, &tr(lang, "Community")),
         // A narrow drawer in a long language moves the last buttons to a second line.
         column![community.wrap().vertical_spacing(6)].padding([4, 0]),
+        faq,
         section(state.rtl, &tr(lang, "Report")),
         actions(
             state.rtl,
