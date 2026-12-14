@@ -565,9 +565,11 @@ fn the_home_corner_links_discord_and_github() {
     use spartanport_launcher::ui::pages::support;
     let dir = tempfile::tempdir().unwrap();
     let state = state_in(dir.path());
+    // Their brand icons in place of the names; the name stays as the icon's id and tooltip.
     for (label, url) in [("Discord", support::DISCORD), ("GitHub", support::GITHUB)] {
         let mut ui = simulator(app::view(&state));
-        ui.click(label).unwrap();
+        assert!(ui.find(label).is_err(), "{label} still shows as text");
+        ui.click(iced::widget::Id::new(label)).unwrap();
         assert!(
             ui.into_messages()
                 .any(|m| matches!(m, Message::OpenUrl(u) if u == url)),

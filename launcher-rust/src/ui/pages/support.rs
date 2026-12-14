@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, row as layout, text};
+use iced::widget::{button, column, container, row as layout, text, tooltip};
 use iced::{Center, Element};
 
 use crate::core::i18n::tr;
@@ -48,6 +48,50 @@ pub fn export_logs(user: &Path, out: &Path) -> Result<usize, String> {
     write_zip(&files, out).map(|()| files.len())
 }
 
+/// The brand icon of a Discord or GitHub link (the official marks, Simple Icons, CC0), drawn in the
+/// text colour.
+fn brand_icon(name: &str) -> iced::widget::image::Handle {
+    use std::sync::OnceLock;
+    static DISCORD_ICON: OnceLock<iced::widget::image::Handle> = OnceLock::new();
+    static GITHUB_ICON: OnceLock<iced::widget::image::Handle> = OnceLock::new();
+    let (cell, png): (_, &'static [u8]) = if name == "Discord" {
+        (&DISCORD_ICON, include_bytes!("../../../assets/discord.png"))
+    } else {
+        (&GITHUB_ICON, include_bytes!("../../../assets/github.png"))
+    };
+    cell.get_or_init(|| iced::widget::image::Handle::from_bytes(png))
+        .clone()
+}
+
+/// A Discord or GitHub link shown as its brand icon: `name` stays its widget id (what finds it)
+/// and its tooltip. `opacity` fades it as the Home corner's other buttons; `enabled` off leaves it
+/// unclickable; `icon` is its size, `padding` the button's (as the text buttons beside it).
+pub fn brand_link(
+    name: &'static str,
+    url: &str,
+    opacity: f32,
+    enabled: bool,
+    (icon, padding): (f32, [u16; 2]),
+) -> Element<'static, Message> {
+    let icon = container(
+        iced::widget::image(brand_icon(name))
+            .width(icon)
+            .height(icon)
+            .opacity(opacity),
+    )
+    .id(iced::widget::Id::new(name));
+    let link = button(icon)
+        .padding(padding)
+        .style(move |theme, status| theme::faded_button(theme::button_flat(theme, status), opacity))
+        .on_press_maybe(enabled.then(|| Message::OpenUrl(url.to_string())));
+    let tip = container(text(name).size(13))
+        .padding(6)
+        .style(theme::container_card);
+    tooltip(link, tip, tooltip::Position::Bottom)
+        .gap(4.0)
+        .into()
+}
+
 /// The links of the Community section: (English label, address).
 fn links() -> [(&'static str, String); 6] {
     [
@@ -67,7 +111,10 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let lang = state.lang.as_str();
     let mut community = layout![].spacing(6).align_y(Center);
     for (label, url) in links() {
-        community = community.push(flat(tr(lang, label), Message::OpenUrl(url)));
+        community = community.push(match label {
+            "Discord" | "GitHub" => brand_link(label, &url, 1.0, true, (20.0, [6, 14])),
+            _ => flat(tr(lang, label), Message::OpenUrl(url)),
+        });
     }
     if state.updater.self_update() {
         community = community.push(flat(

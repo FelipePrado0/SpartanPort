@@ -741,15 +741,10 @@ pub fn top_right(state: &State, version: bool) -> Element<'_, Message> {
 fn community_links(state: &State) -> Element<'_, Message> {
     let enabled = home_interactive_enabled(state);
     let opacity = home_interactive_opacity(state);
-    let link = |label: &'static str, url: &str| {
-        button(text(label).size(12))
-            .padding([3, 10])
-            .style(move |theme, status| faded_button(button_flat(theme, status), opacity))
-            .on_press_maybe(enabled.then(|| Message::OpenUrl(url.to_string())))
-    };
+    use crate::ui::pages::support::{brand_link, DISCORD, GITHUB};
     row![
-        link("Discord", crate::ui::pages::support::DISCORD),
-        link("GitHub", crate::ui::pages::support::GITHUB),
+        brand_link("Discord", DISCORD, opacity, enabled, (16.0, [3, 10])),
+        brand_link("GitHub", GITHUB, opacity, enabled, (16.0, [3, 10])),
     ]
     .spacing(8)
     .into()

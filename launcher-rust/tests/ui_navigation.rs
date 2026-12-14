@@ -535,10 +535,11 @@ fn the_drawer_scrollbar_sits_beside_the_page() {
 }
 
 /// Whether the window of `state`, with `page` open, shows `english` (in English).
-fn shows(state: &mut State, page: Page, english: &str) -> bool {
+fn shows(state: &mut State, page: Page, english: &'static str) -> bool {
     let _ = app::update(state, Message::ShowPage(page));
     let mut ui = settled_ui(state);
-    ui.find(english).is_ok()
+    // The Discord and GitHub buttons are icons named by their id.
+    ui.find(english).is_ok() || ui.find(iced::widget::Id::new(english)).is_ok()
 }
 
 #[test]
@@ -627,7 +628,13 @@ fn the_support_links_open_the_project_pages() {
         let mut state = state_in(dir.path());
         let _ = app::update(&mut state, Message::ShowPage(Page::Support));
         let mut ui = settled_ui(&mut state);
-        ui.click(label).unwrap();
+        if label == "GitHub" {
+            // An icon now: the name is its id, never shown as text.
+            assert!(ui.find(label).is_err());
+            ui.click(iced::widget::Id::new(label)).unwrap();
+        } else {
+            ui.click(label).unwrap();
+        }
         let sent: Vec<Message> = ui.into_messages().collect();
         assert!(
             sent.iter()
