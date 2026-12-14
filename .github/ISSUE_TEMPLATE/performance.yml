@@ -1,0 +1,105 @@
+name: Performance problem
+description: Low FPS, stutter, hitches or high CPU/GPU/RAM use after the game reaches the main menu
+labels: ["bug", "performance"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please test on the [latest release](https://github.com/FelipePrado0/SpartanPort/releases/latest) before reporting.
+        The launcher's **Support > Report a bug** button fills most fields below and saves a zip with the logs: attach that zip here. Nothing is sent on its own.
+        The first start after an update or a new GPU driver prepares shaders for a few minutes; stutter only during that start is expected.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before reporting
+      options:
+        - label: I searched the existing issues for this problem and my GPU
+          required: true
+        - label: I played at least a few minutes after the first start (shader preparation)
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Port version
+      description: Shown in the launcher title bar
+      placeholder: v3.3.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver version
+      placeholder: "RX 6600, Adrenalin 26.8.1"
+    validations:
+      required: true
+
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU and RAM
+      placeholder: "Ryzen 7 5700X, 32 GB"
+    validations:
+      required: true
+
+  - type: input
+    id: game_version
+    attributes:
+      label: Game build / update version
+      placeholder: CUSA01623 01.02
+    validations:
+      required: true
+
+  - type: input
+    id: display
+    attributes:
+      label: Resolution, upscaler and frame cap
+      placeholder: "3440x1440, FSR 3, 60 FPS cap"
+    validations:
+      required: true
+
+  - type: input
+    id: location
+    attributes:
+      label: Where in the game
+      placeholder: "Olympus Gardens, after the save point"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What you see
+      description: FPS you get vs what you expected, when the stutter happens, the overlay's numbers if you have them (Insert > Overlay)
+    validations:
+      required: true
+
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings
+      description: Anything you changed from the defaults
+    validations:
+      required: false
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Logs
+      description: Drag and drop the zip from Support > Export logs (zip), or `user/last_run.log`. The `Perf:` lines in it show FPS and hitches.
+    validations:
+      required: true

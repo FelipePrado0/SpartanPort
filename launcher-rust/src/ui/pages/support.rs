@@ -95,6 +95,10 @@ pub fn brand_link(
 /// Spec 3.3.0 Parte 4 item 19: what the Report section says about data leaving the PC.
 pub const NO_TELEMETRY: &str = "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.";
 
+/// Parte 4 items 11 and 18: the issue form fields the one-click report fills, by their ids in
+/// `.github/ISSUE_TEMPLATE/bug_report.yml` and `performance.yml`.
+pub const REPORT_FIELDS: [&str; 6] = ["version", "os", "gpu", "cpu", "game_version", "settings"];
+
 /// The links of the Community section: (English label, address).
 fn links() -> [(&'static str, String); 6] {
     [
@@ -206,4 +210,33 @@ pub fn view(state: &State) -> Element<'_, Message> {
         }
     }
     page.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template(name: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../.github/ISSUE_TEMPLATE")
+            .join(name);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn the_issue_templates_have_the_fields_the_report_fills() {
+        // Parte 4 item 18: bug, feature and performance forms; the report fills the same ids.
+        for name in ["bug_report.yml", "performance.yml"] {
+            let text = template(name);
+            for id in REPORT_FIELDS {
+                assert!(
+                    text.contains(&format!("id: {id}\r\n"))
+                        || text.contains(&format!("id: {id}\n")),
+                    "{name}: {id}"
+                );
+            }
+        }
+        assert!(template("feature_request.yml").contains("labels: [\"enhancement\"]"));
+        assert!(template("performance.yml").contains("labels: [\"bug\", \"performance\"]"));
+    }
 }

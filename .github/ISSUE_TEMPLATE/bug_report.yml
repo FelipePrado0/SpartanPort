@@ -6,7 +6,8 @@ body:
     attributes:
       value: |
         Please test on the [latest release](https://github.com/FelipePrado0/SpartanPort/releases/latest) before reporting, many problems from older versions are already fixed.
-        Game doesn't reach the main menu? Use the **Game won't launch** template instead.
+        Game doesn't reach the main menu? Use the **Game won't launch** template instead. Low FPS or stutter? Use **Performance problem**.
+        The launcher's **Support > Report a bug** button fills your PC's details below and saves a zip with the logs and settings: attach that zip. Nothing is sent on its own.
 
   - type: checkboxes
     id: checks
