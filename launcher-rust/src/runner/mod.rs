@@ -877,7 +877,8 @@ impl<'a> Runner<'a> {
             &mut |line| say(log, &line),
         );
         let text_args = switch_text_mounts(env, game, out, &mut |line| say(log, &line));
-        [glyph_args, menu_args, text_args].concat()
+        let title_args = title_mounts(game, out, layout, &mut |line| say(log, &line));
+        [glyph_args, menu_args, text_args, title_args].concat()
     }
 
     /// Starts the probe with `command` and waits for it, with the Discord presence while it runs:
@@ -1154,6 +1155,75 @@ pub fn switch_text_mounts(
         .iter()
         .flat_map(|(guest, path)| ["--mount".to_string(), format!("{guest}={}", path.display())])
         .collect()
+}
+
+/// Of the title screen's copy: a change rebuilds it.
+const TITLE_VERSION: u32 = 1;
+
+/// Step 13: the title screen's darkening and fades across a picture wider than 16:9, on a copy of
+/// `SHELL.WAD` in `out/title` kept while the game's file and the picture's shape stay the same. At
+/// 16:9 and narrower, or when the copy fails, the game keeps its own file.
+pub fn title_mounts(
+    game: &Path,
+    out: &Path,
+    layout: &hud_layout::Layout,
+    log: &mut dyn FnMut(String),
+) -> Vec<String> {
+    let target = out.join("title");
+    let source = game.join(hud_layout::TITLE_WAD);
+    if !layout.wide() || !source.is_file() {
+        let _ = std::fs::remove_dir_all(&target);
+        return Vec::new();
+    }
+    let copy = target.join("SHELL.WAD");
+    let made = || -> std::io::Result<usize> {
+        let meta = std::fs::metadata(&source)?;
+        let modified = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let stamp = format!(
+            "{TITLE_VERSION} {} {modified} {}",
+            meta.len(),
+            layout.title_key()
+        );
+        let stamp_file = target.join("stamp.txt");
+        if let Ok(text) = std::fs::read_to_string(&stamp_file) {
+            if let Some((kept, found)) = text.rsplit_once('\n') {
+                if kept == stamp && copy.is_file() {
+                    return found.parse().map_err(std::io::Error::other);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(&target)?;
+        let mut data = std::fs::read(&source)?;
+        let (found, _) = hud_layout::apply_title(&mut data, layout);
+        if found > 0 {
+            crate::core::fs::atomic_write(&copy, &data)?;
+        }
+        crate::core::fs::atomic_write(&stamp_file, format!("{stamp}\n{found}").as_bytes())?;
+        Ok(found)
+    };
+    match made() {
+        Ok(found) => {
+            log(format!(
+                "Title screen: {found}/3 screen quads widened ({})",
+                layout.title_key()
+            ));
+            if found == 0 {
+                return Vec::new();
+            }
+            vec![
+                "--mount".to_string(),
+                format!("/app0/{}={}", hud_layout::TITLE_WAD, copy.display()),
+            ]
+        }
+        Err(error) => {
+            log(format!("Title screen: {error}; its darkening stays 16:9"));
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1648,6 +1718,68 @@ mod tests {
         let mut log = Vec::new();
         let args = switch_text_mounts(&env_map(env), game, out, &mut |line| log.push(line));
         (args, log)
+    }
+
+    /// A game with a `SHELL.WAD` holding the title's darkening quad (`MG_3a17dc07_0`).
+    fn title_run() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let (game, out) = (temp.path().join("game"), temp.path().join("out"));
+        let mut wad = b"MG_3a17dc07_0\0\0\0".to_vec();
+        let (hw, hh) = (f32::from_bits(0x4180_5530), f32::from_bits(0x4110_5fd6));
+        for (x, y) in [
+            (400.0 - hw, -hh),
+            (400.0 + hw, hh),
+            (400.0 + hw, -hh),
+            (400.0 - hw, hh),
+        ] {
+            for value in [x, y, -89.5f32, 0.0, 0.0] {
+                wad.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        wad.extend_from_slice(b"MG_3a17dc07_0\0");
+        let file = game.join(hud_layout::TITLE_WAD);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, wad).unwrap();
+        (temp, game, out)
+    }
+
+    #[test]
+    fn title_darkening_widens_on_a_copy_past_16_9_only() {
+        let (_temp, game, out) = title_run();
+        let original = std::fs::read(game.join(hud_layout::TITLE_WAD)).unwrap();
+        let mut log = Vec::new();
+        let wide = hud_layout::Layout::new(3440, 1440, 100);
+        let args = title_mounts(&game, &out, &wide, &mut |line| log.push(line));
+        let copy = out.join("title").join("SHELL.WAD");
+        assert_eq!(
+            args,
+            [
+                "--mount".to_string(),
+                format!("/app0/EXEC/WAD/PS4_LE/SHELL.WAD={}", copy.display())
+            ]
+        );
+        assert_eq!(
+            log,
+            ["Title screen: 1/3 screen quads widened (title k 1.3438)"]
+        );
+        let mut expected = original.clone();
+        assert_eq!(hud_layout::apply_title(&mut expected, &wide).0, 1);
+        assert_eq!(std::fs::read(&copy).unwrap(), expected);
+        assert_eq!(
+            std::fs::read(game.join(hud_layout::TITLE_WAD)).unwrap(),
+            original
+        );
+        // The same size again reuses the copy; 16:9 mounts nothing and removes it.
+        let mut again = Vec::new();
+        assert_eq!(
+            title_mounts(&game, &out, &wide, &mut |line| again.push(line)),
+            args
+        );
+        assert_eq!(again, log);
+        let mut quiet = Vec::new();
+        let narrow = hud_layout::Layout::new(1920, 1080, 100);
+        assert!(title_mounts(&game, &out, &narrow, &mut |line| quiet.push(line)).is_empty());
+        assert!(quiet.is_empty() && !out.join("title").exists());
     }
 
     #[test]

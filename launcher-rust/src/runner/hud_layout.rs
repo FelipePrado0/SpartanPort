@@ -117,6 +117,16 @@ impl Layout {
         combat_mark(self.percent)
     }
 
+    /// Wider than 16:9: the title screen's copy of `SHELL.WAD` is needed.
+    pub fn wide(&self) -> bool {
+        self.k != 1.0
+    }
+
+    /// What the title screen's copy records: only the picture's shape moves it.
+    pub fn title_key(&self) -> String {
+        format!("title k {:.4}", self.k)
+    }
+
     /// What the copy's stamp records, so a new size or scale rebuilds it.
     pub fn key(&self) -> String {
         let centred = if self.centred { " centred" } else { "" };
@@ -654,8 +664,79 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
             }
         }
     }
-    for quad in &QUADS {
-        let copies = at(quad.mesh);
+    report.quads.0 = fit_quads(data, &QUADS, &found, layout);
+    let mut i = 0;
+    while i + 12 <= data.len() {
+        if get(data, i).is_some_and(|x| x & 0x7fff_ffff == FLASH_X)
+            && get(data, i + 8) == Some(FLASH_Z)
+        {
+            let x = f32::from_bits(get(data, i).unwrap_or(0));
+            set(data, i, x + x.signum() * flash_dx);
+            report.flash_vertices += 1;
+        }
+        i += 4;
+    }
+    report
+}
+
+/// The title screen's `SHELL.WAD`.
+pub const TITLE_WAD: &str = "EXEC/WAD/PS4_LE/SHELL.WAD";
+
+/// The title screen's screen-sized quads in `SHELL.WAD`, 32.08 by 18.05 (a little past the 2D
+/// camera's 32 by 18): the darkening over the 3D scene (`UIForegroundAG`, textured), the fade to
+/// black (`UIBlackFrameAG`) and the costume menu's backdrop. They widen to the frame like the pause
+/// menu's; the HUD scale never reaches the title.
+const TITLE_QUADS: [Quad; 3] = [
+    Quad {
+        mesh: "MG_3a17dc07_0",
+        centre: 400.0,
+        half_width: 0x4180_5530,
+        half_height: 0x4110_5fd6,
+        depth: bits(-89.5),
+        kind: QuadKind::Backdrop,
+    },
+    Quad {
+        mesh: "MG_dad1382c_0",
+        centre: 400.0,
+        half_width: 0x4180_5530,
+        half_height: 0x4110_5fd6,
+        depth: bits(-88.0),
+        kind: QuadKind::Backdrop,
+    },
+    Quad {
+        mesh: "MG_5484eb42_0",
+        centre: 0.0,
+        half_width: 0x4180_5530,
+        half_height: 0x4110_5fd6,
+        depth: bits(-1.0),
+        kind: QuadKind::Backdrop,
+    },
+];
+
+/// Widens the title screen's darkening and fades of `data` (a whole `SHELL.WAD`) past 16:9:
+/// (quads found, expected); nothing changes at 16:9 and narrower.
+pub fn apply_title(data: &mut [u8], layout: &Layout) -> (usize, usize) {
+    if !layout.wide() {
+        return (0, TITLE_QUADS.len());
+    }
+    let names: Vec<&str> = TITLE_QUADS.iter().map(|q| q.mesh).collect();
+    let found = find_names(data, &names);
+    (
+        fit_quads(data, &TITLE_QUADS, &found, layout),
+        TITLE_QUADS.len(),
+    )
+}
+
+/// Fits every quad of `quads` found between the two copies of its mesh's name: how many were.
+fn fit_quads(
+    data: &mut [u8],
+    quads: &[Quad],
+    found: &std::collections::HashMap<&str, Vec<usize>>,
+    layout: &Layout,
+) -> usize {
+    let mut count = 0;
+    for quad in quads {
+        let copies = found.get(quad.mesh).map(Vec::as_slice).unwrap_or(&[]);
         let (Some(&start), Some(&end)) = (copies.first(), copies.get(1)) else {
             continue;
         };
@@ -669,20 +750,9 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
                 vertex += 4;
             }
         }
-        report.quads.0 += usize::from(fitted);
+        count += usize::from(fitted);
     }
-    let mut i = 0;
-    while i + 12 <= data.len() {
-        if get(data, i).is_some_and(|x| x & 0x7fff_ffff == FLASH_X)
-            && get(data, i + 8) == Some(FLASH_Z)
-        {
-            let x = f32::from_bits(get(data, i).unwrap_or(0));
-            set(data, i, x + x.signum() * flash_dx);
-            report.flash_vertices += 1;
-        }
-        i += 4;
-    }
-    report
+    count
 }
 
 /// Widens the quad at `at` when its 4 vertices (and the UVs after them, for a strip) are `quad`'s.
@@ -911,6 +981,46 @@ mod tests {
         assert_eq!(x(2), -16.0 * k);
         assert_eq!(f32::from_bits(get(&data, 0x40 + 4).unwrap()), 9.0);
         assert_eq!(report.quads, (2, QUADS.len()));
+    }
+
+    #[test]
+    fn title_quads_widen_to_the_frame_only_past_16_9() {
+        let hw = f32::from_bits(0x4180_5530);
+        let hh = f32::from_bits(0x4110_5fd6);
+        let at = |c: f32, z: f32| {
+            [
+                (c - hw, -hh, z),
+                (c + hw, hh, z),
+                (c + hw, -hh, z),
+                (c - hw, hh, z),
+            ]
+        };
+        let mut data = [
+            quad_mesh("MG_3a17dc07_0", at(400.0, -89.5)),
+            quad_mesh("MG_dad1382c_0", at(400.0, -88.0)),
+            quad_mesh("MG_5484eb42_0", at(0.0, -1.0)),
+            quad_mesh("MG_12345678_0", at(0.0, -1.0)), // another mesh: stays
+        ]
+        .concat();
+        let before = data.clone();
+        assert_eq!(
+            apply_title(&mut data, &Layout::new(1920, 1080, 150)),
+            (0, 3)
+        );
+        assert_eq!(data, before);
+        let layout = Layout::new(3440, 1440, 50);
+        assert!(layout.wide() && !Layout::new(1920, 1080, 150).wide());
+        assert_eq!(apply_title(&mut data, &layout), (3, 3));
+        let k = (3440.0f32 / 1440.0) / (16.0 / 9.0);
+        let x = |mesh: usize| f32::from_bits(get(&data, mesh * 0xe0 + 0x40).unwrap());
+        assert!((x(0) - (400.0 - hw * k)).abs() < 1e-3, "{}", x(0));
+        assert!((x(1) - (400.0 - hw * k)).abs() < 1e-3);
+        assert_eq!(x(2), -hw * k); // the HUD scale never reaches the title
+        assert_eq!(x(3), -hw);
+        assert_eq!(f32::from_bits(get(&data, 0x40 + 4).unwrap()), -hh);
+        // Never widened twice.
+        assert_eq!(apply_title(&mut data, &layout).0, 0);
+        assert_eq!(layout.title_key(), "title k 1.3438");
     }
 
     #[test]

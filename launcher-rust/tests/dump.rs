@@ -976,6 +976,19 @@ fn real_hud_layout_finds_every_piece_and_the_pause_menu_still_patches() {
 }
 
 #[test]
+fn real_title_darkening_widens_its_three_quads() {
+    use spartanport_launcher::runner::hud_layout::{apply_title, Layout, TITLE_WAD};
+    let Some(game) = dump() else {
+        return;
+    };
+    let mut data = fs::read(game.join(TITLE_WAD)).unwrap();
+    assert_eq!(
+        apply_title(&mut data, &Layout::new(3440, 1440, 100)),
+        (3, 3)
+    );
+}
+
+#[test]
 fn real_hud_scale_resizes_the_combat_camera_and_tells_the_probe_its_mark() {
     use spartanport_launcher::runner::hud_layout::{combat_mark, Layout};
     let Some(game) = dump() else {
