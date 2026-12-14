@@ -97,7 +97,7 @@ by a signature (`Pattern`/`At`) like the built-in patches; a build that does not
 
 ## Field of view (`fov_scale`)
 
-`fov_scale` in `spartanport.ini` (percent, 50 to 150, default 100; the environment variable `SPARTAN_FOV_SCALE`
+`fov_scale` in `spartanport.ini` (percent, 100 to 200, default 100; an older 50 to 95 reads as 100, since below 100 the camera closes in on Kratos; the environment variable `SPARTAN_FOV_SCALE`
 overrides it and also takes `1.1`) widens or narrows the world camera at **any** render size, live: the launcher
 slider, the overlay (Insert) and the game's own menu change it and the next frame shows it, with no restart.
 
@@ -108,6 +108,12 @@ that replays it and multiplies the tangent by a float of the port (`SpartanSetti
 flip as `k × fov_scale / 100`. `k` is the picture's own factor, `max(1, (width/height) / (16/9))`, read once from the
 aspect ratio the resolution patch wrote into the game's video mode. The orthographic cameras (HUD, pause, videos,
 loading) take the other branch, so they keep their size whatever the field of view.
+
+Why 200 is safe: the stub scales the tangent, never the angle, so no value reaches the 180 degree pole of
+`tan`. The game's vertical view is about 32 degrees (`tests/test_camera_vp.cpp`); 200% gives about 60 degrees, about
+75 on 21:9 with `k`. The near and far planes are the game's own (the stub touches only the tangent), and the culling
+extents come from the same tangent, so nothing at the new edges is culled away. The cost is the extra world drawn:
+more GPU work, and places built for the game's narrow view can show their unfinished edges at the sides.
 
 The ultrawide entries therefore divert only three sites (the orthographic width read by the projection and the two
 culling builders), all multiplied by the entry's own `k`, so the 2D cameras get the width of the wider picture. Up

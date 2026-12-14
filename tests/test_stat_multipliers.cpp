@@ -255,9 +255,12 @@ int main(int argc, char** argv) {
     v.fov_scale = 120;
     spartanport_fov_status(1, 1.5f);
     assert(v.fov_supported && *reinterpret_cast<float*>(spartanport_fov_world()) == 1.5f * 1.2f);
-    v.fov_scale = 50;
+    v.fov_scale = 200;
     SpartanSettings::SyncFov();
-    assert(v.fov_world == 0.75f);
+    assert(v.fov_world == 3.0f);
+    v.fov_scale = 50; // below the range: the game's own view, never closer in
+    SpartanSettings::SyncFov();
+    assert(v.fov_world == 1.5f);
     assert(!SpartanSettings::GraphicsNeedRestart());
     // The flag the F7 stub reads: hidden, unless the overlay or a QTE prompt is up (the pad's call).
     const auto* hud = reinterpret_cast<const uint32_t*>(spartanport_hud_camera());

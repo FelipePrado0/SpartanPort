@@ -183,8 +183,10 @@ inline bool PictureNeutral(int brightness, int contrast, int gamma, int saturati
 
 /// The player's field of view, in percent of the world camera's tangent (ini key fov_scale), on top of
 /// the picture's own k (src/fov_hook.h). Live, at any render size; the HUD keeps its size. 100 is the
-/// game's own, 110 widens the view by 10% of its tangent.
-inline constexpr int FovScaleMin = 50, FovScaleMax = 150, FovScaleNeutral = 100;
+/// game's own, 110 widens the view by 10% of its tangent. Below 100 the camera closes in on Kratos, so
+/// it only widens. 200 is safe: the hook scales the tangent, never the angle (no 180 degree pole), and
+/// the projection and culling extents follow it while the near plane stays the game's.
+inline constexpr int FovScaleMin = 100, FovScaleMax = 200, FovScaleNeutral = 100;
 inline float FovScale(int percent) {
     return float(std::clamp(percent, FovScaleMin, FovScaleMax)) / 100.0f;
 }

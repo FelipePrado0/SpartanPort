@@ -95,12 +95,11 @@ static void TestEngineFpsCap(const char* path) {
     v.engine_fps = 180;
     assert(SpartanSettings::StepEngineFps(1) == 185 && SpartanSettings::StepEngineFps(-1) == 180);
     // F9 + Up / Down: the field of view by 5%, live, stopping at both ends and saved.
-    v.fov_scale = 145;
-    assert(SpartanSettings::StepFov(1) == 150 && SpartanSettings::StepFov(1) == 150);
-    assert(SpartanSettings::StepFov(-1) == 145 && v.fov_scale == 145);
-    v.fov_scale = 50;
-    assert(SpartanSettings::StepFov(-1) == 50);
+    v.fov_scale = 195;
+    assert(SpartanSettings::StepFov(1) == 200 && SpartanSettings::StepFov(1) == 200);
+    assert(SpartanSettings::StepFov(-1) == 195 && v.fov_scale == 195);
     v.fov_scale = 100;
+    assert(SpartanSettings::StepFov(-1) == 100 && v.fov_scale == 100);
     assert(v.engine_fps == 180 && SpartanSettings::EngineFpsNow() == 60);
     assert(Read(path).find("engine_fps=180\n") != std::string::npos);
     log = CaptureLog([] { SpartanSettings::SyncEngineFps(); });
@@ -283,7 +282,8 @@ int main() {
            !G::PictureNeutral(0, 99, 220, 100) && !G::PictureNeutral(0, 100, 240, 100) &&
            !G::PictureNeutral(0, 100, 220, 99) && !G::PictureNeutral(0, 100, 220, 101));
     // Field of view scale: the player's, clamped (src/fov_hook.h has the shape's k).
-    assert(G::FovScale(100) == 1.0f && G::FovScale(110) == 1.1f && G::FovScale(0) == 0.5f && G::FovScale(900) == 1.5f);
+    assert(G::FovScale(100) == 1.0f && G::FovScale(110) == 1.1f && G::FovScale(0) == 1.0f && G::FovScale(900) == 2.0f);
+    assert(G::FovScale(50) == 1.0f && G::FovScale(200) == 2.0f);
     assert(G::PictureSaturation(100) == 1.0f && G::PictureSaturation(0) == 0.0f && G::PictureSaturation(200) == 2.0f);
     assert(G::PictureSaturation(-5) == 0.0f && G::PictureSaturation(900) == 2.0f && G::PictureSaturation(50) == 0.5f);
     assert(G::PicturePower(220) == 1.0f && G::PicturePower(180) == 180.0f / 220.0f && G::PicturePower(280) == 280.0f / 220.0f);
@@ -595,7 +595,20 @@ int main() {
             out << "fov_scale=900\n";
         }
         SpartanSettings::Load();
-        assert(v.fov_scale == 150);
+        assert(v.fov_scale == 200);
+        // Below 100 the camera closes in on Kratos: an older ini's 50 to 95 read as 100.
+        {
+            std::ofstream out(path);
+            out << "fov_scale=50\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 100);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=200\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 200);
         {
             std::ofstream out(path);
             out << "fov_scale=0\n";
@@ -617,7 +630,10 @@ int main() {
         assert(v.fov_scale == 110);
         SetEnvironment("SPARTAN_FOV_SCALE", "0.5");
         SpartanSettings::Load();
-        assert(v.fov_scale == 50);
+        assert(v.fov_scale == 100);
+        SetEnvironment("SPARTAN_FOV_SCALE", "2");
+        SpartanSettings::Load();
+        assert(v.fov_scale == 200);
         SetEnvironment("SPARTAN_FOV_SCALE", "");
         // fov_scale is live (src/fov_hook.h): no restart, and Load() sets the factor the game reads.
         {
@@ -1116,16 +1132,16 @@ int main() {
     v.rcas = false;
     assert(std::string(text(0xf93)) == "-" && v.rcas_strength == 0);
     assert(spartanportgpu_native_setting(0xfc8) == 0);
-    // Pause menu, Graphics row 9, Field of View: 0xf79 reads, 0xf89 / 0xf99 step by 5 and stop at 50 and 150.
+    // Pause menu, Graphics row 9, Field of View: 0xf79 reads, 0xf89 / 0xf99 step by 5 and stop at 100 and 200.
     v.fov_scale = 100;
     assert(std::string(text(0xf79)) == "100%" && v.fov_scale == 100);
     assert(std::string(text(0xf99)) == "105%" && v.fov_scale == 105);
-    assert(std::string(text(0xf89)) == "100%" && std::string(text(0xf89)) == "95%" && v.fov_scale == 95);
-    assert(Read(path).find("fov_scale=95\n") != std::string::npos);
-    v.fov_scale = 148;
-    assert(std::string(text(0xf99)) == "150%" && std::string(text(0xf99)) == "150%" && v.fov_scale == 150);
-    v.fov_scale = 52;
-    assert(std::string(text(0xf89)) == "50%" && std::string(text(0xf89)) == "50%" && v.fov_scale == 50);
+    assert(std::string(text(0xf99)) == "110%" && std::string(text(0xf89)) == "105%" && v.fov_scale == 105);
+    assert(Read(path).find("fov_scale=105\n") != std::string::npos);
+    v.fov_scale = 198;
+    assert(std::string(text(0xf99)) == "200%" && std::string(text(0xf99)) == "200%" && v.fov_scale == 200);
+    v.fov_scale = 102;
+    assert(std::string(text(0xf89)) == "100%" && std::string(text(0xf89)) == "100%" && v.fov_scale == 100);
     // Row 10, HUD Scale: 0xf7a reads, 0xf8a / 0xf9a step by 10 and stop at 50 and 150; Apply and Restart
     // asks for it (the launcher places the HUD at start).
     v.hud_scale = 100;

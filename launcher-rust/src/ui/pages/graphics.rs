@@ -22,6 +22,16 @@ pub const AA_HINT: &str = "Smooths jagged edges. FXAA is cheap and a little soft
 
 /// The hint of the Field of view row.
 pub const FOV_HINT: &str = "Widens or narrows the world's view at any render size, on the next frame; the HUD keeps its size. 100% is the game's own. Also in the in-game menu (Insert / R3+L2) > Image. In game, hold F9 and press Up or Down.";
+/// The Field of view slider, percent: below 100 the camera closes in on Kratos (FovScaleMin and
+/// FovScaleMax in gpu/shim/spartanport_graphics.h, which the game clamps to as well).
+const FOV_LOW: f32 = 100.0;
+const FOV_HIGH: f32 = 200.0;
+
+/// An older ini's 50 to 95 shows as 100, as the game plays it.
+fn fov_shown(value: f32) -> f32 {
+    value.clamp(FOV_LOW, FOV_HIGH)
+}
+
 pub const HUD_SCALE_HINT: &str = "Size of the combat HUD and the button prompts, kept in the screen's corners. 100% is the game's own. Applies on the next start. Also in the in-game menu (Insert / R3+L2) > Image and in the pause menu's Options.";
 
 pub fn view(state: &State) -> Element<'_, Message> {
@@ -162,7 +172,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         row(
             state.rtl,
             &fov_label,
-            slider("fov_scale", 50.0, 150.0, "%", ini_number(state, "fov_scale")),
+            slider("fov_scale", FOV_LOW, FOV_HIGH, "%", fov_shown(ini_number(state, "fov_scale"))),
             Some(&hint(FOV_HINT)),
         ),
         checkbox(
@@ -231,4 +241,16 @@ pub fn view(state: &State) -> Element<'_, Message> {
     ]
     .spacing(2)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fov_shown;
+
+    #[test]
+    fn fov_slider_shows_an_older_ini_inside_100_to_200() {
+        assert_eq!(fov_shown(50.0), 100.0);
+        assert_eq!(fov_shown(120.0), 120.0);
+        assert_eq!(fov_shown(250.0), 200.0);
+    }
 }

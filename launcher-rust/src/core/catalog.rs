@@ -431,7 +431,7 @@ pub static SETTINGS: &[Setting] = &[
     ini("gold_orb_multiplier", Kind::Text, Text("1.000"), true, 45),
     ini("damage_dealt", Kind::Text, Text("1.000"), true, 46),
     ini("damage_taken", Kind::Text, Text("1.000"), true, 47),
-    // Field of view of the world, percent (50 to 150), read by the game live (src/fov_hook.h).
+    // Field of view of the world, percent (100 to 200), read by the game live (src/fov_hook.h).
     ini("fov_scale", Kind::Int, Int(100), true, 48),
     // Size of the combat HUD, percent (50 to 150), placed by the launcher at start
     // (runner/hud_layout.rs).
