@@ -18,6 +18,7 @@ pub mod joysticks;
 pub mod launch;
 pub mod log;
 pub mod mods;
+pub mod notes;
 pub mod options;
 pub mod pad_model;
 pub mod patches;

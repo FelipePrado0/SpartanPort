@@ -621,6 +621,33 @@ fn report_a_bug_is_one_click_on_support() {
 }
 
 #[test]
+fn the_release_notes_show_once_after_an_update() {
+    // Parte 4 item 8: an install that already had settings sees the notes of the new version
+    // once; a new install (its setup comes first) does not, and the notes follow the language.
+    use spartanport_launcher::core::notes;
+    use spartanport_launcher::ui::persist;
+    let open = |dir: &Path| State::open(Paths::from_env(dir, &|_| None));
+    let dir = tempfile::tempdir().unwrap();
+    assert!(open(dir.path()).modal.is_none(), "new install");
+    let paths = Paths::from_env(dir.path(), &|_| None);
+    std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
+    std::fs::write(paths.config_file(), r#"{"ui_language": "pt"}"#).unwrap();
+    let mut state = open(dir.path());
+    let modal = state.modal.clone().expect("notes after an update");
+    assert!(
+        modal.title.contains(spartanport_launcher::VERSION),
+        "{}",
+        modal.title
+    );
+    assert_eq!(modal.text, notes::text("pt"));
+    // Seen: kept in settings.json, not shown again.
+    assert!(persist::collect_unless_unreadable(&mut state));
+    assert!(open(dir.path()).modal.is_none());
+    assert_ne!(notes::text("pt"), notes::text("en"));
+    assert_eq!(notes::text("ko"), notes::text("en"));
+}
+
+#[test]
 fn support_says_nothing_is_sent_on_its_own() {
     // Spec 3.3.0 Parte 4 item 19: no telemetry, said plainly, in every language.
     use spartanport_launcher::core::i18n::tr;

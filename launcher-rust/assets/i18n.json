@@ -2698,7 +2698,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "Mantém o HUD no meio em telas mais largas que 16:9.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "O SpartanPort não envia nada sozinho: não há telemetria. Logs e relatórios só saem do seu PC quando você mesmo os anexa ou cola.",
    "Report a bug": "Relatar um bug",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Salvo em {}. O navegador abre um relatório de bug com os dados do seu PC preenchidos: anexe o zip lá. Nada é enviado até você enviar."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Salvo em {}. O navegador abre um relatório de bug com os dados do seu PC preenchidos: anexe o zip lá. Nada é enviado até você enviar.",
+   "What's new in SpartanPort {}": "Novidades do SpartanPort {}"
   },
   "es": {
    "The launcher cannot write to {}, so it cannot replace itself there. Open the releases page to download the new version by hand?": "El launcher no puede escribir en {}, así que no puede reemplazarse ahí. ¿Abrir la página de releases para descargar la versión nueva a mano?",
@@ -3145,7 +3146,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "Mantiene el HUD en el centro en pantallas más anchas que 16:9.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort no envía nada por su cuenta: no hay telemetría. Los registros y los informes solo salen de tu PC cuando tú los adjuntas o pegas.",
    "Report a bug": "Informar de un error",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Guardado en {}. El navegador abre un informe de error con los datos de tu PC rellenados: adjunta allí el zip. No se envía nada hasta que lo envíes tú."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Guardado en {}. El navegador abre un informe de error con los datos de tu PC rellenados: adjunta allí el zip. No se envía nada hasta que lo envíes tú.",
+   "What's new in SpartanPort {}": "Novedades de SpartanPort {}"
   },
   "pl": {
    "Polish": "Polski",
@@ -3258,7 +3260,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "Trzyma HUD na środku na ekranach szerszych niż 16:9.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort niczego nie wysyła sam: nie ma telemetrii. Logi i raporty opuszczają komputer tylko wtedy, gdy sam je załączysz lub wkleisz.",
    "Report a bug": "Zgłoś błąd",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Zapisano w {}. Przeglądarka otworzy zgłoszenie błędu z danymi Twojego komputera: dołącz tam plik zip. Nic nie zostanie wysłane, dopóki sam go nie wyślesz."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Zapisano w {}. Przeglądarka otworzy zgłoszenie błędu z danymi Twojego komputera: dołącz tam plik zip. Nic nie zostanie wysłane, dopóki sam go nie wyślesz.",
+   "What's new in SpartanPort {}": "Nowości w SpartanPort {}"
   },
   "fr": {
    "Polish": "Polonais",
@@ -3371,7 +3374,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "Garde le HUD au milieu sur les écrans plus larges que 16:9.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort n'envoie rien de lui-même : aucune télémétrie. Les journaux et rapports ne quittent votre PC que si vous les joignez ou les collez vous-même.",
    "Report a bug": "Signaler un bug",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Enregistré dans {}. Le navigateur ouvre un rapport de bug avec les infos de votre PC déjà remplies : joignez-y le zip. Rien n'est envoyé tant que vous ne validez pas."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Enregistré dans {}. Le navigateur ouvre un rapport de bug avec les infos de votre PC déjà remplies : joignez-y le zip. Rien n'est envoyé tant que vous ne validez pas.",
+   "What's new in SpartanPort {}": "Nouveautés de SpartanPort {}"
   },
   "de": {
    "Polish": "Polnisch",
@@ -3484,7 +3488,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "Hält das HUD auf Bildschirmen breiter als 16:9 in der Mitte.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort sendet nichts von selbst: keine Telemetrie. Logs und Berichte verlassen deinen PC nur, wenn du sie selbst anhängst oder einfügst.",
    "Report a bug": "Fehler melden",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Gespeichert unter {}. Der Browser öffnet einen Fehlerbericht mit den Daten deines PCs: hänge dort die ZIP-Datei an. Nichts wird gesendet, bevor du es abschickst."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Gespeichert unter {}. Der Browser öffnet einen Fehlerbericht mit den Daten deines PCs: hänge dort die ZIP-Datei an. Nichts wird gesendet, bevor du es abschickst.",
+   "What's new in SpartanPort {}": "Neu in SpartanPort {}"
   },
   "it": {
    "Polish": "Polacco",
@@ -3597,7 +3602,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "Tiene l'HUD al centro sugli schermi più larghi di 16:9.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort non invia nulla da solo: nessuna telemetria. Log e report lasciano il tuo PC solo quando li alleghi o incolli tu.",
    "Report a bug": "Segnala un bug",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Salvato in {}. Il browser apre una segnalazione di bug con i dati del tuo PC già compilati: allega lì lo zip. Non viene inviato nulla finché non lo invii tu."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Salvato in {}. Il browser apre una segnalazione di bug con i dati del tuo PC già compilati: allega lì lo zip. Non viene inviato nulla finché non lo invii tu.",
+   "What's new in SpartanPort {}": "Novità di SpartanPort {}"
   },
   "tr": {
    "Polish": "Lehçe",
@@ -3710,7 +3716,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "16:9'dan geniş ekranlarda HUD'u ortada tutar.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort kendiliğinden hiçbir şey göndermez: telemetri yoktur. Kayıtlar ve raporlar bilgisayarınızdan yalnızca siz eklediğinizde veya yapıştırdığınızda çıkar.",
    "Report a bug": "Hata bildir",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "{} konumuna kaydedildi. Tarayıcı, bilgisayarınızın bilgileri doldurulmuş bir hata raporu açar: zip dosyasını oraya ekleyin. Siz göndermeden hiçbir şey gönderilmez."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "{} konumuna kaydedildi. Tarayıcı, bilgisayarınızın bilgileri doldurulmuş bir hata raporu açar: zip dosyasını oraya ekleyin. Siz göndermeden hiçbir şey gönderilmez.",
+   "What's new in SpartanPort {}": "SpartanPort {} yenilikleri"
   },
   "ar": {
    "Polish": "البولندية",
@@ -3824,7 +3831,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "يبقي واجهة HUD في المنتصف على الشاشات الأعرض من 16:9.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "لا يرسل SpartanPort أي شيء من تلقاء نفسه: لا يوجد قياس عن بُعد. لا تغادر السجلات والتقارير جهازك إلا عندما ترفقها أو تلصقها بنفسك.",
    "Report a bug": "الإبلاغ عن خلل",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "حُفظ في {}. يفتح المتصفح تقرير خلل مملوءًا ببيانات جهازك: أرفق ملف zip هناك. لا يُرسل شيء حتى ترسله بنفسك."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "حُفظ في {}. يفتح المتصفح تقرير خلل مملوءًا ببيانات جهازك: أرفق ملف zip هناك. لا يُرسل شيء حتى ترسله بنفسك.",
+   "What's new in SpartanPort {}": "الجديد في SpartanPort {}"
   },
   "zh": {
    "Polish": "波兰语",
@@ -4336,7 +4344,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "在宽于 16:9 的屏幕上将 HUD 保持在中间。",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort 不会自行发送任何内容：没有遥测。日志和报告只有在你自己附加或粘贴时才会离开你的电脑。",
    "Report a bug": "报告错误",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "已保存到 {}。浏览器会打开一个已填好你电脑信息的错误报告：请在那里附上该 zip。你提交之前不会发送任何内容。"
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "已保存到 {}。浏览器会打开一个已填好你电脑信息的错误报告：请在那里附上该 zip。你提交之前不会发送任何内容。",
+   "What's new in SpartanPort {}": "SpartanPort {} 新功能"
   },
   "ja": {
    "Polish": "ポーランド語",
@@ -4451,7 +4460,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "16:9 より横長の画面で HUD を中央に保ちます。",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort は自動では何も送信しません（テレメトリーなし）。ログやレポートは、あなたが自分で添付または貼り付けたときだけ PC の外に出ます。",
    "Report a bug": "バグを報告",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "{} に保存しました。ブラウザーで PC の情報が入力済みのバグ報告が開きます。そこに zip を添付してください。あなたが送信するまで何も送られません。"
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "{} に保存しました。ブラウザーで PC の情報が入力済みのバグ報告が開きます。そこに zip を添付してください。あなたが送信するまで何も送られません。",
+   "What's new in SpartanPort {}": "SpartanPort {} の新機能"
   },
   "ko": {
    "Polish": "폴란드어",
@@ -5079,7 +5089,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "16:9보다 넓은 화면에서 HUD를 가운데에 둡니다.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort는 스스로 아무것도 보내지 않습니다. 원격 측정이 없습니다. 로그와 보고서는 직접 첨부하거나 붙여 넣을 때만 PC 밖으로 나갑니다.",
    "Report a bug": "버그 신고",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "{}에 저장했습니다. 브라우저에서 PC 정보가 채워진 버그 신고가 열립니다. 거기에 zip을 첨부하세요. 직접 제출하기 전에는 아무것도 전송되지 않습니다."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "{}에 저장했습니다. 브라우저에서 PC 정보가 채워진 버그 신고가 열립니다. 거기에 zip을 첨부하세요. 직접 제출하기 전에는 아무것도 전송되지 않습니다.",
+   "What's new in SpartanPort {}": "SpartanPort {} 새 기능"
   },
   "id": {
    "Polish": "Polandia",
@@ -5500,7 +5511,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "Menjaga HUD di tengah pada layar yang lebih lebar dari 16:9.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort tidak mengirim apa pun dengan sendirinya: tidak ada telemetri. Log dan laporan hanya keluar dari PC Anda saat Anda sendiri melampirkan atau menempelkannya.",
    "Report a bug": "Laporkan bug",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Disimpan di {}. Browser membuka laporan bug berisi data PC Anda: lampirkan zip di sana. Tidak ada yang terkirim sampai Anda mengirimnya."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Disimpan di {}. Browser membuka laporan bug berisi data PC Anda: lampirkan zip di sana. Tidak ada yang terkirim sampai Anda mengirimnya.",
+   "What's new in SpartanPort {}": "Yang baru di SpartanPort {}"
   },
   "cs": {
    "Trophies": "Trofeje",
@@ -5980,7 +5992,8 @@
    "Keeps the HUD in the middle on screens wider than 16:9.": "Drží HUD uprostřed na obrazovkách širších než 16:9.",
    "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort sám nic neodesílá: žádná telemetrie. Logy a hlášení opustí váš počítač, jen když je sami přiložíte nebo vložíte.",
    "Report a bug": "Nahlásit chybu",
-   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Uloženo do {}. Prohlížeč otevře hlášení chyby s vyplněnými údaji vašeho PC: přiložte tam zip. Nic se neodešle, dokud to sami neodešlete."
+   "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Uloženo do {}. Prohlížeč otevře hlášení chyby s vyplněnými údaji vašeho PC: přiložte tam zip. Nic se neodešle, dokud to sami neodešlete.",
+   "What's new in SpartanPort {}": "Novinky ve SpartanPort {}"
   }
  },
  "ru": {
@@ -6215,7 +6228,8 @@
   "Keeps the HUD in the middle on screens wider than 16:9.": "Оставляет HUD в центре на экранах шире 16:9.",
   "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.": "SpartanPort ничего не отправляет сам: телеметрии нет. Журналы и отчёты покидают ваш ПК, только когда вы сами прикрепляете или вставляете их.",
   "Report a bug": "Сообщить об ошибке",
-  "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Сохранено в {}. Браузер откроет отчёт об ошибке с данными вашего ПК: прикрепите туда zip. Ничего не отправляется, пока вы сами не отправите."
+  "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.": "Сохранено в {}. Браузер откроет отчёт об ошибке с данными вашего ПК: прикрепите туда zip. Ничего не отправляется, пока вы сами не отправите.",
+  "What's new in SpartanPort {}": "Что нового в SpartanPort {}"
  },
  "windows_languages": {
   "25": "ru",
