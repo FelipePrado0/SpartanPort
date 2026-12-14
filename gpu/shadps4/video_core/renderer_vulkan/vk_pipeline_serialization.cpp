@@ -1575,19 +1575,20 @@ void PipelineCache::IndexDiskShaders() {
     const auto cache_path = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
                             Common::ElfInfo::Instance().GameSerial();
     std::error_code error;
-    for (const auto& entry : std::filesystem::directory_iterator{cache_path, error}) {
-        const auto ext = entry.path().extension();
-        if (ext == ".spv") {
-            const auto stem = entry.path().stem().string();
-            const auto sep = stem.rfind('_');
-            if (sep != std::string::npos) {
-                const u64 hash = std::strtoull(stem.substr(0, sep).c_str(), nullptr, 16);
-                const auto idx = std::strtoul(stem.c_str() + sep + 1, nullptr, 10);
-                if (hash && idx < 64) {
-                    disk_permutations[hash].push_back(u32(idx));
-                }
+    // The shader pack holds the binaries once migrated (loose .spv files are removed), so the index
+    // comes from the store, not only from the loose files in the folder.
+    for (const auto& stem : db.ListBlobs(Storage::BlobType::ShaderBinary)) {
+        const auto sep = stem.rfind('_');
+        if (sep != std::string::npos) {
+            const u64 hash = std::strtoull(stem.substr(0, sep).c_str(), nullptr, 16);
+            const auto idx = std::strtoul(stem.c_str() + sep + 1, nullptr, 10);
+            if (hash && idx < 64) {
+                disk_permutations[hash].push_back(u32(idx));
             }
-        } else if (ext == ".key") {
+        }
+    }
+    for (const auto& entry : std::filesystem::directory_iterator{cache_path, error}) {
+        if (entry.path().extension() == ".key") {
             disk_pipeline_keys.insert(entry.path().stem().string());
         }
     }
