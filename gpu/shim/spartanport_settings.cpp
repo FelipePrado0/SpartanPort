@@ -493,6 +493,17 @@ int StepEngineFps(int direction) {
     return v.engine_fps;
 }
 
+int StepFov(int direction) {
+    auto& v = Get();
+    const int next = std::clamp(v.fov_scale.load() + (direction > 0 ? 5 : -5), SpartanGraphics::FovScaleMin,
+                                SpartanGraphics::FovScaleMax);
+    if (next != v.fov_scale.load()) {
+        v.fov_scale = next;
+        Save();
+    }
+    return next;
+}
+
 int ToggleCheat(int number) {
     auto& v = Get();
     int on = -1;
@@ -1040,11 +1051,8 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
         // Row 9, Field of View: 0xf79 reads it, 0xf89 and 0xf99 step it by 5 (left, right). Live: the
         // next flip turns it into the factor the game reads (SyncFov, src/fov_hook.h).
         if (index == 9 && group < 0xfa0) {
-            const int step = group == 0xf80 ? -5 : group == 0xf90 ? 5 : 0;
-            if (step) {
-                v.fov_scale = std::clamp(v.fov_scale.load() + step, SpartanGraphics::FovScaleMin,
-                                         SpartanGraphics::FovScaleMax);
-                SpartanSettings::Save();
+            if (group == 0xf80 || group == 0xf90) {
+                SpartanSettings::StepFov(group == 0xf90 ? 1 : -1);
             }
             static thread_local char fov[8];
             std::snprintf(fov, sizeof(fov), "%d%%", v.fov_scale.load());

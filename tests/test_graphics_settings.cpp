@@ -93,6 +93,13 @@ static void TestEngineFpsCap(const char* path) {
     assert(SpartanSettings::StepEngineFps(1) == 145 && SpartanSettings::StepEngineFps(-1) == 144);
     v.engine_fps = 180;
     assert(SpartanSettings::StepEngineFps(1) == 185 && SpartanSettings::StepEngineFps(-1) == 180);
+    // F9 + Up / Down: the field of view by 5%, live, stopping at both ends and saved.
+    v.fov_scale = 145;
+    assert(SpartanSettings::StepFov(1) == 150 && SpartanSettings::StepFov(1) == 150);
+    assert(SpartanSettings::StepFov(-1) == 145 && v.fov_scale == 145);
+    v.fov_scale = 50;
+    assert(SpartanSettings::StepFov(-1) == 50);
+    v.fov_scale = 100;
     assert(v.engine_fps == 180 && SpartanSettings::EngineFpsNow() == 60);
     assert(Read(path).find("engine_fps=180\n") != std::string::npos);
     log = CaptureLog([] { SpartanSettings::SyncEngineFps(); });

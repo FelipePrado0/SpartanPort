@@ -3297,6 +3297,14 @@ bool HandleEvent(const SDL_Event& event) {
             }
             return true;
         }
+        // Hold F9: Up widens the field of view 5%, Down narrows it, live (3.3.0 part 3).
+        if ((event.key.key == SDLK_UP || event.key.key == SDLK_DOWN) && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F9]) {
+            if (down) {
+                const int fov = SpartanSettings::StepFov(event.key.key == SDLK_UP ? 1 : -1);
+                ShowNotice(std::string(Tr("Field of view")) + ": " + std::to_string(fov) + "%");
+            }
+            return true;
+        }
         // Hold F10 and press 1 to 8: switches that cheat (#320). F10 and those keys never reach the game.
         if (event.key.key == SDLK_F10) {
             return true;
