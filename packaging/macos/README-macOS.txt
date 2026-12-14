@@ -27,7 +27,6 @@ Experimental means gameplay and compatibility may vary. Build success alone is n
 confirmation of gameplay, controller support or completion of the game.
 
 Contributions consolidated in PR #798:
-  Fleurat (#798): Apple Silicon runtime, KosmicKrisp and renderer optimizations.
   nizwar (#510): application packaging and bundle/user-data separation.
   Incognito-Coder (#469): macOS build automation and CoreAudio queue improvements.
 Upstream credits: Supermedo/bloodborne_pc, deadinside28/bloodborne_pc and shadPS4.

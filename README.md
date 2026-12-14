@@ -161,7 +161,7 @@ rate and frame limit. Insert, the key left of 1 (`), or R3 + L2 opens the in-gam
 Live render-scale changes are disabled on KosmicKrisp; startup resolution patches still apply.
 Guest multisampling is off by default on that driver pending further visual validation.
 
-This integration consolidates Fleurat's [#798](https://github.com/FelipePrado0/SpartanPort/pull/798),
+This integration consolidates [#798](https://github.com/FelipePrado0/SpartanPort/pull/798),
 nizwar's [#510](https://github.com/FelipePrado0/SpartanPort/pull/510) and Incognito-Coder's
 [#469](https://github.com/FelipePrado0/SpartanPort/pull/469). The contributors reported early-game
 play on an M1 Max and an M4 Pro in their respective branches. Those reports do not validate the
