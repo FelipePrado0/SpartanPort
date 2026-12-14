@@ -1341,8 +1341,15 @@ void PipelineCache::PrepareShaders(const std::filesystem::path& manifest_path,
         std::printf("Shader preparation: done at an earlier start\n");
         return;
     }
-    // What the loading screen lists and why it says the game prepares.
-    SpartanOverlay::SetLoadingReason(u32(ReasonFor(stored, now)));
+    // What the loading screen lists and why it says the game prepares; the log says it too (a
+    // new GPU driver rebuilds every pipeline binary: they are the driver's own code).
+    const auto reason = ReasonFor(stored, now);
+    SpartanOverlay::SetLoadingReason(u32(reason));
+    static constexpr const char* reasons[] = {"first start", "new GPU driver", "new shader list",
+                                              "SpartanPort update"};
+    std::printf("Shader preparation: running (%s:%s%s%s)\n", reasons[u32(reason)],
+                work.shaders ? " shaders" : "", work.keys ? " keys" : "",
+                work.pipelines ? " pipelines" : "");
     SpartanOverlay::AddLoadingSteps((work.shaders || work.keys ? SpartanOverlay::LoadingShaders : 0u) |
                                     (work.pipelines && driver.keySize ? SpartanOverlay::LoadingPipelines : 0u));
     // Nothing else runs yet: every core but the one showing the progress.
