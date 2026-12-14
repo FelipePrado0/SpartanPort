@@ -92,6 +92,9 @@ pub fn brand_link(
         .into()
 }
 
+/// Spec 3.3.0 Parte 4 item 19: what the Report section says about data leaving the PC.
+pub const NO_TELEMETRY: &str = "SpartanPort sends nothing on its own: there is no telemetry. Logs and reports leave your PC only when you attach or paste them yourself.";
+
 /// The links of the Community section: (English label, address).
 fn links() -> [(&'static str, String); 6] {
     [
@@ -167,6 +170,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             report.into(),
             Some(&tr(lang, "Attach the zip to a GitHub issue.")),
         ),
+        text(tr(lang, NO_TELEMETRY)).size(13).style(theme::text_muted),
         section(state.rtl, &tr(lang, "Log")),
         log::view(state),
         section(state.rtl, &tr(lang, "Files")),

@@ -610,6 +610,25 @@ fn a_cheat_keeps_its_ini_key_on_the_new_tab() {
 }
 
 #[test]
+fn support_says_nothing_is_sent_on_its_own() {
+    // Spec 3.3.0 Parte 4 item 19: no telemetry, said plainly, in every language.
+    use spartanport_launcher::core::i18n::tr;
+    use spartanport_launcher::ui::pages::support::NO_TELEMETRY;
+    for lang in [
+        "pt", "es", "pl", "fr", "de", "it", "tr", "ar", "zh", "ja", "ko", "id", "cs", "ru",
+    ] {
+        assert_ne!(tr(lang, NO_TELEMETRY), NO_TELEMETRY, "{lang}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    for lang in ["en", "pt", "ko"] {
+        state.lang = lang.into();
+        let text: &'static str = Box::leak(tr(lang, NO_TELEMETRY).into_boxed_str());
+        assert!(shows(&mut state, Page::Support, text), "{lang}");
+    }
+}
+
+#[test]
 fn the_support_links_open_the_project_pages() {
     use spartanport_launcher::ui::pages::support;
     assert_eq!(
