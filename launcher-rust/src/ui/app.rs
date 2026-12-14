@@ -145,6 +145,8 @@ pub struct State {
     /// it, to keep the reference images small.
     pub art_override: Option<home::Art>,
     pub modal: Option<Modal>,
+    /// The release text of the "What's new" dialog, once GitHub answered.
+    pub notes: Option<crate::ui::notes::NotesView>,
     /// The warnings PLAY checks for before the start.
     pub preflight: play::Preflight,
     /// Whether `settings.json` or the ini could not be read at start and nothing was saved since:
@@ -188,7 +190,7 @@ impl State {
         let had_settings = matches!(state.settings_file, SettingsFile::Read);
         if state.modal.is_none() && crate::core::notes::due(had_settings, seen, crate::VERSION) {
             state.modal = Some(Modal {
-                kind: ModalKind::Info,
+                kind: ModalKind::Notes,
                 title: tr_fmt(
                     &state.lang,
                     "What's new in SpartanPort {}",
@@ -284,6 +286,7 @@ impl State {
             home: Default::default(),
             art_override: None,
             modal: None,
+            notes: None,
             preflight: play::Preflight::default(),
             settings_unreadable: !unreadable.is_empty(),
             settings_file,
@@ -369,6 +372,7 @@ pub enum Message {
     Setup(SetupMessage),
     Update(UpdateMessage),
     Modal(ModalMessage),
+    Notes(crate::ui::notes::NotesMessage),
     Trophies(TrophiesMessage),
     Mods(ModsMessage),
     Log(LogMessage),
@@ -437,8 +441,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             // dialog that asks nothing (ruling R66).
             if let Some(open) = &state.modal {
                 let warnings = matches!(open.kind, ModalKind::Preflight { .. });
-                let dismissible =
-                    warnings || matches!(open.kind, ModalKind::Info | ModalKind::Error);
+                let dismissible = warnings
+                    || matches!(
+                        open.kind,
+                        ModalKind::Info | ModalKind::Notes | ModalKind::Error
+                    );
                 if dismissible && key == Key::Named(Named::Escape) {
                     state.modal = None;
                 }
@@ -591,7 +598,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             .map(|()| Message::Noop);
         }
         // Task 21 filled Modal(Dismiss)
-        Message::Modal(ModalMessage::Dismiss) => state.modal = None,
+        Message::Modal(ModalMessage::Dismiss) => {
+            state.modal = None;
+            state.notes = None;
+        }
+        Message::Notes(message) => return crate::ui::notes::update(state, message),
         Message::Browse(key) => return browse(state, key),
         // A folder chosen in the dialog or typed into its field is read at once. Choosing the
         // folder already chosen reads it again (ruling R49): that is how the player has a dump
@@ -878,12 +889,12 @@ pub fn view(state: &State) -> Element<'_, Message> {
         window = window.push(controls::input_catcher());
     }
     if let Some(open) = &state.modal {
-        window = window.push(widgets::modal(
-            open.kind.clone(),
-            &open.title,
-            &open.text,
-            &state.lang,
-        ));
+        let notes = matches!(open.kind, ModalKind::Notes)
+            .then(|| crate::ui::notes::card(state, &open.title))
+            .flatten();
+        window = window.push(notes.unwrap_or_else(|| {
+            widgets::modal(open.kind.clone(), &open.title, &open.text, &state.lang)
+        }));
     }
     window.into()
 }
@@ -1145,7 +1156,8 @@ pub fn run(paths: Paths) -> iced::Result {
         state.fire = Fire::new(shader_fire);
         let checks = splash::start_checks(&state);
         let monitors = start_monitor_listing(&state);
-        (state, Task::batch([checks, monitors]))
+        let notes = crate::ui::notes::start(&state);
+        (state, Task::batch([checks, monitors, notes]))
     };
     let app = iced::application(boot, update, view)
         .title("SpartanPort (PC)")

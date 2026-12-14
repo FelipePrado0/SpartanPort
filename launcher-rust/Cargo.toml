@@ -34,7 +34,7 @@ indexmap = { version = "2", features = ["serde"] }
 tempfile = "3"
 # SDL3 for the controller mapper (`core/joysticks.rs`), loaded at run time as Python's ctypes did.
 libloading = "0.8.9"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # The button icons' text in `runner/draw.rs`, as Pillow draws it with FreeType: skrifa ports
 # FreeType's auto-hinter (without `autohint_shaping`, as FreeType's default build has no HarfBuzz)
 # and the rasterizer fills the hinted outlines.
@@ -50,7 +50,7 @@ md-5 = "0.10"
 crc32fast = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.17"
-iced = { version = "0.14", features = ["wgpu", "tiny-skia", "image", "canvas", "advanced", "tokio"] }
+iced = { version = "0.14", features = ["wgpu", "tiny-skia", "image", "canvas", "advanced", "tokio", "markdown"] }
 # The x86 decoder of `runner/isa_rewrite.rs`: the engine and version of the Python's binding, so the
 # sites are the same. `instr_info` gives the flow control and the register numbers and sizes.
 iced-x86 = { version = "=1.21.0", default-features = false, features = ["std", "decoder", "instr_info"] }

@@ -39,7 +39,7 @@ fn http_error(error: ureq::Error) -> UpdateError {
 
 /// A GET with the launcher's user agent. `global` bounds the whole request; without it only
 /// connecting and the wait for the response are bounded (a download may take a while).
-fn get(
+pub(crate) fn get(
     url: &str,
     accept: Option<&str>,
     global: Option<Duration>,

@@ -15,6 +15,9 @@ use crate::ui::theme::{self, palette, CINZEL_BOLD};
 #[derive(Debug, Clone)]
 pub enum ModalKind {
     Info,
+    /// The "What's new" dialog: `ui::notes` draws the release text once it arrives, else this
+    /// shows the short notes like an Info.
+    Notes,
     Error,
     YesNo {
         yes: Message,
@@ -97,7 +100,7 @@ pub fn modal<'a>(kind: ModalKind, title: &str, body: &str, lang: &str) -> Elemen
             .on_press(message)
     };
     let buttons = match &kind {
-        ModalKind::Info | ModalKind::Error => row![ok()],
+        ModalKind::Info | ModalKind::Notes | ModalKind::Error => row![ok()],
         ModalKind::Preflight { .. } => row![
             flat("Copy report", preflight(PreflightAnswer::CopyReport)),
             flat("Cancel", Message::Modal(ModalMessage::Dismiss)),
