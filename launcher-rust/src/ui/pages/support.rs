@@ -99,6 +99,83 @@ pub const NO_TELEMETRY: &str = "SpartanPort sends nothing on its own: there is n
 /// `.github/ISSUE_TEMPLATE/bug_report.yml` and `performance.yml`.
 pub const REPORT_FIELDS: [&str; 6] = ["version", "os", "gpu", "cpu", "game_version", "settings"];
 
+/// The form fields read from `last_run.log`'s System header: (field id, value).
+pub fn report_fields(log: &str) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    for line in log.lines().filter_map(|l| l.strip_prefix("System: ")) {
+        let field = if let Some(port) = line.strip_prefix("port ") {
+            (
+                "version",
+                format!("v{}", port.split(", started").next().unwrap_or(port)),
+            )
+        } else if let Some(cpu) = line.strip_prefix("CPU ") {
+            ("cpu", cpu.to_string())
+        } else if let Some(os) = line.strip_prefix("OS ") {
+            let family = ["Windows", "Linux", "macOS"]
+                .into_iter()
+                .find(|f| os.starts_with(f))
+                .unwrap_or("Other");
+            ("os", family.to_string())
+        } else if let Some(gpu) = line.strip_prefix("GPU ") {
+            (
+                "gpu",
+                gpu.split(", Vulkan").next().unwrap_or(gpu).to_string(),
+            )
+        } else if let Some(game) = line.strip_prefix("game ") {
+            ("game_version", game.to_string())
+        } else if line.starts_with("render ") {
+            ("settings", line.to_string())
+        } else {
+            continue;
+        };
+        fields.push(field);
+    }
+    fields
+}
+
+/// `text` percent-encoded for a query string (RFC 3986 unreserved characters kept).
+fn query_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The new-issue address of the bug form, filled from `log`'s header; `zip` is named in it.
+pub fn report_url(log: &str, zip: &Path) -> String {
+    let mut url = format!("{GITHUB}/issues/new?template=bug_report.yml");
+    let name = zip
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let note = format!("(Attach {name} here: Support > Report a bug saved it in the logs folder.)");
+    for (id, value) in report_fields(log).into_iter().chain([("log", note)]) {
+        url.push_str(&format!("&{id}={}", query_escape(&value)));
+    }
+    url
+}
+
+/// The report's zip: the logs of `user` and the ini. How many files went in.
+pub fn report_zip(user: &Path, ini: &Path, out: &Path) -> Result<usize, String> {
+    let mut files: Vec<(String, PathBuf)> = LOGS
+        .iter()
+        .map(|name| (name.to_string(), user.join(name)))
+        .filter(|(_, path)| path.is_file())
+        .collect();
+    if files.is_empty() {
+        return Ok(0);
+    }
+    if ini.is_file() {
+        files.push(("spartanport.ini".to_string(), ini.to_path_buf()));
+    }
+    write_zip(&files, out).map(|()| files.len())
+}
+
 /// The links of the Community section: (English label, address).
 fn links() -> [(&'static str, String); 6] {
     [
@@ -156,6 +233,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
 
     let user = state.paths.user_dir(&state.store.text("user_dir"));
     let report = layout![
+        flat(tr(lang, "Report a bug"), Message::ReportBug),
         flat(tr(lang, "Export logs (zip)"), Message::ExportLogs),
         flat(tr(lang, "Open logs folder"), Message::OpenFolder(user)),
     ]
@@ -216,6 +294,17 @@ pub fn view(state: &State) -> Element<'_, Message> {
 mod tests {
     use super::*;
 
+    const HEADER: &str = "Upscaler: render 2646x1108, output 3440x1440
+System: port 3.3.0 (88a625cda), started 2026-12-14 00:18:05 -0300
+System: CPU AMD Ryzen 5 5600X 6-Core Processor (6 cores, 12 threads), RAM 31.9 GB
+System: OS Windows 11 (build 26300)
+System: GPU AMD Radeon RX 6700 XT, driver AMD proprietary driver 26.11.2 (AMD proprietary shader compiler), Vulkan 1.4.315, VRAM 12.0 GB
+System: display G34WQC2 3440x1440 @ 200 Hz
+System: render 2646x1108, output 3440x1440, upscaler FSR 3.1, renderer Emulated (Vulkan), HDR off
+System: game CUSA01623 v01.02
+Settings: upscaler=fsr3
+";
+
     fn template(name: &str) -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../.github/ISSUE_TEMPLATE")
@@ -238,5 +327,60 @@ mod tests {
         }
         assert!(template("feature_request.yml").contains("labels: [\"enhancement\"]"));
         assert!(template("performance.yml").contains("labels: [\"bug\", \"performance\"]"));
+    }
+
+    #[test]
+    fn the_report_reads_the_logs_system_header() {
+        let fields = report_fields(HEADER);
+        let get = |id: &str| {
+            fields
+                .iter()
+                .find(|(k, _)| *k == id)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("version"), Some("v3.3.0 (88a625cda)"));
+        assert_eq!(get("os"), Some("Windows"));
+        assert_eq!(
+            get("cpu"),
+            Some("AMD Ryzen 5 5600X 6-Core Processor (6 cores, 12 threads), RAM 31.9 GB")
+        );
+        assert_eq!(get("gpu"), Some("AMD Radeon RX 6700 XT, driver AMD proprietary driver 26.11.2 (AMD proprietary shader compiler)"));
+        assert_eq!(get("game_version"), Some("CUSA01623 v01.02"));
+        assert_eq!(get("settings"), Some("render 2646x1108, output 3440x1440, upscaler FSR 3.1, renderer Emulated (Vulkan), HDR off"));
+        assert!(report_fields("").is_empty());
+    }
+
+    #[test]
+    fn the_report_url_opens_the_bug_form_filled_and_nothing_else() {
+        let url = report_url(HEADER, Path::new("C:/x/spartanport-report.zip"));
+        assert!(
+            url.starts_with(&format!("{GITHUB}/issues/new?template=bug_report.yml&")),
+            "{url}"
+        );
+        assert!(url.contains("&os=Windows&"), "{url}");
+        assert!(url.contains("&version=v3.3.0%20%2888a625cda%29"), "{url}");
+        assert!(url.contains("&log="), "{url}");
+        // Only the address: no user name, no path beyond the zip's name.
+        assert!(!url.contains("C%3A%2Fx"), "{url}");
+        assert!(url.contains("spartanport-report.zip"), "{url}");
+    }
+
+    #[test]
+    fn the_report_zip_holds_the_logs_and_the_ini_never_the_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(user.join("savedata")).unwrap();
+        std::fs::write(user.join("last_run.log"), HEADER).unwrap();
+        std::fs::write(user.join("savedata/save.bin"), b"save").unwrap();
+        let ini = dir.path().join("spartanport.ini");
+        std::fs::write(&ini, "fov_scale=100\n").unwrap();
+        let out = dir.path().join("r.zip");
+        assert_eq!(report_zip(&user, &ini, &out), Ok(2));
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        let mut names: Vec<String> = (0..zip.len())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["last_run.log", "spartanport.ini"]);
     }
 }

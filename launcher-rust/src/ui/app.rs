@@ -380,6 +380,10 @@ pub enum Message {
     LogsExportPicked(Option<PathBuf>),
     /// The file and how many logs went in (0: none yet), or why not.
     LogsExported(PathBuf, Result<usize, String>),
+    /// Report a bug (Support): saves the report's zip, then opens the bug form filled in.
+    ReportBug,
+    /// The zip and the form's address, or why not (none: no log yet).
+    BugReportReady(Result<Option<(PathBuf, String)>, String>),
     Noop,
 }
 
@@ -642,7 +646,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         | Message::ShadersExported(..)
         | Message::ExportLogs
         | Message::LogsExportPicked(_)
-        | Message::LogsExported(..)) => return advanced::update(state, message),
+        | Message::LogsExported(..)
+        | Message::ReportBug
+        | Message::BugReportReady(_)) => return advanced::update(state, message),
         Message::OpenFolder(folder) => {
             // As the Python's `mkdir`: Explorer would open Documents instead, and `xdg-open`
             // would fail without a word. A folder that cannot be made is opened all the same.

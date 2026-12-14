@@ -685,6 +685,51 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             })
             .map(|(out, result)| Message::LogsExported(out, result));
         }
+        Message::ReportBug => {
+            // The zip holds the ini as saved now.
+            if !crate::ui::persist::collect_unless_unreadable(state) {
+                return Task::none();
+            }
+            let user = state.paths.user_dir(&state.store.text("user_dir"));
+            let ini = state.paths.ini_path();
+            return blocking(move || {
+                let name = format!(
+                    "spartanport-report-{}.zip",
+                    chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+                );
+                let out = user.join(name);
+                let support = crate::ui::pages::support::report_zip(&user, &ini, &out)?;
+                if support == 0 {
+                    return Ok(None);
+                }
+                let log = std::fs::read_to_string(user.join("last_run.log")).unwrap_or_default();
+                let url = crate::ui::pages::support::report_url(&log, &out);
+                Ok(Some((out, url)))
+            })
+            .map(Message::BugReportReady);
+        }
+        Message::BugReportReady(Ok(None)) => {
+            state.modal = Some(Modal::info(tr(&lang, "No log yet: start the game first.")));
+        }
+        Message::BugReportReady(Ok(Some((zip, url)))) => {
+            state.modal = Some(Modal::info(tr_fmt(
+                &lang,
+                "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.",
+                &[&zip.display().to_string()],
+            )));
+            let folder = zip.parent().map(Path::to_path_buf).unwrap_or_default();
+            return Task::batch([
+                Task::done(Message::OpenUrl(url)),
+                Task::done(Message::OpenFolder(folder)),
+            ]);
+        }
+        Message::BugReportReady(Err(error)) => {
+            state.modal = Some(Modal::error(tr_fmt(
+                &lang,
+                "Could not export the logs: {}",
+                &[&error],
+            )));
+        }
         Message::LogsExported(_, Ok(0)) => {
             state.modal = Some(Modal::info(tr(&lang, "No log yet: start the game first.")));
         }

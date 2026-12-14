@@ -610,6 +610,17 @@ fn a_cheat_keeps_its_ini_key_on_the_new_tab() {
 }
 
 #[test]
+fn report_a_bug_is_one_click_on_support() {
+    // Parte 4 item 11: the button asks for the report; nothing leaves the PC by itself.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    let _ = app::update(&mut state, Message::ShowPage(Page::Support));
+    let mut ui = settled_ui(&mut state);
+    ui.click("Report a bug").unwrap();
+    assert!(ui.into_messages().any(|m| matches!(m, Message::ReportBug)));
+}
+
+#[test]
 fn support_says_nothing_is_sent_on_its_own() {
     // Spec 3.3.0 Parte 4 item 19: no telemetry, said plainly, in every language.
     use spartanport_launcher::core::i18n::tr;
