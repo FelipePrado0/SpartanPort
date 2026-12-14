@@ -191,6 +191,13 @@ file(STRINGS ../launcher-rust/Cargo.toml SPARTAN_VERSION_LINE REGEX "^version = 
 string(REGEX REPLACE "^version = \"([^\"]*)\".*" "\\1" SPARTAN_PORT_VERSION "${SPARTAN_VERSION_LINE}")
 execute_process(COMMAND git rev-parse --short=9 HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     OUTPUT_VARIABLE SPARTAN_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+# A commit or checkout writes the reflog: configure again, so the header names the built commit.
+execute_process(COMMAND git rev-parse --absolute-git-dir WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE SPARTAN_GIT_DIR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+string(REGEX REPLACE "^/([a-zA-Z])/" "\\1:/" SPARTAN_GIT_DIR "${SPARTAN_GIT_DIR}") # MSYS git: /f/... is F:/...
+if (SPARTAN_GIT_DIR AND EXISTS "${SPARTAN_GIT_DIR}/logs/HEAD")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SPARTAN_GIT_DIR}/logs/HEAD")
+endif()
 set_source_files_properties(shim/spartanport_system_info.cpp PROPERTIES COMPILE_DEFINITIONS
     "SPARTAN_PORT_VERSION=\"${SPARTAN_PORT_VERSION}\";SPARTAN_COMMIT=\"${SPARTAN_COMMIT}\"")
 target_include_directories(spartanportgpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include third_party/xess)
