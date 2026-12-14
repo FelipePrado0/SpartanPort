@@ -443,7 +443,8 @@ int EngineFpsNow() {
 
 void SyncFov() {
     auto& v = Get();
-    v.fov_world.store(v.fov_shape * SpartanGraphics::FovScale(v.fov_scale), std::memory_order_relaxed);
+    const float scale = v.fov_title ? 1.0f : SpartanGraphics::FovScale(v.fov_scale);
+    v.fov_world.store(v.fov_shape * scale, std::memory_order_relaxed);
 }
 
 void SyncEngineFps() {
@@ -757,6 +758,14 @@ extern "C" void spartanport_fov_status(int ready, float shape) {
     v.fov_shape = shape;
     v.fov_supported = ready != 0;
     SpartanSettings::SyncFov();
+}
+
+extern "C" void spartanportgpu_fov_title(int title) {
+    auto& v = SpartanSettings::Get();
+    v.fov_title = title != 0;
+    SpartanSettings::SyncFov();
+    std::printf("FOV: %s\n", title ? "title screen, 100%" : "in play, the chosen field of view");
+    std::fflush(stdout);
 }
 
 extern "C" void spartanportgpu_engine_fps_cap(int fps) {

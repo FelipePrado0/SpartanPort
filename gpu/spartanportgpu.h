@@ -104,6 +104,8 @@ int spartanportgpu_mouse_aim_style(void);
 int spartanportgpu_mouse_aim_sensitivity(void);
 /* Free camera (src/runtime_camera.c) on in the menu or the launcher; G and R3 switch it in play. */
 int spartanportgpu_free_camera(void);
+/* Title screen (1) or play (0), told by src/runtime_camera.c: the chosen FOV is for play only. */
+void spartanportgpu_fov_title(int title);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned spartanportgpu_symbol_count(void);
 /* Yields of threads waiting for guest memory copies (CPU report, #209). */

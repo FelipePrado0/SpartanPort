@@ -59,6 +59,9 @@ static void call_controller(unsigned char* stub, void* node, const void* manager
 
 // src/runtime_camera.c, linked in; the menu's Free camera is on.
 extern "C" int spartanportgpu_free_camera(void) { return 1; }
+// The field of view hears every switch between the title screen and play (-1: never told).
+static int fov_title = -1;
+extern "C" void spartanportgpu_fov_title(int title) { fov_title = title; }
 // The level's raycast, faked: it records the filter it was given and, when told to, hits halfway.
 alignas(16) static unsigned char fake_filter[SPARTAN_CAMERA_RAY_FILTER_SIZE], fake_hit[SPARTAN_CAMERA_RAY_RESULT_SIZE];
 static int fake_ray_calls;
@@ -367,7 +370,7 @@ int main(int argc, char** argv) {
     // play opens; the game's other files change nothing.
     assert(spartanport_camera_live());
     spartanport_camera_file_opened("/app0/EXEC/WAD/PS4_LE/SHELL.WAD");
-    assert(!spartanport_camera_live());
+    assert(!spartanport_camera_live() && fov_title == 1);
     for (const char* other : {"/app0/EXEC/WAD/PS4_LE/HDS675SHELL.WAD", "/app0/EXEC/WAD/PS4_LE/R_UI.WAD",
                               "/app0/EXEC/WAD/PS4_LE/POSSKYBOX_050.WAD", "/app0/sound/OLY150.BNK"})
         spartanport_camera_file_opened(other);
@@ -377,7 +380,7 @@ int main(int argc, char** argv) {
     spartanport_camera_node_written(node, manager);
     assert(!std::memcmp(cut, node + SPARTAN_CAMERA_NODE_MATRIX, sizeof(cut)));
     spartanport_camera_file_opened("/app0/EXEC/WAD/PS4_LE/Oly150.WAD");
-    assert(spartanport_camera_live());
+    assert(spartanport_camera_live() && fov_title == 0);
     spartanport_camera_file_opened("/app0/EXEC/WAD/PS4_LE/SHELL.WAD");
     spartanport_camera_file_opened("/app0/EXEC/WAD/PS4_LE/CHALLENGE01.WAD");
     assert(spartanport_camera_live());

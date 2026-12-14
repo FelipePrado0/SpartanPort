@@ -20,6 +20,7 @@
 // src/probe.c's side of Options > Graphics (src/graphics_hook.h).
 extern "C" uintptr_t spartanport_graphics_flag(unsigned id);
 extern "C" void spartanport_graphics_status(unsigned id);
+extern "C" void spartanportgpu_fov_title(int title);
 
 namespace G = SpartanGraphics;
 
@@ -628,6 +629,14 @@ int main() {
         v.fov_scale = 120;
         SpartanSettings::SyncFov();
         assert(!SpartanSettings::GraphicsNeedRestart() && v.fov_world == 1.2f);
+        // Only play gets the chosen FOV: the title screen's 3D scene keeps the game's own (100%),
+        // and the next level of play gets it back.
+        spartanportgpu_fov_title(1);
+        assert(v.fov_world == 1.0f);
+        SpartanSettings::SyncFov();
+        assert(v.fov_world == 1.0f);
+        spartanportgpu_fov_title(0);
+        assert(v.fov_world == 1.2f);
         v.fov_scale = 100;
         assert(!SpartanSettings::GraphicsNeedRestart());
         // hud_scale (spec 3.3.0 item 3b): 100 by default, clamped to 50..150, kept by Save(); the

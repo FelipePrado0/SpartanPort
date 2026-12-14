@@ -209,6 +209,8 @@ struct Values {
     std::atomic<float> fov_world{1.0f};
     float fov_shape = 1.0f;
     std::atomic<bool> fov_supported{false};
+    /// The title screen is up (src/runtime_camera.c): its 3D scene keeps the game's own view (100%).
+    std::atomic<bool> fov_title{false};
     /// Combat HUD size, percent (hud_scale); startup_hud_scale is the one in the running copy of
     /// R_UI.WAD (a change waits for a restart).
     std::atomic<int> hud_scale{SpartanGraphics::HudScaleNeutral};
