@@ -2445,7 +2445,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     }
     // spartanport: the prerendered videos (docs/HDR.md): the YUV conversion's target is the video frame;
     // a draw that samples it shows the video, at the size of the image it draws into.
-    video_target_size = {};
+    video_target_size = vk::Extent2D{};
     if (!pipeline->IsCompute() && cb_descs[0].first) {
         const auto& target = texture_cache.GetImage(cb_descs[0].first);
         // A depth-only pipeline has no fragment stage (null).
