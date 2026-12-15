@@ -718,7 +718,6 @@ fn the_support_links_open_the_project_pages() {
             "Report an issue",
             format!("{}/issues/new/choose", support::GITHUB),
         ),
-        ("Release notes", format!("{}/releases", support::GITHUB)),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut state = state_in(dir.path());

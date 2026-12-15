@@ -129,3 +129,27 @@ fn a_late_answer_after_the_dialog_closed_changes_nothing() {
     );
     assert!(state.notes.is_none());
 }
+
+#[test]
+fn support_release_notes_open_the_whats_new_dialog_not_github() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = common::state(dir.path());
+    state.modal = None;
+    common::open(&mut state, spartanport_launcher::ui::pages::Page::Support);
+    let sent = common::messages(&state, "Release notes");
+    assert!(
+        !sent.iter().any(|m| matches!(m, Message::OpenUrl(_))),
+        "Release notes must not open the browser: {sent:?}"
+    );
+    for message in sent {
+        let _ = app::update(&mut state, message);
+    }
+    assert!(matches!(
+        state.modal.as_ref().unwrap().kind,
+        ModalKind::Notes
+    ));
+    assert!(
+        ui(&mut state).find(notes::text("en")).is_ok(),
+        "the short notes show until the release text arrives"
+    );
+}

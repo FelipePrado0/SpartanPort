@@ -223,7 +223,7 @@ pub const FAQ: [(&str, &str); 10] = [
 pub const FAQ_FOLD: &str = "support-faq";
 
 /// The links of the Community section: (English label, address).
-fn links() -> [(&'static str, String); 6] {
+fn links() -> [(&'static str, String); 5] {
     [
         ("Discord", DISCORD.to_string()),
         ("GitHub", GITHUB.to_string()),
@@ -233,7 +233,6 @@ fn links() -> [(&'static str, String); 6] {
             format!("{GITHUB}/issues/new?template=feature_request.yml"),
         ),
         ("Troubleshooting", format!("{GITHUB}#troubleshooting")),
-        ("Release notes", format!("{GITHUB}/releases")),
     ]
 }
 
@@ -246,6 +245,11 @@ pub fn view(state: &State) -> Element<'_, Message> {
             _ => flat(tr(lang, label), Message::OpenUrl(url)),
         });
     }
+    // The "What's new" dialog of this version, inside the launcher (not the GitHub page).
+    community = community.push(flat(
+        tr(lang, "Release notes"),
+        Message::Notes(crate::ui::notes::NotesMessage::Open),
+    ));
     if state.updater.self_update() {
         community = community.push(flat(
             tr(lang, "Check for updates"),

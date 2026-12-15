@@ -30,6 +30,23 @@ pub enum NotesMessage {
     /// A picture of the text (PNG bytes), or None when it could not be read.
     Image(String, Option<Vec<u8>>),
     Link(String),
+    /// Support > Release notes: the same dialog, on demand.
+    Open,
+}
+
+/// Opens the "What's new" dialog with the short notes; the release text replaces them when
+/// GitHub answers (`start`).
+pub fn open(state: &mut State) {
+    state.notes = None;
+    state.modal = Some(crate::ui::widgets::modal::Modal {
+        kind: ModalKind::Notes,
+        title: crate::core::i18n::tr_fmt(
+            &state.lang,
+            "What's new in SpartanPort {}",
+            &[crate::VERSION],
+        ),
+        text: notes::text(&state.lang).to_string(),
+    });
 }
 
 /// Runs `work` on its own thread and delivers its result as a message.
@@ -99,6 +116,10 @@ pub fn update(state: &mut State, message: NotesMessage) -> Task<Message> {
             Task::none()
         }
         NotesMessage::Image(_, None) => Task::none(),
+        NotesMessage::Open => {
+            open(state);
+            start(state)
+        }
         NotesMessage::Link(url) => {
             if url.starts_with("https://") {
                 let _ = crate::core::desktop::open_url(&url);

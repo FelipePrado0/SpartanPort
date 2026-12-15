@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::core::desktop::{linux_tools, open_path, LinuxTools};
 use crate::core::gpu::{list_displays, monitor_options, monitor_selection, Display, GpuRow};
-use crate::core::i18n::{is_rtl, launcher_language, system_language, tr, tr_fmt};
+use crate::core::i18n::{is_rtl, launcher_language, system_language, tr};
 use crate::core::installation::Installation;
 use crate::core::joysticks::{JoyError, Joysticks};
 use crate::core::log::{LogBuffer, MAX_LOG_LINES};
@@ -189,15 +189,7 @@ impl State {
             .and_then(|v| v.as_str());
         let had_settings = matches!(state.settings_file, SettingsFile::Read);
         if state.modal.is_none() && crate::core::notes::due(had_settings, seen, crate::VERSION) {
-            state.modal = Some(Modal {
-                kind: ModalKind::Notes,
-                title: tr_fmt(
-                    &state.lang,
-                    "What's new in SpartanPort {}",
-                    &[crate::VERSION],
-                ),
-                text: crate::core::notes::text(&state.lang).to_string(),
-            });
+            crate::ui::notes::open(&mut state);
             state.store.set_app(
                 crate::core::notes::SEEN_KEY,
                 serde_json::Value::from(crate::VERSION),
