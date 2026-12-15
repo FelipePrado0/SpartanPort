@@ -1,5 +1,5 @@
-//! The Advanced page: launcher options, Linux integrations, files, the shader cache and the
-//! diagnostics. The Log is its own page.
+//! The Launcher page: the launcher's own options and Linux integrations; the actions of the
+//! Support page's files (the shader cache, the shortcut, Steam) run here too.
 //!
 //! `view` only draws. The slow work (the shortcut, the Steam bridge, the cache removal) runs on a
 //! thread and comes back as a message; the Linux tools were probed once in `State::new`.
@@ -27,7 +27,7 @@ use crate::ui::play::{refuse_while_live, LiveAction};
 use crate::ui::tasks::blocking;
 use crate::ui::theme;
 use crate::ui::update::UpdateMessage;
-use crate::ui::widgets::row::actions;
+use crate::ui::widgets::row::restart;
 use crate::ui::widgets::{
     checkbox, choice_pairs, row, section, select_pairs, select_pairs_small, toggle_row, Modal,
 };
@@ -46,10 +46,6 @@ pub struct CheckRow {
     pub checked: bool,
     /// False for a tool this system does not have.
     pub enabled: bool,
-}
-
-fn restart(lang: &str, english: &str) -> String {
-    format!("{}  ·  {}", tr(lang, english), tr(lang, "restart"))
 }
 
 /// The drop-downs of the page: the language, the scale and (off Windows) the window system.
@@ -245,7 +241,7 @@ pub fn check_keys(state: &State) -> Vec<&'static str> {
 
 // --- View ---
 
-fn check_view<'a>(rtl: bool, check: &CheckRow) -> Element<'a, Message> {
+pub(crate) fn check_view<'a>(rtl: bool, check: &CheckRow) -> Element<'a, Message> {
     let hint = Some(check.hint.as_str());
     if check.enabled {
         return checkbox(rtl, check.key, &check.label, check.checked, hint);
@@ -260,7 +256,7 @@ fn check_view<'a>(rtl: bool, check: &CheckRow) -> Element<'a, Message> {
     )
 }
 
-fn flat<'a>(label: String, message: Message) -> Element<'a, Message> {
+pub(crate) fn flat<'a>(label: String, message: Message) -> Element<'a, Message> {
     button(text(label))
         .style(theme::button_flat)
         .on_press(message)
@@ -278,7 +274,6 @@ pub fn view(state: &State) -> Element<'_, Message> {
         None => select_pairs(key, &[], ""),
     };
     let mut page = column![
-        section(state.rtl, &tr(lang, "Launcher")),
         row(
             state.rtl,
             &tr(lang, "Launcher language"),
@@ -337,56 +332,6 @@ pub fn view(state: &State) -> Element<'_, Message> {
         }
     }
 
-    let clear = button(text(tr(lang, "Clear shader cache"))).style(theme::button_flat);
-    let clear = if state.game.is_live() {
-        clear
-    } else {
-        clear.on_press(Message::ClearShaderCache)
-    };
-    let export = button(text(tr(lang, "Export recorded shaders"))).style(theme::button_flat);
-    let export = if state.game.is_live() {
-        export
-    } else {
-        export.on_press(Message::ExportShaders)
-    };
-    // One row (R93): the three buttons where every row's control ends, the note under them.
-    let files = layout![
-        flat(
-            tr(lang, "Port folder"),
-            Message::OpenFolder(state.paths.data_dir.clone())
-        ),
-        flat("spartanport.ini".to_string(), Message::OpenIni),
-        clear,
-    ]
-    .spacing(6)
-    .align_y(Center);
-    page = page
-        .push(section(state.rtl, &tr(lang, "Files")))
-        .push(actions(
-            state.rtl,
-            FILES_ROW,
-            files.into(),
-            Some(&hint(
-                "If the game only shows a black screen, this usually helps.",
-            )),
-        ))
-        .push(actions(
-            state.rtl,
-            SHADERS_ROW,
-            export.into(),
-            Some(&hint(
-                "The shaders this PC recorded while playing, for the shader list the team ships. No game files go in.",
-            )),
-        ));
-
-    // A plain section, last on the page (R93; the Python folded it away).
-    page = page.push(section(
-        state.rtl,
-        &tr(lang, "Diagnostics (for development)"),
-    ));
-    for check in diagnostic_checks(state, lang) {
-        page = page.push(check_view(state.rtl, &check));
-    }
     page.into()
 }
 
@@ -482,8 +427,12 @@ pub fn export_shaders(user_dir: &Path, out: &Path) -> Result<usize, String> {
         return Ok(0);
     }
     files.sort();
-    // Written beside the destination and moved over it at the end: a failed export keeps the
-    // zip saved there before.
+    write_zip(&files, out).map(|()| files.len())
+}
+
+/// Zips `files` (name in the zip, file on disk) into `out`, written beside it and moved over it
+/// at the end: a failed export keeps the zip saved there before.
+pub(crate) fn write_zip(files: &[(String, PathBuf)], out: &Path) -> Result<(), String> {
     let mut part = out.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -491,7 +440,7 @@ pub fn export_shaders(user_dir: &Path, out: &Path) -> Result<usize, String> {
         let mut archive = zip::ZipWriter::new(std::fs::File::create(&part)?);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        for (name, path) in &files {
+        for (name, path) in files {
             let mut file = std::fs::File::open(path)?;
             let modified = file.metadata().and_then(|m| m.modified()).ok();
             let options = match modified.and_then(zip_time) {
@@ -505,7 +454,7 @@ pub fn export_shaders(user_dir: &Path, out: &Path) -> Result<usize, String> {
         std::fs::rename(&part, out)?;
         Ok(())
     };
-    write().map(|()| files.len()).map_err(|error| {
+    write().map_err(|error| {
         let _ = std::fs::remove_file(&part);
         error.to_string()
     })
@@ -711,6 +660,90 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.modal = Some(Modal::error(tr_fmt(
                 &lang,
                 "Could not export the recorded shaders: {}",
+                &[&error],
+            )));
+        }
+        Message::ExportLogs => {
+            let name = format!(
+                "spartanport-logs-{}.zip",
+                chrono::Local::now().format("%Y-%m-%d")
+            );
+            let dialog = rfd::AsyncFileDialog::new()
+                .add_filter("Zip", &["zip"])
+                .set_file_name(name)
+                .save_file();
+            return Task::perform(dialog, |handle| {
+                Message::LogsExportPicked(handle.map(|h| h.path().to_path_buf()))
+            });
+        }
+        Message::LogsExportPicked(None) => {}
+        Message::LogsExportPicked(Some(out)) => {
+            let user = state.paths.user_dir(&state.store.text("user_dir"));
+            return blocking(move || {
+                let result = crate::ui::pages::support::export_logs(&user, &out);
+                (out, result)
+            })
+            .map(|(out, result)| Message::LogsExported(out, result));
+        }
+        Message::ReportBug => {
+            // The zip holds the ini as saved now.
+            if !crate::ui::persist::collect_unless_unreadable(state) {
+                return Task::none();
+            }
+            let user = state.paths.user_dir(&state.store.text("user_dir"));
+            let ini = state.paths.ini_path();
+            return blocking(move || {
+                let name = format!(
+                    "spartanport-report-{}.zip",
+                    chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+                );
+                let out = user.join(name);
+                let support = crate::ui::pages::support::report_zip(&user, &ini, &out)?;
+                if support == 0 {
+                    return Ok(None);
+                }
+                let log = std::fs::read_to_string(user.join("last_run.log")).unwrap_or_default();
+                let url = crate::ui::pages::support::report_url(&log, &out);
+                Ok(Some((out, url)))
+            })
+            .map(Message::BugReportReady);
+        }
+        Message::BugReportReady(Ok(None)) => {
+            state.modal = Some(Modal::info(tr(&lang, "No log yet: start the game first.")));
+        }
+        Message::BugReportReady(Ok(Some((zip, url)))) => {
+            state.modal = Some(Modal::info(tr_fmt(
+                &lang,
+                "Saved to {}. Your browser opens a bug report with your PC's details filled in: attach the zip there. Nothing is sent until you submit it.",
+                &[&zip.display().to_string()],
+            )));
+            let folder = zip.parent().map(Path::to_path_buf).unwrap_or_default();
+            return Task::batch([
+                Task::done(Message::OpenUrl(url)),
+                Task::done(Message::OpenFolder(folder)),
+            ]);
+        }
+        Message::BugReportReady(Err(error)) => {
+            state.modal = Some(Modal::error(tr_fmt(
+                &lang,
+                "Could not export the logs: {}",
+                &[&error],
+            )));
+        }
+        Message::LogsExported(_, Ok(0)) => {
+            state.modal = Some(Modal::info(tr(&lang, "No log yet: start the game first.")));
+        }
+        Message::LogsExported(out, Ok(_)) => {
+            state.modal = Some(Modal::info(tr_fmt(
+                &lang,
+                "Saved to {}. Attach it to your GitHub issue.",
+                &[&out.display().to_string()],
+            )));
+        }
+        Message::LogsExported(_, Err(error)) => {
+            state.modal = Some(Modal::error(tr_fmt(
+                &lang,
+                "Could not export the logs: {}",
                 &[&error],
             )));
         }

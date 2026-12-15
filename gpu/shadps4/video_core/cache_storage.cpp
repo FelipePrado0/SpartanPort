@@ -12,6 +12,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 
 #include <miniz.h>
+#include <xxhash.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -21,11 +22,15 @@
 #endif
 
 #include <condition_variable>
+#include <cstring>
 // spartanport: callbacks report write exceptions instead of hiding them in unused futures.
 #include <exception>
 #include <functional>
 #include <mutex>
 #include <queue>
+#include <shared_mutex>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -38,6 +43,193 @@ std::mutex m_request{};
 
 mz_zip_archive zip_ar{};
 bool ar_is_read_only{true};
+
+// spartanport: shader metas and binaries are read from one pack file instead of one file each.
+// An antivirus inspects every file the first time it is opened after a signature update (~3.5 ms
+// a file, ~10 ms beside the prefetch threads), and the GPU thread opened two per permutation.
+// shaders.pidx lists name, offset, size and hash per record; the newest record of a name wins.
+// Metas are also kept as loose files, never read while playing: the launcher's shader export
+// takes them, dated by when each was recorded.
+struct PackEntry {
+    u64 offset;
+    u32 size;
+    u64 hash;
+};
+std::shared_mutex pack_mutex;  // pack_index, pack_reader
+std::mutex pack_write_mutex;   // pack_writer, index_writer, pack_path
+std::unordered_map<std::string, PackEntry> pack_index;
+std::atomic<bool> pack_ready{};
+std::filesystem::path pack_path, index_path;
+Common::FS::IOFile pack_writer, index_writer;
+#ifdef _WIN32
+HANDLE pack_reader = INVALID_HANDLE_VALUE;
+#else
+int pack_reader = -1;
+#endif
+
+bool Packed(Storage::BlobType type) {
+    return (type == Storage::BlobType::ShaderMeta || type == Storage::BlobType::ShaderBinary) &&
+           pack_ready && !EmulatorSettings.IsPipelineCacheArchived();
+}
+
+bool ReadAt(u64 offset, void* data, u32 size) {
+#ifdef _WIN32
+    OVERLAPPED at{};
+    at.Offset = DWORD(offset);
+    at.OffsetHigh = DWORD(offset >> 32);
+    DWORD read = 0;
+    return ReadFile(pack_reader, data, size, &read, &at) && read == size;
+#else
+    return pread(pack_reader, data, size, off_t(offset)) == ssize_t(size);
+#endif
+}
+
+void ClosePack() {
+    pack_ready = false;
+    pack_index.clear();
+    pack_writer.Close();
+    index_writer.Close();
+#ifdef _WIN32
+    if (pack_reader != INVALID_HANDLE_VALUE) {
+        CloseHandle(pack_reader);
+        pack_reader = INVALID_HANDLE_VALUE;
+    }
+#else
+    if (pack_reader >= 0) {
+        close(pack_reader);
+        pack_reader = -1;
+    }
+#endif
+}
+
+// Both locks held. Without a usable pack every blob stays a loose file, as before.
+void OpenPack(const std::filesystem::path& dir) {
+    using namespace Common::FS;
+    pack_path = dir / "shaders.pack";
+    index_path = dir / "shaders.pidx";
+    pack_writer.Open(pack_path, FileAccessMode::Append, FileType::BinaryFile,
+                     FileShareFlag::ShareReadWrite);
+    if (!pack_writer.IsOpen()) {
+        return;
+    }
+#ifdef _WIN32
+    pack_reader = CreateFileW(pack_path.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
+    if (pack_reader == INVALID_HANDLE_VALUE) {
+        ClosePack();
+        return;
+    }
+#else
+    pack_reader = open(pack_path.c_str(), O_RDONLY);
+    if (pack_reader < 0) {
+        ClosePack();
+        return;
+    }
+#endif
+    std::error_code error;
+    const u64 pack_size = std::filesystem::file_size(pack_path, error);
+    std::vector<u8> bytes;
+    if (std::error_code missing; std::filesystem::exists(index_path, missing)) {
+        const IOFile file{index_path, FileAccessMode::Read};
+        bytes.resize(file.IsOpen() ? file.GetSize() : 0);
+        bytes.resize(file.IsOpen() ? file.ReadSpan<u8>(bytes) : 0);
+    }
+    // A game that ended mid-write leaves a partial last entry: cut it so the next appends parse.
+    size_t pos = 0;
+    while (pos + 2 <= bytes.size()) {
+        u16 name_size;
+        std::memcpy(&name_size, &bytes[pos], 2);
+        const size_t end = pos + 2 + name_size + sizeof(PackEntry::offset) +
+                           sizeof(PackEntry::size) + sizeof(PackEntry::hash);
+        if (end > bytes.size()) {
+            break;
+        }
+        std::string name(reinterpret_cast<const char*>(&bytes[pos + 2]), name_size);
+        PackEntry entry;
+        const u8* field = &bytes[pos + 2 + name_size];
+        std::memcpy(&entry.offset, field, 8);
+        std::memcpy(&entry.size, field + 8, 4);
+        std::memcpy(&entry.hash, field + 12, 8);
+        if (!error && entry.offset + entry.size <= pack_size) {
+            pack_index[std::move(name)] = entry;
+        }
+        pos = end;
+    }
+    if (pos != bytes.size()) {
+        std::filesystem::resize_file(index_path, pos, error);
+    }
+    index_writer.Open(index_path, FileAccessMode::Append, FileType::BinaryFile,
+                      FileShareFlag::ShareReadWrite);
+    if (!index_writer.IsOpen() || error) {
+        ClosePack();
+        return;
+    }
+    pack_ready = true;
+}
+
+// IO thread. The record is readable (in the index) only once both files have it.
+bool AppendToPack(const std::string& key, const void* data, size_t size) {
+    std::scoped_lock write_lock{pack_write_mutex};
+    if (!pack_ready || size > UINT32_MAX || key.size() > UINT16_MAX) {
+        return false;
+    }
+    std::error_code error;
+    const u64 offset = std::filesystem::file_size(pack_path, error);
+    if (error || pack_writer.WriteRaw<u8>(data, size) != size || !pack_writer.Flush()) {
+        return false;
+    }
+    const PackEntry entry{offset, u32(size), XXH3_64bits(data, size)};
+    std::vector<u8> record(2 + key.size() + 20);
+    const u16 name_size = u16(key.size());
+    std::memcpy(record.data(), &name_size, 2);
+    std::memcpy(record.data() + 2, key.data(), key.size());
+    u8* field = record.data() + 2 + key.size();
+    std::memcpy(field, &entry.offset, 8);
+    std::memcpy(field + 8, &entry.size, 4);
+    std::memcpy(field + 12, &entry.hash, 8);
+    if (index_writer.WriteRaw<u8>(record.data(), record.size()) != record.size() ||
+        !index_writer.Flush()) {
+        return false;
+    }
+    std::unique_lock lock{pack_mutex};
+    pack_index[key] = entry;
+    return true;
+}
+
+// Any thread: whether `v` now holds the blob of `key` from the pack. A damaged record leaves the
+// index, so the blob is read from a loose file if there is one, or compiled and saved again.
+template <typename T>
+bool LoadFromPack(const std::string& key, std::vector<T>& v) {
+    PackEntry entry;
+    {
+        std::shared_lock lock{pack_mutex};
+        const auto found = pack_index.find(key);
+        if (found == pack_index.end()) {
+            return false;
+        }
+        entry = found->second;
+        if (entry.size % sizeof(T) == 0) {
+            v.resize(entry.size / sizeof(T));
+            if (ReadAt(entry.offset, v.data(), entry.size) &&
+                XXH3_64bits(v.data(), entry.size) == entry.hash) {
+                return true;
+            }
+        }
+    }
+    v.clear();
+    std::unique_lock lock{pack_mutex};
+    if (const auto found = pack_index.find(key);
+        found != pack_index.end() && found->second.offset == entry.offset) {
+        pack_index.erase(found);
+    }
+    return false;
+}
+
+bool InPack(const std::string& key) {
+    std::shared_lock lock{pack_mutex};
+    return pack_index.contains(key);
+}
 
 } // namespace
 
@@ -120,6 +312,8 @@ void DataBase::Open() {
                         error.message());
             return;
         }
+        std::scoped_lock lock{pack_write_mutex, pack_mutex};
+        OpenPack(cache_path);
     }
 
     io_worker = std::jthread{ProcessIO};
@@ -137,6 +331,10 @@ void DataBase::Close() {
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         mz_zip_writer_finalize_archive(&zip_ar);
         mz_zip_writer_end(&zip_ar);
+    }
+    {
+        std::scoped_lock lock{pack_write_mutex, pack_mutex};
+        ClosePack();
     }
 
     opened = false;
@@ -258,9 +456,36 @@ void LoadVector(BlobType type, std::filesystem::path& path, std::vector<T>& v) {
     }
 }
 
+// spartanport: queues `data` into the pack; a loose binary of the name (an older build's, or the
+// one just read) goes once the pack holds the blob. `keep_newer`: a blob already packed stays.
+template <typename T>
+bool QueuePack(BlobType type, const std::filesystem::path& dir, const std::string& name,
+               std::vector<T>&& data, bool keep_newer) {
+    std::function<void()> request = [type, dir, name, data = std::move(data), keep_newer] {
+        const auto key = name + "." + GetBlobFileExtension(type);
+        if (((keep_newer && InPack(key)) || AppendToPack(key, data.data(), data.size() * sizeof(T))) &&
+            type == BlobType::ShaderBinary) {
+            std::error_code error;
+            std::filesystem::remove(dir / key, error);
+        }
+    };
+    {
+        std::scoped_lock lock{m_request};
+        req_queue.emplace(std::move(request));
+    }
+    request_cv.notify_one();
+    return true;
+}
+
 bool DataBase::Save(BlobType type, const std::string& name, std::vector<u8>&& data) {
     if (!opened) {
         return false;
+    }
+    if (Packed(type)) {
+        QueuePack(type, cache_path, name, std::vector<u8>(data), false);
+        if (type == BlobType::ShaderBinary) {
+            return true;
+        }
     }
 
     auto path = EmulatorSettings.IsPipelineCacheArchived() ? std::filesystem::path{name}
@@ -272,34 +497,58 @@ bool DataBase::Save(BlobType type, const std::string& name, std::vector<u32>&& d
     if (!opened) {
         return false;
     }
+    if (Packed(type)) {
+        return QueuePack(type, cache_path, name, std::move(data), false);
+    }
 
     auto path = EmulatorSettings.IsPipelineCacheArchived() ? std::filesystem::path{name}
                                                            : cache_path / name;
     return WriteVector(type, std::move(path), std::move(data));
 }
 
+template <typename T>
+void LoadBlob(BlobType type, const std::filesystem::path& dir, const std::string& name,
+              std::vector<T>& data) {
+    if (Packed(type)) {
+        if (LoadFromPack(name + "." + GetBlobFileExtension(type), data)) {
+            return;
+        }
+        auto path = dir / name;
+        LoadVector(type, path, data);
+        if (!data.empty()) {
+            QueuePack(type, dir, name, std::vector<T>(data), true);
+        }
+        return;
+    }
+    auto path = EmulatorSettings.IsPipelineCacheArchived() ? std::filesystem::path{name}
+                                                           : dir / name;
+    LoadVector(type, path, data);
+}
+
 void DataBase::Load(BlobType type, const std::string& name, std::vector<u8>& data) {
     if (!opened) {
         return;
     }
-
-    auto path = EmulatorSettings.IsPipelineCacheArchived() ? std::filesystem::path{name}
-                                                           : cache_path / name;
-    return LoadVector(type, path, data);
+    LoadBlob(type, cache_path, name, data);
 }
 
 void DataBase::Load(BlobType type, const std::string& name, std::vector<u32>& data) {
     if (!opened) {
         return;
     }
-
-    auto path = EmulatorSettings.IsPipelineCacheArchived() ? std::filesystem::path{name}
-                                                           : cache_path / name;
-    return LoadVector(type, path, data);
+    LoadBlob(type, cache_path, name, data);
 }
 
 void DataBase::Prefetch(BlobType type, const std::string& name) {
     if (!opened || EmulatorSettings.IsPipelineCacheArchived()) {
+        return;
+    }
+    if (Packed(type)) {
+        // Read once from its loose file, which moves it into the pack (PrefetchPack warms that).
+        if (!InPack(name + "." + GetBlobFileExtension(type))) {
+            std::vector<u8> data;
+            LoadBlob(type, cache_path, name, data);
+        }
         return;
     }
 
@@ -328,6 +577,19 @@ void DataBase::Prefetch(BlobType type, const std::string& name) {
 #endif
 }
 
+void DataBase::PrefetchPack(const std::function<bool()>& stop) {
+    if (!opened || !Packed(BlobType::ShaderBinary)) {
+        return;
+    }
+    // One sequential pass puts the pack in the system's file cache before the GPU thread asks.
+    const Common::FS::IOFile file{pack_path, Common::FS::FileAccessMode::Read,
+                                  Common::FS::FileType::BinaryFile,
+                                  Common::FS::FileShareFlag::ShareReadWrite};
+    std::vector<u8> chunk(1 << 20);
+    while (file.IsOpen() && !stop() && file.ReadSpan<u8>(chunk) == chunk.size()) {
+    }
+}
+
 size_t DataBase::CountBlobs(BlobType type) {
     const auto& ext = GetBlobFileExtension(type);
     size_t count = 0;
@@ -353,12 +615,22 @@ std::vector<std::string> DataBase::ListBlobs(BlobType type) {
         return names;
     }
     const auto ext = "." + GetBlobFileExtension(type);
+    std::unordered_set<std::string> packed;
+    if (Packed(type)) {
+        std::shared_lock lock{pack_mutex};
+        for (const auto& [key, entry] : pack_index) {
+            if (key.ends_with(ext)) {
+                packed.insert(key.substr(0, key.size() - ext.size()));
+            }
+        }
+    }
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator{cache_path, error}) {
-        if (entry.path().extension() == ext) {
+        if (entry.path().extension() == ext && !packed.contains(entry.path().stem().string())) {
             names.push_back(entry.path().stem().string());
         }
     }
+    names.insert(names.end(), packed.begin(), packed.end());
     return names;
 }
 
@@ -405,6 +677,8 @@ void DataBase::Clear() {
     if (!opened || EmulatorSettings.IsPipelineCacheArchived()) {
         return;
     }
+    std::scoped_lock lock{pack_write_mutex, pack_mutex};
+    ClosePack();
     std::error_code ec;
     u64 removed = 0;
     for (const auto& entry : std::filesystem::directory_iterator(cache_path, ec)) {
@@ -412,6 +686,7 @@ void DataBase::Clear() {
             ++removed;
         }
     }
+    OpenPack(cache_path);
     LOG_WARNING(Render, "Pipeline cache cleared ({} files): it is rebuilt for this build", removed);
 }
 

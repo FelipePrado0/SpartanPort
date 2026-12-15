@@ -6,6 +6,7 @@ pub mod follow;
 pub mod home;
 pub mod hover_menu;
 pub mod lang_menu;
+pub mod notes;
 pub mod pages;
 pub mod persist;
 pub mod play;

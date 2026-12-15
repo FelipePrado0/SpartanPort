@@ -1,4 +1,5 @@
-//! The Game page: folders, save backups, the game language, audio, cheats and the game patches.
+//! The Game page: folders, save backups, the game language, audio, the trophy sound and the game
+//! patches.
 //!
 //! Every read of the disk happens in `refresh_backups` and `refresh_game_patches`, which
 //! `follow` calls; `view` only draws what they stored in the state.
@@ -6,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, pick_list, row as layout, text};
+use iced::widget::{button, column, container, pick_list, row as layout, text};
 use iced::{Center, Element, Left, Right, Task};
 use serde_json::{Map, Value};
 
@@ -22,9 +23,9 @@ use crate::ui::follow::{follow, Cause};
 use crate::ui::pages::controls::ini_number;
 use crate::ui::play::{refuse_while_live, LiveAction};
 use crate::ui::theme;
+use crate::ui::widgets::row::{detail, note_id, with_detail};
 use crate::ui::widgets::{
-    checkbox, folder, min_width, row, section, select, slider, toggle_row, Modal, SELECT_MIN,
-    SELECT_TEXT,
+    folder, min_width, row, section, select, slider, toggle_row, Modal, SELECT_MIN, SELECT_TEXT,
 };
 
 /// The notes under the Audio rows (#968); the translation tables key on these texts.
@@ -33,99 +34,6 @@ pub const SPEAKERS_NOTE: &str = "Layout the game's 7.1 mix is sent in. Automatic
 
 /// The note under the Game language row; the translation tables key on this text.
 pub const LANGUAGE_NOTE: &str = "Used on the game's first start. After that, the game keeps its own text and speech languages in its settings save: change them in the game, in Options → Game Settings → Game Text and Options → Audio → Speech.";
-
-/// The in-game menu's cheats in its order, which F10 + 1 to 8 follows: (ini key, label, note).
-const CHEATS: [(&str, &str, &str); 8] = [
-    ("cheat_health", "Infinite health", "Health stays full. Only Kratos is protected. Turning it off does not undo past refills."),
-    ("cheat_magic", "Infinite magic", "Magic stays full."),
-    ("cheat_item", "Infinite item meter", "The item meter (bow, Helios' head, boots) stays full."),
-    ("cheat_rage", "Infinite Rage of Sparta", "Rage of Sparta stays full."),
-    ("cheat_orbs", "Max red orbs", "Red orbs stay at the maximum."),
-    ("cheat_very_hard", "Unlock Very Hard", "Select Very Hard without completing the game. Does not change existing save difficulty. In-game: enable before opening New Game."),
-    ("cheat_double_jumps", "Infinite Double Jumps", "Repeat air jumps without landing. Also available in the in-game Cheats menu."),
-    ("auto_qte", "Automatic QTE", "Quick-time prompts answer themselves: single presses, repeated presses, holds and stick rotations."),
-];
-
-/// The in-game menu's multipliers, 0.1x to 100x: (ini key, label, note).
-const MULTIPLIERS: [(&str, &str, &str); 6] = [
-    (
-        "red_orb_multiplier",
-        "Red orbs",
-        "Red orbs gained. Orbs you have and prices stay the same.",
-    ),
-    (
-        "green_orb_multiplier",
-        "Green orbs (health)",
-        "Health from each green orb. The bar stays within its maximum.",
-    ),
-    (
-        "blue_orb_multiplier",
-        "Blue orbs (magic)",
-        "Magic from each blue orb. The bar stays within its maximum.",
-    ),
-    (
-        "gold_orb_multiplier",
-        "Gold orbs (Rage of Sparta)",
-        "Rage of Sparta from each gold orb. The bar stays within its maximum.",
-    ),
-    (
-        "damage_dealt",
-        "Damage dealt",
-        "Damage Kratos does to enemies.",
-    ),
-    ("damage_taken", "Damage taken", "Damage Kratos takes."),
-];
-
-const MULTIPLIER_MIN: f32 = 0.1;
-const MULTIPLIER_MAX: f32 = 100.0;
-/// Slider positions: the multiplier follows them on a logarithmic scale, as the in-game slider.
-const MULTIPLIER_STEPS: f32 = 1000.0;
-
-fn multiplier_text(value: f32) -> String {
-    format!("{:.3}", value.clamp(MULTIPLIER_MIN, MULTIPLIER_MAX))
-}
-
-/// A multiplier as the in-game menu shows it: a logarithmic 0.1x to 100x slider and a 1x button.
-fn multiplier<'a>(key: &'static str, value: f32) -> Element<'a, Message> {
-    let value = if value.is_finite() {
-        value.clamp(MULTIPLIER_MIN, MULTIPLIER_MAX)
-    } else {
-        1.0
-    };
-    let span = (MULTIPLIER_MAX / MULTIPLIER_MIN).ln();
-    let position = (value / MULTIPLIER_MIN).ln() / span * MULTIPLIER_STEPS;
-    let track = iced::widget::slider(0.0..=MULTIPLIER_STEPS, position, move |at: f32| {
-        let chosen = MULTIPLIER_MIN * (at / MULTIPLIER_STEPS * span).exp();
-        Message::Set(key.to_string(), Value::String(multiplier_text(chosen)))
-    })
-    .width(220.0);
-    let one = button(text("1x"))
-        .style(theme::button_flat)
-        .on_press(Message::Set(
-            key.to_string(),
-            Value::String(multiplier_text(1.0)),
-        ));
-    layout![track, text(format!("{value:.2}x")), one]
-        .spacing(10)
-        .align_y(Center)
-        .into()
-}
-
-/// Turn off all cheats: the original game, every cheat off and every multiplier 1x (#1135).
-pub(crate) fn cheats_off(state: &mut State) -> Task<Message> {
-    let mut changed = Vec::new();
-    for (key, _, _) in CHEATS {
-        if state.store.set(key, Value::Bool(false)) {
-            changed.push(key);
-        }
-    }
-    for (key, _, _) in MULTIPLIERS {
-        if state.store.set(key, Value::String(multiplier_text(1.0))) {
-            changed.push(key);
-        }
-    }
-    follow(state, Cause::Keys(&changed))
-}
 
 /// The trophy sound of the saves folder (`follow`, when the folder changes).
 pub(crate) fn refresh_trophy_sound(state: &mut State) {
@@ -368,7 +276,7 @@ pub fn patch_toggled(state: &mut State, name: &str, on: bool) {
 
 // --- View ---
 
-/// A folder row with its note under it.
+/// A folder row with its note under it; a long note is the tooltip of the name (spec 3.3.0 item 9).
 pub fn folder_row<'a>(state: &State, key: &str, label: &str, note: &str) -> Element<'a, Message> {
     let value = state.store.text(key);
     // Python `open_path`: an empty saves folder opens `DATA_DIR/user`; an unset game or update
@@ -378,13 +286,19 @@ pub fn folder_row<'a>(state: &State, key: &str, label: &str, note: &str) -> Elem
     } else {
         (!value.is_empty()).then(|| PathBuf::from(&value))
     };
-    column![
-        folder(state.rtl, key, label, &value, "", open, &state.lang),
-        text(note.to_string()).size(13).style(theme::text_muted)
-    ]
-    .spacing(2)
-    .align_x(if state.rtl { Right } else { Left })
-    .into()
+    let long = detail(Some(note));
+    let name = match long {
+        Some(long) => with_detail(state.rtl, text(label.to_string()).into(), long),
+        None => text(label.to_string()).into(),
+    };
+    let mut body = column![folder(state.rtl, key, name, &value, "", open, &state.lang)]
+        .spacing(2)
+        .align_x(if state.rtl { Right } else { Left });
+    if long.is_none() && !note.is_empty() {
+        let note = text(note.to_string()).size(13).style(theme::text_muted);
+        body = body.push(container(note).id(note_id(label)));
+    }
+    body.into()
 }
 
 fn backups_row(state: &State) -> Element<'_, Message> {
@@ -498,40 +412,10 @@ fn patches_section(state: &State) -> Element<'_, Message> {
     body.into()
 }
 
-/// Cheats, multipliers, the button that turns them all off and the trophy sound.
-fn cheats_section<'a>(state: &State) -> Element<'a, Message> {
+/// The trophy notification's sound.
+fn trophy_section<'a>(state: &State) -> Element<'a, Message> {
     let lang = state.lang.as_str();
-    let mut body = column![section(state.rtl, &tr(lang, "Cheats"))].spacing(2);
-    for (key, label, note) in CHEATS {
-        body = body.push(checkbox(
-            state.rtl,
-            key,
-            &tr(lang, label),
-            state.store.flag(key),
-            Some(&tr(lang, note)),
-        ));
-    }
-    body = body.push(section(state.rtl, &tr(lang, "Multipliers")));
-    for (key, label, note) in MULTIPLIERS {
-        body = body.push(row(
-            state.rtl,
-            &tr(lang, label),
-            multiplier(key, ini_number(state, key)),
-            Some(&tr(lang, note)),
-        ));
-    }
-    body = body.push(row(
-        state.rtl,
-        "",
-        button(text(tr(lang, "Turn off all cheats")))
-            .style(theme::button_flat)
-            .on_press(Message::CheatsOff)
-            .into(),
-        Some(&tr(
-            lang,
-            "Turns off every cheat and sets every multiplier back to 1x: the game as it was made. In game, hold F10 and press 1 to 8 to switch the cheats above, in their order.",
-        )),
-    ));
+    let mut body = column![].spacing(2);
     let sound = state.trophy_sound;
     body = body.push(section(state.rtl, &tr(lang, "Trophy notifications")));
     body = body.push(toggle_row(
@@ -569,8 +453,8 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let hint = |english: &str| tr(lang, english);
     let language = state.store.text("language");
     let default_saves = state.paths.user_dir("").display().to_string();
-    // The Python marks a row that needs a new start of the game with a small `restart` note.
-    let speakers_label = format!("{}  ·  {}", tr(lang, "Speakers"), tr(lang, "restart"));
+    // A row that needs a new start of the game carries the restart mark.
+    let speakers_label = crate::ui::widgets::row::restart(lang, "Speakers");
 
     column![
         section(state.rtl, &tr(lang, "Folders")),
@@ -633,7 +517,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             ),
             Some(&hint(SPEAKERS_NOTE)),
         ),
-        cheats_section(state),
+        trophy_section(state),
         patches_section(state),
     ]
     .spacing(2)

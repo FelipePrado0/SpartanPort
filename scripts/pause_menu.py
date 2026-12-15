@@ -35,11 +35,11 @@ import struct
 
 from glyphs import entries
 
-VERSION = 23  # of the patch: a change rebuilds the cached copy
+VERSION = 24  # of the patch: a change rebuilds the cached copy
 WAD = 'EXEC/WAD/PS4_LE/R_UI.WAD'
 # The Graphics Settings controls that move left and right (Frames Queued, Sharpening Strength,
-# Anisotropic Filtering, Texture Quality); the others toggle.
-SLIDING_GRAPHICS = (0, 3, 4, 5)
+# Anisotropic Filtering, Texture Quality, Field of View); the others toggle.
+SLIDING_GRAPHICS = (0, 3, 4, 5, 9)
 LABELS = {
     'en': b'Exit to Desktop',
     'ja': b'Exit to Desktop',
@@ -482,7 +482,7 @@ def native_cheats(data, spans, language=None):
     specs += [('NativeMultiplierReset', 'NativeMultipliers', [UP, DOWN, CONFIRM])]
     specs += [('NativeGraphics', 'pause', [[0xeb]])]
     specs += [(f'NativeGraphic{i}', 'NativeGraphics', [left, right, UP, DOWN] if i in SLIDING_GRAPHICS
-               else [toggle, UP, DOWN]) for i in range(9)]
+               else [toggle, UP, DOWN]) for i in range(10)]
     specs += [('NativeGraphicsReset', 'NativeGraphics', [UP, DOWN, CONFIRM]),
               ('NativeGraphicsApply', 'NativeGraphics', [UP, DOWN, CONFIRM]),
               ('NativeGraphicsConfirm', 'pause', [[0xeb]]),
@@ -627,11 +627,11 @@ def native_cheats(data, spans, language=None):
     graphics_title = 'Configurações Gráficas' if portuguese else 'Graphics Settings'
     graphics_names = (['Quadros enfileirados', 'Shaders assíncronos', 'Nitidez RCAS',
                        'Intensidade da nitidez', 'Filtragem anisotrópica', 'Qualidade das texturas', 'Sombras',
-                       'Desfoque de movimento', 'Bloom', 'Restaurar padrões gráficos',
+                       'Desfoque de movimento', 'Bloom', 'Campo de visão (reiniciar)', 'Restaurar padrões gráficos',
                        'Aplicar e reiniciar'] if portuguese else
                       ['Frames Queued', 'Async Shader Compilation', 'RCAS Sharpening',
                        'Sharpening Strength', 'Anisotropic Filtering', 'Texture Quality', 'Shadows', 'Motion Blur',
-                       'Bloom', 'Restore Graphics Defaults', 'Apply and Restart'])
+                       'Bloom', 'Field of View (Restart)', 'Restore Graphics Defaults', 'Apply and Restart'])
     controls_names = (['Tipo de controle', 'Intensidade da vibração', 'Sensibilidade da mira', 'Estilo da mira',
                        'Distância do mouse nos QTEs', 'Prender cursor à janela', 'Restaurar padrões dos controles',
                        'Aplicar e reiniciar'] if portuguese else
@@ -784,7 +784,7 @@ def native_cheats(data, spans, language=None):
 
     # Graphics Settings' title and the eight rows it shows from row `first` (`selected` with its
     # arrows; `change`, the builtin that changes it, runs instead of its query). The Sharpening
-    # Strength slider shows only while the page is at the top; scrollbar 13 follows the 8 rows of 11.
+    # Strength slider shows only while the page is at the top; scrollbar 13 follows the 8 rows of 12.
     def graphics_window(first, selected=None, change=None):
         string(graphics_title)
         assign(0)
@@ -792,7 +792,7 @@ def native_cheats(data, spans, language=None):
             row = first + slot
             string(graphics_names[row])
             assign(1 + slot)
-            if row < 9:
+            if row < 10:
                 query(slot, change if row == selected and change is not None else 0xf70 + row, row == selected)
             else:
                 string('')
@@ -800,12 +800,12 @@ def native_cheats(data, spans, language=None):
         if first == 0:
             slider(3, 0xfa3)
         bars(first == 0, (3,))
-        scrollbar(13, first, 11, 8)
+        scrollbar(13, first, 12, 8)
 
-    # Graphics Settings: nine controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i change
+    # Graphics Settings: ten controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i change
     # them; Texture Quality, Shadows, Motion Blur and Bloom apply live), Restore Defaults behind a
     # Yes/No question (0xfb0 restores) and Apply and Restart; eight rows show at a time.
-    graphics_rows = [f'NativeGraphic{i}' for i in range(9)] + ['NativeGraphicsReset', 'NativeGraphicsApply']
+    graphics_rows = [f'NativeGraphic{i}' for i in range(10)] + ['NativeGraphicsReset', 'NativeGraphicsApply']
     confirmation_rows = ['NativeGraphicsResetYes', 'NativeGraphicsResetNo']
     for page, title, names_, rows in (
             ('NativeGraphics', graphics_title, graphics_names, graphics_rows),
@@ -839,7 +839,7 @@ def native_cheats(data, spans, language=None):
         goto('HLNativeGraphics' if page == 'NativeGraphics' else 'NativeGraphicsReset')
         end()
         for index, name in enumerate(rows):
-            control = page == 'NativeGraphics' and index < 9
+            control = page == 'NativeGraphics' and index < 10
             first = max(0, index - 7)
             if page == 'NativeGraphics':
                 begin(name, 1)

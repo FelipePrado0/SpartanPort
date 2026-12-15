@@ -70,7 +70,7 @@ Changing any of these is a value the passes read; nothing is recompiled, so no s
      Vanilla+), one factor per pixel, so hue and saturation stay; white and below are untouched;
    - to Rec.2020, RenoDX's gamut compression and clamp of the brightest channel to the peak, then PQ.
 
-   The Image page's picture controls (brightness, contrast, gamma) work on a clipped SDR value, so they do
+   The Image page's picture controls (brightness, contrast, saturation, gamma) work on a clipped SDR value, so they do
    not apply with Native HDR.
 
 5. **The prerendered videos** (`hdr_video.comp`, `SceneTargets::VideoFrame`). The game converts each video

@@ -25,7 +25,9 @@ enum Item : unsigned {
     Cpu = 1u << 4,
     Ram = 1u << 5,
     Vram = 1u << 6,
-    AllItems = (1u << 7) - 1,
+    Lows = 1u << 7,    ///< 1% and 0.1% lows of the last 2 s (spartanport_frame_stats.h)
+    CpuName = 1u << 8, ///< the CPU's brand name (spartanport_system_info.h)
+    AllItems = (1u << 9) - 1,
 };
 inline constexpr unsigned DefaultItems = Fps | FrameTime | Upscaler;
 
@@ -33,6 +35,9 @@ struct Sample {
     float fps = 0.0f, frame_ms = 0.0f;
     /// Frame generation on: the game's own frames per second (`fps` counts the shown ones).
     float game_fps = 0.0f;
+    /// 0 before the first 2 s window.
+    float low1_fps = 0.0f, low01_fps = 0.0f;
+    std::string cpu_name;
     std::string upscaler;
     std::string gpu_name;
     float gpu_percent = -1.0f, cpu_percent = -1.0f;
@@ -78,6 +83,14 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
         std::snprintf(part, sizeof(part), "%.1f ms", s.frame_ms);
         add();
     }
+    if (mask & Lows) {
+        if (s.low1_fps <= 0.0f) {
+            std::snprintf(part, sizeof(part), "Low n/a");
+        } else {
+            std::snprintf(part, sizeof(part), "Low 1%% %.0f / 0.1%% %.0f FPS", s.low1_fps, s.low01_fps);
+        }
+        add();
+    }
     if (mask & Upscaler) {
         std::snprintf(part, sizeof(part), "%s", s.upscaler.empty() ? "Native" : s.upscaler.c_str());
         add();
@@ -97,6 +110,10 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
         } else {
             std::snprintf(part, sizeof(part), "CPU %.0f%%", s.cpu_percent);
         }
+        add();
+    }
+    if (mask & CpuName) {
+        std::snprintf(part, sizeof(part), "%s", s.cpu_name.empty() ? "CPU name n/a" : s.cpu_name.c_str());
         add();
     }
     if (mask & Ram) {

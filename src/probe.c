@@ -17,6 +17,8 @@
 #include "player_hook.h"
 #include "ledge_hook.h"
 #include "damage_hook.h"
+#include "fov_hook.h"
+#include "hud_hook.h"
 #include "menu_hook.h"
 #include "camera_hook.h"
 #include "graphics_hook.h"
@@ -387,6 +389,9 @@ extern void spartanport_cheat_status(unsigned id);
 extern uintptr_t spartanport_damage_multiplier(int taken);
 extern uintptr_t spartanport_orb_pickup_multiplier(unsigned kind);
 extern void spartanport_stat_multipliers_status(int damage, int orb_pickup);
+extern uintptr_t spartanport_fov_world(void);
+extern void spartanport_fov_status(int ready, float shape);
+extern uintptr_t spartanport_hud_camera(void);
 extern uintptr_t spartanport_qte_state_address(void);
 extern void spartanport_qte_status(int supported);
 extern uintptr_t spartanport_auto_qte_flag(void);
@@ -917,6 +922,46 @@ static void install_stat_multipliers(Segment *segments, uint64_t count, uint64_t
     printf("Multipliers: damage %s, green/blue/gold orbs %s\n", damage ? "ready" : "unavailable",
            pickup ? "ready" : "unavailable");
 }
+/* Live field of view (src/fov_hook.h): after the patches, so the aspect read back is the one the
+ * resolution patch wrote, and a patch that still diverts the camera site keeps its own behaviour. */
+static void install_fov_hook(Segment *segments, uint64_t count, uint64_t size) {
+    const uint64_t at = spartanport_signature_find(image, size, &spartanport_fov_site);
+    const uint64_t aspect_at = spartanport_signature_find(image, size, &spartanport_fov_aspect_site);
+    float shape = 1.0f;
+    if (aspect_at != UINT64_MAX && mapped(segments, count, aspect_at, 4)) {
+        float aspect;
+        memcpy(&aspect, image + aspect_at, 4);
+        shape = spartanport_fov_shape(aspect);
+    }
+    int ready = at != UINT64_MAX && mapped(segments, count, at, SPARTAN_FOV_HOOK_LENGTH) &&
+                spartanport_fov_signature_match(image + at, size - at);
+    unsigned char *stub = ready ? allocate(page_size) : NULL;
+    if (stub) {
+        spartanport_fov_build_stub(stub, spartanport_fov_world(), (uintptr_t)(image + at + SPARTAN_FOV_HOOK_LENGTH));
+        protect(stub, page_size, 5);
+        ready = install_jump(at, SPARTAN_FOV_HOOK_LENGTH, stub);
+    }
+    spartanport_fov_status(ready, shape);
+    if (ready) printf("FOV: live hook ready (picture k %.4f)\n", shape);
+    else if (spartanport_signature_find(image, size, &spartanport_fov_patched_site) != UINT64_MAX)
+        puts("FOV: live unavailable (camera site already patched)");
+    else puts("FOV: live unavailable (code not found in this eboot.bin)");
+}
+/* F7 (src/hud_hook.h): hides the combat HUD's camera; the wide patches' cave 0 ends before the site. */
+static void install_hud_hook(Segment *segments, uint64_t count, uint64_t size, uint32_t mark) {
+    const uint64_t at = spartanport_signature_find(image, size, &spartanport_hud_site);
+    int ready = at != UINT64_MAX && mapped(segments, count, at, SPARTAN_HUD_HOOK_LENGTH) &&
+                spartanport_hud_signature_match(image + at, size - at);
+    unsigned char *stub = ready ? allocate(page_size) : NULL;
+    if (stub) {
+        spartanport_hud_build_stub(stub, spartanport_hud_camera(), spartanport_hud_table(image + at),
+                                   (uintptr_t)(image + at + SPARTAN_HUD_HOOK_LENGTH), mark);
+        protect(stub, page_size, 5);
+        ready = install_jump(at, SPARTAN_HUD_HOOK_LENGTH, stub);
+    }
+    if (ready && mark != SPARTAN_HUD_MARK) printf("HUD: F7 hook ready (combat HUD camera, scaled, mark %#x)\n", mark);
+    else puts(ready ? "HUD: F7 hook ready (combat HUD camera)" : "HUD: F7 unavailable (code not found in this eboot.bin)");
+}
 /* Options > Graphics (src/graphics_hook.h): bloom and motion blur, toggled live through bytes the
  * settings own. A site whose code does not match leaves its row "Unavailable". */
 extern uintptr_t spartanport_graphics_flag(unsigned id);
@@ -1183,7 +1228,7 @@ int main(int argc, char **argv) {
 #endif
     int cpu_only = 0, strict_imports = 0, check_imports = 0;
     unsigned timeout_seconds = 10;
-    const char *content_profile=NULL, *app0=NULL, *user_dir=NULL, *patch_file=NULL, *isa_file=NULL, *pause_menu=NULL;
+    const char *content_profile=NULL, *app0=NULL, *user_dir=NULL, *patch_file=NULL, *isa_file=NULL, *pause_menu=NULL, *hud_mark=NULL;
     const char *mounts[24]; int mount_count=0;  /* glyphs (3) and the switch attack tutorials (16) */
     for (int i = 2; i < argc; ++i) {
         if (!strcmp(argv[i], "--cpu-only")) cpu_only = 1;
@@ -1195,6 +1240,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--patches") && i+1<argc) patch_file=argv[++i];
         else if (!strcmp(argv[i], "--isa-rewrite") && i+1<argc) isa_file=argv[++i];
         else if (!strcmp(argv[i], "--pause-menu") && i+1<argc) pause_menu=argv[++i];
+        else if (!strcmp(argv[i], "--hud-mark") && i+1<argc) hud_mark=argv[++i];
         else if (!strcmp(argv[i], "--mount") && i+1<argc) {
             /* guest=host; the guest part never has '=', so the first one splits */
             const char *spec=argv[++i], *eq=strchr(spec,'=');
@@ -1464,6 +1510,8 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_player_hook(segments, ns, size);
     if (gpu_enabled) install_wall_seam_fix(segments, ns, size);
     if (gpu_enabled) install_stat_multipliers(segments, ns, size);
+    if (gpu_enabled) install_fov_hook(segments, ns, size);
+    if (gpu_enabled) install_hud_hook(segments, ns, size, spartanport_hud_mark_parse(hud_mark));
     if (gpu_enabled) install_camera_hook(segments, ns, size);
     if (gpu_enabled) install_graphics(segments, ns, size);
     if (gpu_enabled) install_auto_qte_hooks(segments, ns, size, install_qte_hooks(segments, ns, size));

@@ -1,5 +1,6 @@
 // spartanport.ini graphics keys (spartanport_settings.cpp, spartanport_graphics.h).
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -19,6 +20,7 @@
 // src/probe.c's side of Options > Graphics (src/graphics_hook.h).
 extern "C" uintptr_t spartanport_graphics_flag(unsigned id);
 extern "C" void spartanport_graphics_status(unsigned id);
+extern "C" void spartanportgpu_fov_title(int title);
 
 namespace G = SpartanGraphics;
 
@@ -92,6 +94,12 @@ static void TestEngineFpsCap(const char* path) {
     assert(SpartanSettings::StepEngineFps(1) == 145 && SpartanSettings::StepEngineFps(-1) == 144);
     v.engine_fps = 180;
     assert(SpartanSettings::StepEngineFps(1) == 185 && SpartanSettings::StepEngineFps(-1) == 180);
+    // F9 + Up / Down: the field of view by 5%, live, stopping at both ends and saved.
+    v.fov_scale = 195;
+    assert(SpartanSettings::StepFov(1) == 200 && SpartanSettings::StepFov(1) == 200);
+    assert(SpartanSettings::StepFov(-1) == 195 && v.fov_scale == 195);
+    v.fov_scale = 100;
+    assert(SpartanSettings::StepFov(-1) == 100 && v.fov_scale == 100);
     assert(v.engine_fps == 180 && SpartanSettings::EngineFpsNow() == 60);
     assert(Read(path).find("engine_fps=180\n") != std::string::npos);
     log = CaptureLog([] { SpartanSettings::SyncEngineFps(); });
@@ -270,8 +278,14 @@ int main() {
     assert(G::ParseRcasStrength(100) == 100 && G::ParseRcasStrength(101) == 75 && G::ParseRcasStrength(-1) == 75);
     assert(G::RcasAttenuation(100) == 0.0f && G::RcasAttenuation(0) == 2.0f && G::RcasAttenuation(75) == 0.5f);
     // Picture controls: only the neutral triple leaves the picture alone, and the mappings hold their ends.
-    assert(G::PictureNeutral(0, 100, 220) && !G::PictureNeutral(1, 100, 220) && !G::PictureNeutral(0, 99, 220) &&
-           !G::PictureNeutral(0, 100, 240));
+    assert(G::PictureNeutral(0, 100, 220, 100) && !G::PictureNeutral(1, 100, 220, 100) &&
+           !G::PictureNeutral(0, 99, 220, 100) && !G::PictureNeutral(0, 100, 240, 100) &&
+           !G::PictureNeutral(0, 100, 220, 99) && !G::PictureNeutral(0, 100, 220, 101));
+    // Field of view scale: the player's, clamped (src/fov_hook.h has the shape's k).
+    assert(G::FovScale(100) == 1.0f && G::FovScale(110) == 1.1f && G::FovScale(0) == 1.0f && G::FovScale(900) == 2.0f);
+    assert(G::FovScale(50) == 1.0f && G::FovScale(200) == 2.0f);
+    assert(G::PictureSaturation(100) == 1.0f && G::PictureSaturation(0) == 0.0f && G::PictureSaturation(200) == 2.0f);
+    assert(G::PictureSaturation(-5) == 0.0f && G::PictureSaturation(900) == 2.0f && G::PictureSaturation(50) == 0.5f);
     assert(G::PicturePower(220) == 1.0f && G::PicturePower(180) == 180.0f / 220.0f && G::PicturePower(280) == 280.0f / 220.0f);
     assert(G::PicturePower(100) == G::PicturePower(180) && G::PicturePower(999) == G::PicturePower(280));
     assert(G::PictureContrast(100) == 1.0f && G::PictureContrast(50) == 0.5f && G::PictureContrast(150) == 1.5f);
@@ -310,6 +324,34 @@ int main() {
     assert(v.render_resolution == 4 && v.engine_fps == 240 && !v.deferred_readback && v.stale_readback);
     // FSR 1 left the menus in 2.2.0: a saved fsr1=1 (or SPARTAN_FSR1) no longer turns it on.
     assert(!v.fsr1 && !v.rcas && v.rcas_strength == 40 && v.frames_queued == 2);
+    // The DualSense trigger click starts off without the line (#1376); a saved 1 keeps it on.
+    assert(!v.dualsense_triggers && v.dualsense_hitflash && v.dualsense_qte);
+    {
+        const char* saved = "graphics-settings-test-triggers.ini";
+        std::ofstream(saved) << "dualsense_triggers=1\n";
+        SetEnvironment("SPARTAN_CONFIG", saved);
+        SpartanSettings::Load();
+        assert(v.dualsense_triggers);
+        std::ofstream(saved) << "dualsense_triggers=0\n";
+        SpartanSettings::Load();
+        assert(!v.dualsense_triggers);
+        // Light bar brightness (#1305): 100% without the line, clamped to 0..100, kept by Save().
+        assert(v.light_bar_brightness == 100);
+        std::ofstream(saved) << "light_bar_brightness=150\n";
+        SpartanSettings::Load();
+        assert(v.light_bar_brightness == 100);
+        std::ofstream(saved) << "light_bar_brightness=40\n";
+        SpartanSettings::Load();
+        assert(v.light_bar_brightness == 40);
+        SpartanSettings::Save();
+        assert(Read(saved).find("light_bar_brightness=40\n") != std::string::npos);
+        std::ofstream(saved) << "light_bar_brightness=-5\n";
+        SpartanSettings::Load();
+        assert(v.light_bar_brightness == 0);
+        v.light_bar_brightness = 100;
+        std::remove(saved);
+        SetEnvironment("SPARTAN_CONFIG", path);
+    }
     SetEnvironment("SPARTAN_FSR1", "1");
     SpartanSettings::Load();
     assert(!v.fsr1);
@@ -368,13 +410,14 @@ int main() {
         // ones and keep their names through a load and a save; repeated or built-in names are not added twice.
         SetEnvironment("SPARTAN_EXTRA_RESOLUTIONS", "3840x1080;2880x1200;;2880x1200;4K;3440x1440");
         const auto names = G::ResolutionNames();
-        assert(names.size() == 28 && names[25] == "8K" && names[26] == "3840x1080" && names[27] == "2880x1200");
+        assert(names.size() == 31 && names[25] == "8K" && names[28] == "1080x1440" && names[29] == "3840x1080" &&
+               names[30] == "2880x1200");
         {
             std::ofstream out(path);
             out << "render_resolution=2880x1200\n";
         }
         SpartanSettings::Load();
-        assert(v.render_resolution == 27);
+        assert(v.render_resolution == 30);
         SpartanSettings::Save();
         assert(Read(path).find("render_resolution=2880x1200\n") != std::string::npos);
         SetEnvironment("SPARTAN_EXTRA_RESOLUTIONS", "");  // the mod is off: its resolution is unknown, so native
@@ -491,52 +534,201 @@ int main() {
     {
         // Picture controls: neutral by default, clamped, either gamma spelling, kept by Save().
         const SpartanSettings::Values fresh{};
-        assert(G::PictureNeutral(fresh.picture_brightness, fresh.picture_contrast, fresh.picture_gamma));
+        assert(G::PictureNeutral(fresh.picture_brightness, fresh.picture_contrast, fresh.picture_gamma,
+                                 fresh.picture_saturation));
         {
             std::ofstream out(path);
-            out << "picture_brightness=-20\npicture_contrast=120\npicture_gamma=2.4\n";
+            out << "picture_brightness=-20\npicture_contrast=120\npicture_gamma=2.4\npicture_saturation=130\n";
         }
         SpartanSettings::Load();
         assert(v.picture_brightness == -20 && v.picture_contrast == 120 && v.picture_gamma == 240);
+        assert(v.picture_saturation == 130);
         SpartanSettings::Save();
         const std::string picture_ini = Read(path);
         assert(picture_ini.find("picture_brightness=-20\n") != std::string::npos);
         assert(picture_ini.find("picture_contrast=120\n") != std::string::npos);
         assert(picture_ini.find("picture_gamma=240\n") != std::string::npos);
+        assert(picture_ini.find("picture_saturation=130\n") != std::string::npos);
         SpartanSettings::Load();  // what Save() wrote reads back the same
         assert(v.picture_brightness == -20 && v.picture_contrast == 120 && v.picture_gamma == 240);
+        assert(v.picture_saturation == 130);
         {
             std::ofstream out(path);
-            out << "picture_brightness=900\npicture_contrast=900\npicture_gamma=900\n";
+            out << "picture_brightness=900\npicture_contrast=900\npicture_gamma=900\npicture_saturation=900\n";
         }
         SpartanSettings::Load();
         assert(v.picture_brightness == 50 && v.picture_contrast == 150 && v.picture_gamma == 280);
+        assert(v.picture_saturation == 200);
         {
             std::ofstream out(path);
-            out << "picture_brightness=-900\npicture_contrast=-900\npicture_gamma=0\n";
+            out << "picture_brightness=-900\npicture_contrast=-900\npicture_gamma=0\npicture_saturation=-900\n";
         }
         SpartanSettings::Load();
         assert(v.picture_brightness == -50 && v.picture_contrast == 50 && v.picture_gamma == 180);
+        assert(v.picture_saturation == 0);
         {
             std::ofstream out(path);
-            out << "picture_brightness=\npicture_contrast=\npicture_gamma=\n";
+            out << "picture_brightness=\npicture_contrast=\npicture_gamma=\npicture_saturation=\n";
         }
         SpartanSettings::Load();
-        assert(G::PictureNeutral(v.picture_brightness, v.picture_contrast, v.picture_gamma));
+        assert(G::PictureNeutral(v.picture_brightness, v.picture_contrast, v.picture_gamma, v.picture_saturation));
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "10");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "90");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "2.6");
+        SetEnvironment("SPARTAN_PICTURE_SATURATION", "40");
         SpartanSettings::Load();
         assert(v.picture_brightness == 10 && v.picture_contrast == 90 && v.picture_gamma == 260);
+        assert(v.picture_saturation == 40);
+        SetEnvironment("SPARTAN_PICTURE_SATURATION", "");
+        // fov_scale: neutral by default, clamped, kept by Save(), settable by the environment.
+        assert(v.fov_scale == 100);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=115\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 115);
+        SpartanSettings::Save();
+        assert(Read(path).find("fov_scale=115\n") != std::string::npos);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=900\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 200);
+        // Below 100 the camera closes in on Kratos: an older ini's 50 to 95 read as 100.
+        {
+            std::ofstream out(path);
+            out << "fov_scale=50\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 100);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=200\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 200);
+        {
+            std::ofstream out(path);
+            out << "fov_scale=0\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 100);  // not a scale: neutral, as the launcher reads it
+        {
+            std::ofstream out(path);
+            out << "fov_scale=\n";
+        }
+        SpartanSettings::Load();
+        assert(v.fov_scale == 100);
+        SetEnvironment("SPARTAN_FOV_SCALE", "120");
+        SpartanSettings::Load();
+        assert(v.fov_scale == 120);
+        // Below 10 it is a factor, as the launcher's patch compiler reads it.
+        SetEnvironment("SPARTAN_FOV_SCALE", "1.1");
+        SpartanSettings::Load();
+        assert(v.fov_scale == 110);
+        SetEnvironment("SPARTAN_FOV_SCALE", "0.5");
+        SpartanSettings::Load();
+        assert(v.fov_scale == 100);
+        SetEnvironment("SPARTAN_FOV_SCALE", "2");
+        SpartanSettings::Load();
+        assert(v.fov_scale == 200);
+        SetEnvironment("SPARTAN_FOV_SCALE", "");
+        // fov_scale is live (src/fov_hook.h): no restart, and Load() sets the factor the game reads.
+        {
+            std::ofstream out(path);
+            out << "fov_scale=100\n";
+        }
+        SpartanSettings::Load();
+        assert(!SpartanSettings::GraphicsNeedRestart());
+        v.fov_scale = 120;
+        SpartanSettings::SyncFov();
+        assert(!SpartanSettings::GraphicsNeedRestart() && v.fov_world == 1.2f);
+        // Only play gets the chosen FOV: the title screen's 3D scene keeps the game's own (100%),
+        // and the next level of play gets it back.
+        spartanportgpu_fov_title(1);
+        assert(v.fov_world == 1.0f);
+        SpartanSettings::SyncFov();
+        assert(v.fov_world == 1.0f);
+        spartanportgpu_fov_title(0);
+        assert(v.fov_world == 1.2f);
+        v.fov_scale = 100;
+        assert(!SpartanSettings::GraphicsNeedRestart());
+        // hud_scale (spec 3.3.0 item 3b): 100 by default, clamped to 50..150, kept by Save(); the
+        // launcher places the HUD at start, so a change waits for a restart.
+        assert(v.hud_scale == 100);
+        {
+            std::ofstream out(path);
+            out << "hud_scale=130\n";
+        }
+        SpartanSettings::Load();
+        assert(v.hud_scale == 130 && !SpartanSettings::GraphicsNeedRestart());
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_scale=130\n") != std::string::npos);
+        v.hud_scale = 150;
+        assert(SpartanSettings::GraphicsNeedRestart());
+        v.hud_scale = 130;
+        assert(!SpartanSettings::GraphicsNeedRestart());
+        for (const char* text : {"hud_scale=900\n", "hud_scale=10\n", "hud_scale=0\n", "hud_scale=\n", "hud_scale=big\n"}) {
+            {
+                std::ofstream out(path);
+                out << text;
+            }
+            SpartanSettings::Load();
+            const int want = std::string(text) == "hud_scale=900\n" ? 150 : std::string(text) == "hud_scale=10\n" ? 50 : 100;
+            assert(v.hud_scale == want);
+        }
+        {
+            std::ofstream out(path);
+            out << "hud_scale=100\n";
+        }
+        SpartanSettings::Load();
+        // hud_hidden (F7): false when the ini lacks it, kept by Save(), read back.
+        {
+            std::ofstream out(path);
+            out << "show_fps=1\n";
+        }
+        SpartanSettings::Load();
+        assert(!v.hud_hidden);
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_hidden=0\n") != std::string::npos);
+        v.hud_hidden = true;
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_hidden=1\n") != std::string::npos);
+        v.hud_hidden = false;
+        SpartanSettings::Load();
+        assert(v.hud_hidden);
+        {
+            std::ofstream out(path);
+            out << "hud_hidden=0\n";
+        }
+        SpartanSettings::Load();
+        assert(!v.hud_hidden);
+        // hud_centered (launcher option, read at start by the launcher): kept by Save().
+        {
+            std::ofstream out(path);
+            out << "hud_centered=1\n";
+        }
+        SpartanSettings::Load();
+        assert(v.hud_centered);
+        SpartanSettings::Save();
+        assert(Read(path).find("hud_centered=1\n") != std::string::npos);
+        {
+            std::ofstream out(path);
+            out << "hud_centered=0\n";
+        }
+        SpartanSettings::Load();
+        assert(!v.hud_centered);
         SetEnvironment("SPARTAN_PICTURE_BRIGHTNESS", "");
         SetEnvironment("SPARTAN_PICTURE_CONTRAST", "");
         SetEnvironment("SPARTAN_PICTURE_GAMMA", "");
         {
             std::ofstream out(path);
-            out << "picture_brightness=0\npicture_contrast=100\npicture_gamma=220\n";
+            out << "picture_brightness=0\npicture_contrast=100\npicture_gamma=220\npicture_saturation=100\n";
         }
         SpartanSettings::Load();
-        assert(G::PictureNeutral(v.picture_brightness, v.picture_contrast, v.picture_gamma));
+        assert(G::PictureNeutral(v.picture_brightness, v.picture_contrast, v.picture_gamma, v.picture_saturation));
     }
 
     {
@@ -940,6 +1132,30 @@ int main() {
     v.rcas = false;
     assert(std::string(text(0xf93)) == "-" && v.rcas_strength == 0);
     assert(spartanportgpu_native_setting(0xfc8) == 0);
+    // Pause menu, Graphics row 9, Field of View: 0xf79 reads, 0xf89 / 0xf99 step by 5 and stop at 100 and 200.
+    v.fov_scale = 100;
+    assert(std::string(text(0xf79)) == "100%" && v.fov_scale == 100);
+    assert(std::string(text(0xf99)) == "105%" && v.fov_scale == 105);
+    assert(std::string(text(0xf99)) == "110%" && std::string(text(0xf89)) == "105%" && v.fov_scale == 105);
+    assert(Read(path).find("fov_scale=105\n") != std::string::npos);
+    v.fov_scale = 198;
+    assert(std::string(text(0xf99)) == "200%" && std::string(text(0xf99)) == "200%" && v.fov_scale == 200);
+    v.fov_scale = 102;
+    assert(std::string(text(0xf89)) == "100%" && std::string(text(0xf89)) == "100%" && v.fov_scale == 100);
+    // Row 10, HUD Scale: 0xf7a reads, 0xf8a / 0xf9a step by 10 and stop at 50 and 150; Apply and Restart
+    // asks for it (the launcher places the HUD at start).
+    v.hud_scale = 100;
+    v.startup_hud_scale = 100;
+    assert(std::string(text(0xf7a)) == "100%" && v.hud_scale == 100 && !SpartanSettings::GraphicsNeedRestart());
+    assert(std::string(text(0xf9a)) == "110%" && v.hud_scale == 110 && SpartanSettings::GraphicsNeedRestart());
+    assert(Read(path).find("hud_scale=110\n") != std::string::npos);
+    assert(std::string(text(0xf8a)) == "100%" && std::string(text(0xf8a)) == "90%" && v.hud_scale == 90);
+    v.hud_scale = 145;
+    assert(std::string(text(0xf9a)) == "150%" && std::string(text(0xf9a)) == "150%" && v.hud_scale == 150);
+    v.hud_scale = 55;
+    assert(std::string(text(0xf8a)) == "50%" && std::string(text(0xf8a)) == "50%" && v.hud_scale == 50);
+    v.hud_scale = 130;
+    v.fov_scale = 130;
     v.fps_limit = 144;
     v.engine_fps = 180;
     v.render_resolution = 4;
@@ -951,6 +1167,7 @@ int main() {
     assert(v.frames_queued == 1 && v.async_shaders && v.rcas && v.rcas_strength == 75);
     assert(v.fps_limit == 144 && v.engine_fps == 180 && v.render_resolution == 4 && !v.vsync);
     assert(v.anisotropy == 0 && v.cheats[0] && v.damage_dealt == 2.0f);
+    assert(v.fov_scale == 100 && v.hud_scale == 100);
     v.rcas_strength = 0;
     SpartanSettings::Load();
     assert(v.rcas_strength == 75 && v.async_shaders && v.frames_queued == 1 && v.rcas);

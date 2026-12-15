@@ -431,6 +431,18 @@ pub static SETTINGS: &[Setting] = &[
     ini("gold_orb_multiplier", Kind::Text, Text("1.000"), true, 45),
     ini("damage_dealt", Kind::Text, Text("1.000"), true, 46),
     ini("damage_taken", Kind::Text, Text("1.000"), true, 47),
+    // Field of view of the world, percent (100 to 200), read by the game live (src/fov_hook.h).
+    ini("fov_scale", Kind::Int, Int(100), true, 48),
+    // Size of the combat HUD, percent (50 to 150), placed by the launcher at start
+    // (runner/hud_layout.rs).
+    ini("hud_scale", Kind::Int, Int(100), true, 49),
+    // The SDR picture's saturation, percent (0 to 200), and F7's hidden HUD: the game's own keys,
+    // the in-game menu writes the same ones (gpu/shim/spartanport_settings.cpp).
+    ini("picture_saturation", Kind::Int, Int(100), true, 50),
+    ini("hud_hidden", Flag, Bool(false), true, 51),
+    // The combat HUD in the 16:9 middle past 16:9 instead of the corners, placed by the launcher at
+    // start (runner/hud_layout.rs).
+    ini("hud_centered", Flag, Bool(false), true, 52),
     ini("object_motion", Flag, Bool(true), false, 2),
     ini("output_res", Pick(OUTPUTS), Text("1920x1080"), false, 4),
     ini(
@@ -573,14 +585,14 @@ mod tests {
                 "cheat_very_hard"
             ]
         );
-        assert_eq!(keys.last(), Some(&"damage_taken"));
+        assert_eq!(keys.last(), Some(&"hud_centered"));
         let shown: Vec<_> = rows.iter().filter(|s| s.written).map(|s| s.key).collect();
         assert_eq!(shown, SHOWN_INI_KEYS.iter().copied().collect::<Vec<_>>());
     }
 
     #[test]
-    fn shown_ini_keys_are_the_44_controls_of_the_window() {
-        assert_eq!(SHOWN_INI_KEYS.len(), 44);
+    fn shown_ini_keys_are_the_49_controls_of_the_window() {
+        assert_eq!(SHOWN_INI_KEYS.len(), 49);
         for seeded in ["monitor", "hdr", "glyph_style"] {
             assert!(SHOWN_INI_KEYS.contains(&seeded), "{seeded}");
         }

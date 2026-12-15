@@ -629,9 +629,16 @@ fn real_menu_wad_matches_python() {
             })
             .unwrap_or_default();
         let mut log = Vec::new();
-        let args = pause_menu_args(&game, &rust, &mounts, language, &|_| None, &mut |line| {
-            log.push(line)
-        });
+        let neutral = spartanport_launcher::runner::hud_layout::Layout::neutral();
+        let args = pause_menu_args(
+            &game,
+            &rust,
+            &mounts,
+            language,
+            &|_| None,
+            &neutral,
+            &mut |line| log.push(line),
+        );
         assert!(log.is_empty(), "{case}: {log:?}");
         let copy = rust.join("pause_menu").join("R_UI.WAD");
         assert_eq!(
@@ -920,6 +927,101 @@ fn real_menu_display_initializes_health_value_before_the_row_is_selected() {
     assert_eq!(
         values,
         HashSet::from(["[ArrowSpacer][PauseMenu:optSet3][ArrowSpacer]"])
+    );
+}
+
+#[test]
+fn real_menu_marks_only_the_combat_hud_camera() {
+    let Some(m) = menu() else {
+        return;
+    };
+    // src/hud_hook.h: F7 finds the combat HUD's camera by its width bits, 32.0 one unit up.
+    let at = find(&m.data, b"CAM_HUDCombatCam\0").unwrap();
+    assert_eq!(m.data[at + 0x1b0..at + 0x1b4], 0x4200_0001u32.to_le_bytes());
+    assert_eq!(
+        count(&m.data, &0x4200_0001u32.to_le_bytes()),
+        count(&m.original, &0x4200_0001u32.to_le_bytes()) + 1
+    );
+    for other in [
+        &b"CAM_HUDPauseCam\0"[..],
+        b"CAM_HUDMpegCam\0",
+        b"CAM_HUDEndCam\0",
+    ] {
+        let at = find(&m.data, other).unwrap();
+        assert_eq!(m.data[at + 0x1b0..at + 0x1b4], 32.0f32.to_le_bytes());
+    }
+}
+
+#[test]
+fn real_hud_layout_finds_every_piece_and_the_pause_menu_still_patches() {
+    use spartanport_launcher::runner::hud_layout::{apply, Layout};
+    let Some(m) = menu() else {
+        return;
+    };
+    let mut data = m.original.clone();
+    let report = apply(&mut data, &Layout::new(3440, 1440, 100));
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.flash_vertices, 12);
+    // The meters' frame keeps its 16:9 distance from the left edge (k = 1.34375 at 3440x1440).
+    let at = find(&data, b"goblmainmeter\0").unwrap();
+    let x = f32::from_le_bytes(data[at + 0x9c..at + 0xa0].try_into().unwrap());
+    assert!(
+        (x - (f32::from_bits(0xc143_a090) - 16.0 * 0.34375)).abs() < 1e-4,
+        "{x}"
+    );
+    pause_menu::patch(&data, Some("en"), &|_| None).unwrap();
+    let mut same = m.original.clone();
+    apply(&mut same, &Layout::new(1920, 1080, 100));
+    assert!(same == m.original);
+}
+
+#[test]
+fn real_title_darkening_widens_its_three_quads() {
+    use spartanport_launcher::runner::hud_layout::{apply_title, Layout, TITLE_WAD};
+    let Some(game) = dump() else {
+        return;
+    };
+    let mut data = fs::read(game.join(TITLE_WAD)).unwrap();
+    assert_eq!(
+        apply_title(&mut data, &Layout::new(3440, 1440, 100)),
+        (3, 3)
+    );
+}
+
+#[test]
+fn real_hud_scale_resizes_the_combat_camera_and_tells_the_probe_its_mark() {
+    use spartanport_launcher::runner::hud_layout::{combat_mark, Layout};
+    let Some(game) = dump() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = Vec::new();
+    let layout = Layout::new(1920, 1080, 150);
+    let args = pause_menu_args(
+        &game,
+        dir.path(),
+        &[],
+        Some("en"),
+        &|_| None,
+        &layout,
+        &mut |line| log.push(line),
+    );
+    let mark = format!("{:#010x}", combat_mark(150));
+    assert_eq!(args[2..], ["--hud-mark".to_string(), mark], "{log:?}");
+    assert!(
+        log[0].starts_with("HUD layout: 117/117 anchors, 11/11"),
+        "{log:?}"
+    );
+    let copy = fs::read(dir.path().join("pause_menu").join("R_UI.WAD")).unwrap();
+    let at = find(&copy, b"CAM_HUDCombatCam\0").unwrap();
+    assert_eq!(copy[at + 0x1b0..at + 0x1b4], combat_mark(150).to_le_bytes());
+    // The pause menu's own mark (32.0 one unit up) went nowhere else.
+    assert_eq!(
+        count(&copy, &0x4200_0001u32.to_le_bytes()),
+        count(
+            &fs::read(game.join(pause_menu::WAD)).unwrap(),
+            &0x4200_0001u32.to_le_bytes()
+        )
     );
 }
 

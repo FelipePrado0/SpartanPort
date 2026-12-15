@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Builds the shader list shipped with the port from recorded caches, and shows what one holds.
-//   shader-manifest build --out <file> --serial <id> --game <folder> <cache> [<cache> ...]
+//   shader-manifest build --out <file> --serial <id> --game <folder> [--base <file>] <cache> ...
+//     --base adds the caches to a list already built from the same game folder.
 //   shader-manifest info <file>
 #include <cstdio>
 #include <cstring>
@@ -23,7 +24,7 @@ static std::vector<u8> ReadAll(const fs::path& path) {
 }
 
 static int Build(int argc, char** argv) {
-    fs::path out, game;
+    fs::path out, game, base_path;
     std::string serial;
     std::vector<fs::path> caches;
     for (int i = 2; i < argc; ++i) {
@@ -34,17 +35,28 @@ static int Build(int argc, char** argv) {
             serial = argv[++i];
         } else if (arg == "--game" && i + 1 < argc) {
             game = argv[++i];
+        } else if (arg == "--base" && i + 1 < argc) {
+            base_path = argv[++i];
         } else {
             caches.emplace_back(arg);
         }
     }
-    if (out.empty() || game.empty() || serial.empty() || caches.empty()) {
-        std::fprintf(stderr, "build needs --out, --serial, --game and at least one cache\n");
+    if (out.empty() || game.empty() || serial.empty() || (caches.empty() && base_path.empty())) {
+        std::fprintf(stderr, "build needs --out, --serial, --game and a cache or --base\n");
         return 2;
     }
-    const auto profile_bytes = ReadAll(caches[0] / "profile.bin");
+    std::optional<Manifest::Manifest> base;
+    if (!base_path.empty()) {
+        base = Manifest::Decode(ReadAll(base_path));
+        if (!base) {
+            std::fprintf(stderr, "%s: damaged or of another format\n", base_path.string().c_str());
+            return 1;
+        }
+    }
+    // Only a permutation found twice is translated, and a base alone holds none.
     Shader::Profile profile;
-    if (!Shader::LoadReplayProfile(profile_bytes, profile)) {
+    if (!caches.empty() &&
+        !Shader::LoadReplayProfile(ReadAll(caches[0] / "profile.bin"), profile)) {
         std::fprintf(stderr, "%s: no usable profile.bin\n", caches[0].string().c_str());
         return 1;
     }
@@ -70,7 +82,8 @@ static int Build(int argc, char** argv) {
 
     Manifest::BuildStats stats;
     std::string error;
-    const auto manifest = Manifest::Build(serial, game, caches, translator, stats, error);
+    const auto manifest = Manifest::Build(serial, game, caches, translator, stats, error,
+                                          base ? &*base : nullptr);
     if (!manifest) {
         std::fprintf(stderr, "%s\n", error.c_str());
         return 1;
@@ -130,7 +143,8 @@ int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "info")) {
         return Info(argv[2]);
     }
-    std::fprintf(stderr, "usage: %s build --out <file> --serial <id> --game <folder> <cache>...\n"
+    std::fprintf(stderr, "usage: %s build --out <file> --serial <id> --game <folder> [--base <file>] "
+                         "<cache>...\n"
                          "       %s info <file>\n",
                  argv[0], argv[0]);
     return 2;

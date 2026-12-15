@@ -2058,6 +2058,39 @@ mod compile_tests {
             .collect()
     }
 
+    /// The ultrawide entries: their K stays the shape's own (the HUD's width) and none of them
+    /// diverts the world camera's `vdivss xmm0, xmm0, [rbp-0xd4]` any more: the game hook
+    /// (src/fov_hook.h) scales that one live, and it finds the site only when it is untouched.
+    #[test]
+    fn ultrawide_entries_keep_the_shape_k_and_leave_the_world_camera_site() {
+        let entries = [
+            ("Resolution Patch - 2560x1080", "abaaaa3f"),
+            ("Resolution Patch - 3440x1440", "0000ac3f"),
+            ("Resolution Patch - 3840x1600", "cdccac3f"),
+            ("Resolution Patch - 5120x1440", "00000040"),
+            ("Resolution Patch - 5120x2160", "abaaaa3f"),
+            ("Resolution Patch - 11520x2160", "00004040"),
+        ];
+        let site = 0x5c_c0ef - 0x40_0000;
+        for (name, k) in entries {
+            let (writes, _) = compile(&spartan(), &[name], Some("01.02"), 0x600_0000, None);
+            let writes = by_address(&writes);
+            let hex: String = writes[&(0x5c_03c1 - 0x40_0000)]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(hex, k, "{name}");
+            assert!(
+                !writes.keys().any(|&a| a <= site && site < a + 8),
+                "{name} still diverts the world camera"
+            );
+        }
+        let text = std::fs::read_to_string(spartan()).unwrap();
+        for gone in ["first3", "second3", "back3", "c5fa5e852cffffff"] {
+            assert!(!text.contains(gone), "{gone}");
+        }
+    }
+
     /// Where the rel32 at `data[at..at + 4]` points, measured from `end`.
     fn rel(data: &[u8], at: usize, end: u64) -> u64 {
         let disp = i32::from_le_bytes(data[at..at + 4].try_into().unwrap());
@@ -3054,15 +3087,15 @@ mod compile_tests {
 
     #[test]
     fn the_ultrawide_mod_camera_caves_form_closed_chains() {
-        // Each entry (its Address values are the 6e72 build's): the four camera sites jump into
+        // Each entry (its Address values are the 6e72 build's): the three 2D camera sites jump into
         // two chained caves. The first runs the instruction the jump replaced, the second
-        // multiplies the field of view tangent by k = (width / height) / (16 / 9) and returns
-        // right after the site.
+        // multiplies the camera width by k = (width / height) / (16 / 9) and returns right after
+        // the site. The world camera's vdivss (0x1cc20f here) is left to the game's live hook
+        // (src/fov_hook.h), which only finds it untouched.
         let sites = [
             (0x1cc01f, "c5fa1089d8000000"),
             (0x1cbd89, "c5fa1080d8000000"),
             (0x1ccaa9, "c5fa1080d8000000"),
-            (0x1cc20f, "c5fa5e852cffffff"),
         ];
         for ((width, height), (_, k)) in sizes() {
             let name = format!("Resolution Patch - {width}x{height}");
@@ -3082,6 +3115,10 @@ mod compile_tests {
                 .map(|(&at, _)| at)
                 .collect();
             assert_eq!(constant.len(), 1, "{name}");
+            assert!(
+                !writes.keys().any(|&a| a <= 0x1cc20f && 0x1cc20f < a + 8),
+                "{name} still diverts the world camera"
+            );
             for (site, original) in sites {
                 let jump = &writes[&site];
                 // jmp + a 3-byte nop

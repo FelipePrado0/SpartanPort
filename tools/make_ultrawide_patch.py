@@ -17,18 +17,22 @@
 
 The entries are a mod: put the folder holding FILE (extras/mods/Ultrawide) in the mods folder.
 
+The player's field of view is not part of an entry: the game hook in src/fov_hook.h scales the world camera live
+at any size (spartanport.ini fov_scale) and reads the shape's k back from the aspect ratio the entry writes.
+
 Why. The game's camera has a fixed horizontal field of view: with only the render resolution changed,
 a 21:9 picture is the 16:9 one cropped top and bottom ("zoomed in"). On a screen taller than 16:9 (16:10)
 the same fixed horizontal view simply shows more at the top and bottom, without distortion, so for those
 sizes the entry only sets the resolution and the aspect ratio (no field of view change, k = 1). The patch
   1. sets the render resolution (the sites of the other resolution patches) and the video mode's aspect
      ratio floats (16/9 -> WIDTH/HEIGHT; many sizes are derived from width and height by the game),
-  2. scales the tangent t of the field of view by k = (WIDTH/HEIGHT) / (16/9) where the cameras read it:
-     the projection matrix is x = 2/t, y = 2A/t, so t*k with the new aspect A keeps the 16:9 vertical
-     view and widens the horizontal one. The same t feeds the culling vectors (two builders) and the
-     standard camera's tan(fov/2), so all four are scaled and nothing is culled at the sides.
-There is no room for the multiplication in place, so each of the four sites becomes a jmp into two
-chained 15-byte NOP pads between functions (caves), and a ninth pad holds the constant k.
+  2. scales the width t of the 2D (orthographic) cameras by k = (WIDTH/HEIGHT) / (16/9) where they read it:
+     the projection is x = 2/t, y = 2A/t, so t*k with the new aspect A keeps the HUD, menus and videos at
+     their 16:9 size. The same t feeds the culling vectors (two builders), so all three are scaled. The
+     world camera's tan(fov/2) is not diverted any more: the game hook (src/fov_hook.h) multiplies it by
+     the same k times the player's field of view, live, and it only finds that site untouched.
+There is no room for the multiplication in place, so each of the three sites becomes a jmp into two
+chained 15-byte NOP pads between functions (caves), and a seventh pad holds the constant k.
 """
 import argparse
 import re
@@ -52,7 +56,6 @@ CAMERA_SITES = [
     (0x5cc01f, 'c5fa1089d8000000', 1),   # vmovss xmm1, [rcx+0xd8]         projection of the flagged camera
     (0x5cbd89, 'c5fa1080d8000000', 0),   # vmovss xmm0, [rax+0xd8]         culling vectors, builder 1
     (0x5ccaa9, 'c5fa1080d8000000', 0),   # vmovss xmm0, [rax+0xd8]         culling vectors, builder 2
-    (0x5cc20f, 'c5fa5e852cffffff', 0),   # vdivss xmm0, xmm0, [rbp-0xd4]   standard camera, tan(fov/2)
 ]
 ASPECT_SITE = (0x5f0c77, '398ee33f398ee33f')  # movabs rax, <16/9,16/9>: the video mode's aspect ratio floats
 CAVE_REGION = (0x5c0000, 0x5e0000)  # the pads are taken near the camera code (any address would do)
@@ -113,11 +116,9 @@ def aspect_floats(aspect):
     return first + second
 
 
-def entry(image, text, reference_lines, width, height, fov=None):
-    """fov: the factor k of the field of view tangent, when it is not the one the shape gives (a portrait
-    picture: k < 1 narrows the horizontal view and zooms in)."""
+def entry(image, text, reference_lines, width, height):
     aspect = width / height
-    k = fov if fov else aspect / REFERENCE_ASPECT
+    k = aspect / REFERENCE_ASPECT
     area = width * height
     # The Video Arena grows with the pixel count: 2.75, 3.25 and 3.75 GiB up to 4K's area, then the largest value the
     # 32-bit field can hold (3.98 GiB). Only 5120x2160 has been played with that last tier (issue #505).
@@ -147,7 +148,7 @@ def entry(image, text, reference_lines, width, height, fov=None):
     pattern, at = signature(off, 8)
     lines.append((f'0x{ASPECT_SITE[0]:08x}', aspect_floats(aspect).hex(), pattern, at))
 
-    camera_sites = CAMERA_SITES if abs(k - 1) > 0.0001 and (fov or k > 1.0001) else []  # no --fov and k <= 1: not wider than 16:9
+    camera_sites = CAMERA_SITES if k > 1.0001 else []  # not wider than 16:9: the 2D cameras already fit
     pads = free_pads(image, text, 1 + 2 * len(camera_sites)) if camera_sites else []
     constant = pads[0] if pads else None
 
@@ -171,11 +172,7 @@ def entry(image, text, reference_lines, width, height, fov=None):
         # where the original code goes on: 8 bytes after the site
         targets.append((f'back{n}', None, f'0x{address + 8:08x}', site[0], str(int(site[1]) + 8)))
 
-    if camera_sites and k < 1:
-        what = (f'Portrait {width}x{height} ({aspect:.3f}:1). Sets the game output resolution and the display aspect ratio '
-                f'and narrows the horizontal field of view (x{k:.2f}) so the picture is not as tall as the fixed horizontal '
-                f'view would make it')
-    elif camera_sites:
+    if camera_sites:
         what = (f'Ultrawide {width}x{height} ({aspect:.3f}:1), Hor+. Sets the game output resolution and the display '
                 f'aspect ratio, widens the horizontal field of view so the 16:9 vertical view is kept (no zoom)')
     elif aspect >= REFERENCE_ASPECT * 0.99:  # 16:9 or a hair narrower: the picture is the game's own shape
@@ -245,8 +242,6 @@ def main():
     p.add_argument('--xml', type=Path, default=Path(__file__).resolve().parent.parent / 'patches/CUSA01623.xml',
                    help='the built-in patch file (the render resolution sites)')
     p.add_argument('--rebase', action='store_true')
-    p.add_argument('--fov', type=float, default=None,
-                   help='the factor k of the field of view tangent (default: from the shape; < 1 for a portrait picture)')
     a = p.parse_args()
     if a.rebase:
         if not a.mod:
@@ -254,7 +249,7 @@ def main():
         return rebase(a.mod, a.eboot, a.width, a.height)
     image, text = load(a.eboot)
     base = next(m for m in ET.parse(a.xml).getroot().iter('Metadata') if m.get('Name') == 'Resolution Patch - 1800p')
-    result, k, aspect = entry(image, text, list(base.iter('Line')), a.width, a.height, a.fov)
+    result, k, aspect = entry(image, text, list(base.iter('Line')), a.width, a.height)
     if not a.mod:
         print(result)
         return
@@ -264,7 +259,7 @@ def main():
     a.mod.parent.mkdir(parents=True, exist_ok=True)
     a.mod.write_text(xml.replace('</Patch>', result + '</Patch>'), encoding='utf-8')
     print(f'{name}: written to {a.mod} (aspect {aspect:.5f}, '
-          + (f'field of view x{k:.5f})' if a.fov or k > 1.0001 else 'field of view unchanged)'))
+          + (f'2D cameras x{k:.5f})' if k > 1.0001 else '2D cameras unchanged)'))
 
 
 if __name__ == '__main__':

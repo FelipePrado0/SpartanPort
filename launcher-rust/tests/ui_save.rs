@@ -363,7 +363,7 @@ fn saving_without_language_or_scale_change_does_not_rebuild() {
 fn repeated_language_switching_preserves_the_page() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
-    open(&mut state, Page::Advanced);
+    open(&mut state, Page::Launcher);
     let expected_play_texts = [
         ("pt", "JOGAR"),
         ("ru", "ИГРАТЬ"),
@@ -375,7 +375,7 @@ fn repeated_language_switching_preserves_the_page() {
         assert!(save_enabled(&state), "{target}");
         click_save(&mut state);
         assert_eq!(state.lang, target);
-        assert_eq!(state.page, Page::Advanced);
+        assert_eq!(state.page, Page::Launcher);
         assert!(shows(&state, play), "{target}: {play}");
         assert!(!save_enabled(&state), "{target}");
         let config: Value =
@@ -805,7 +805,7 @@ fn a_failed_save_keeps_the_window_open() {
 fn opening_the_ini_saves_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
-    open(&mut state, Page::Advanced);
+    open(&mut state, Page::Support);
     // A window tall enough for the whole page: the button sits lower with Linux's fonts.
     let sent: Vec<Message> = {
         let mut ui = Simulator::with_size(

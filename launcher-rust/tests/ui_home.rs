@@ -560,6 +560,25 @@ fn play_gets_the_click_under_the_narrow_drawer() {
 }
 
 #[test]
+fn the_home_corner_links_discord_and_github() {
+    // Spec 3.3.0 item 10: small Discord and GitHub buttons beside the version and language.
+    use spartanport_launcher::ui::pages::support;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_in(dir.path());
+    // Their brand icons in place of the names; the name stays as the icon's id and tooltip.
+    for (label, url) in [("Discord", support::DISCORD), ("GitHub", support::GITHUB)] {
+        let mut ui = simulator(app::view(&state));
+        assert!(ui.find(label).is_err(), "{label} still shows as text");
+        ui.click(iced::widget::Id::new(label)).unwrap();
+        assert!(
+            ui.into_messages()
+                .any(|m| matches!(m, Message::OpenUrl(u) if u == url)),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn play_is_disabled_behind_the_wide_drawer() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
@@ -736,7 +755,7 @@ fn the_version_button_is_not_pressable_while_downloading_or_dimmed() {
 
     // Dimmed behind a wide drawer: the dim layer takes the click, the button hears nothing.
     state.modal = None;
-    state.drawer = DrawerState::Open(Page::Log);
+    state.drawer = DrawerState::Open(Page::Support);
     let sent = click(&state, "Release · 2.6.0 ▾");
     assert!(
         !sent

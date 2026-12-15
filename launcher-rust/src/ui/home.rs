@@ -700,10 +700,25 @@ pub fn top_right(state: &State, version: bool) -> Element<'_, Message> {
     let language = lang_menu::button_view(state);
     let buttons = if !version {
         row![language]
+    } else if state.page != crate::ui::pages::Page::Home {
+        // The links belong to the Home (spec 3.3.0 item 10); a drawer has them on Support.
+        if state.rtl {
+            row![language, version_menu::button_view(state)]
+        } else {
+            row![version_menu::button_view(state), language]
+        }
     } else if state.rtl {
-        row![language, version_menu::button_view(state)]
+        row![
+            language,
+            version_menu::button_view(state),
+            community_links(state)
+        ]
     } else {
-        row![version_menu::button_view(state), language]
+        row![
+            community_links(state),
+            version_menu::button_view(state),
+            language
+        ]
     };
     container(buttons.spacing(8).wrap())
         .width(Fill)
@@ -719,6 +734,20 @@ pub fn top_right(state: &State, version: bool) -> Element<'_, Message> {
             state.rtl,
         ))
         .into()
+}
+
+/// Small Discord and GitHub buttons (spec 3.3.0 item 10), faded and off as the other corner
+/// buttons behind a wide drawer.
+fn community_links(state: &State) -> Element<'_, Message> {
+    let enabled = home_interactive_enabled(state);
+    let opacity = home_interactive_opacity(state);
+    use crate::ui::pages::support::{brand_link, DISCORD, GITHUB};
+    row![
+        brand_link("Discord", DISCORD, opacity, enabled, (16.0, [3, 10])),
+        brand_link("GitHub", GITHUB, opacity, enabled, (16.0, [3, 10])),
+    ]
+    .spacing(8)
+    .into()
 }
 
 /// The monogram in the top corner, drawn once the splash is gone.

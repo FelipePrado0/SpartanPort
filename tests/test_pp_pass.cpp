@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "common/types.h"
@@ -344,6 +345,7 @@ struct Picture {
     int brightness = SpartanGraphics::PictureBrightnessNeutral;
     int contrast = SpartanGraphics::PictureContrastNeutral;
     int gamma = SpartanGraphics::PictureGammaNeutral;
+    int saturation = SpartanGraphics::PictureSaturationNeutral;
     bool force_adjust = false;
 };
 
@@ -353,7 +355,9 @@ Settings Fill(const Picture& p) {
     s.picture_power = SpartanGraphics::PicturePower(p.gamma);
     s.picture_contrast = SpartanGraphics::PictureContrast(p.contrast);
     s.picture_brightness = SpartanGraphics::PictureBrightness(p.brightness);
-    s.picture_adjust = p.force_adjust || !SpartanGraphics::PictureNeutral(p.brightness, p.contrast, p.gamma);
+    s.picture_saturation = SpartanGraphics::PictureSaturation(p.saturation);
+    s.picture_adjust =
+        p.force_adjust || !SpartanGraphics::PictureNeutral(p.brightness, p.contrast, p.gamma, p.saturation);
     return s;
 }
 
@@ -867,6 +871,91 @@ int main() {
                           ColumnMean(o, 128), mid_off);
             Expect(mid_off == 0, text);
             CheckCommon("contrast 150%", p, o);
+        }
+
+        // g. Saturation, on a ramp that is grey in the upper half and orange (code x, x / 2, 0) in the lower.
+        {
+            Image orange = MakeRamp(g, true);
+            struct Rgb { int c[3]; };
+            auto pixel = [](const std::vector<u32>& px, u32 x, u32 y) {
+                Rgb r;
+                u8 b[4];
+                std::memcpy(b, &px[size_t(y) * W + x], 4);
+                for (int i = 0; i < 3; ++i) r.c[i] = b[i];
+                return r;
+            };
+            auto luma = [](double r, double gr, double b) { return 0.2126 * r + 0.7152 * gr + 0.0722 * b; };
+            // The shader's blend of an encoded colour with its luma, clamped, in codes.
+            auto model = [&](const Rgb& in, int saturation) {
+                const double s = SpartanGraphics::PictureSaturation(saturation);
+                const double l = luma(in.c[0], in.c[1], in.c[2]);
+                Rgb out;
+                for (int i = 0; i < 3; ++i) out.c[i] = int(std::lround(std::clamp(l + (in.c[i] - l) * s, 0.0, 255.0)));
+                return out;
+            };
+            auto draw = [&](int saturation) { return DrawPass(g, pass, orange, target, Fill(Picture{.saturation = saturation})); };
+
+            // 100%: every channel of every pixel comes back as the game drew it.
+            const std::vector<u32> as_made = draw(100);
+            int not_made = 0;
+            for (u32 y = 0; y < H; ++y) {
+                for (u32 x = 0; x < W; ++x) {
+                    const bool orange_row = y >= H / 2;
+                    const Rgb o = pixel(as_made, x, y);
+                    not_made += o.c[0] != int(x) || o.c[1] != int(orange_row ? x / 2 : x) || o.c[2] != int(orange_row ? 0 : x);
+                }
+            }
+            std::snprintf(text, sizeof text, "saturation 100%%: grey and orange come back exactly as drawn (%d pixels off)", not_made);
+            Expect(Fill(Picture{}).picture_adjust == 0 && not_made == 0, text);
+
+            const std::vector<u32> flat = draw(0), half = draw(50), more = draw(200);
+            for (const auto& [name, saturation, px] :
+                 {std::tuple<const char*, int, const std::vector<u32>*>{"saturation 0%", 0, &flat},
+                  {"saturation 50%", 50, &half},
+                  {"saturation 200%", 200, &more}}) {
+                int off = 0, grey_off = 0, grey_split = 0, worst = 0;
+                for (u32 y = 0; y < H; ++y) {
+                    for (u32 x = 0; x < W; ++x) {
+                        const bool orange_row = y >= H / 2;
+                        const Rgb in{{int(x), int(orange_row ? x / 2 : x), int(orange_row ? 0 : x)}};
+                        const Rgb want = model(in, saturation), got = pixel(*px, x, y);
+                        // Two codes: the dither's +-1 and the rounding.
+                        for (int i = 0; i < 3; ++i) {
+                            const int d = std::abs(got.c[i] - want.c[i]);
+                            worst = std::max(worst, d);
+                            off += d > 2;
+                        }
+                        if (!orange_row) {
+                            grey_off += std::abs(got.c[0] - int(x)) > 2;
+                            grey_split += std::max({got.c[0], got.c[1], got.c[2]}) - std::min({got.c[0], got.c[1], got.c[2]}) > 1;
+                        }
+                    }
+                }
+                std::snprintf(text, sizeof text, "%s: orange within 2 codes of luma + (c - luma) * s (%d channels off, worst %d)", name,
+                              off, worst);
+                Expect(off == 0, text);
+                std::snprintf(text, sizeof text, "%s: grey stays grey and on its code (%d off the code, %d with split channels)", name,
+                              grey_off, grey_split);
+                Expect(grey_off == 0 && grey_split == 0, text);
+            }
+            // 0%: the primaries have converged to the luma, so red, green and blue are one value.
+            int split = 0;
+            for (u32 y = H / 2; y < H; ++y) {
+                for (u32 x = 0; x < W; ++x) {
+                    const Rgb o = pixel(flat, x, y);
+                    split += std::max({o.c[0], o.c[1], o.c[2]}) - std::min({o.c[0], o.c[1], o.c[2]}) > 1;
+                }
+            }
+            std::snprintf(text, sizeof text, "saturation 0%%: orange is grey, channels within 1 code (%d pixels split)", split);
+            Expect(split == 0, text);
+            // 50% sits between: the red to green gap halves, and 200% doubles it where nothing clips.
+            const Rgb a = pixel(as_made, 200, H - 1), b = pixel(half, 200, H - 1), c = pixel(more, 200, H - 1);
+            std::snprintf(text, sizeof text, "saturation: red minus green at code 200 is %d at 100%%, %d at 50%%, %d at 200%%",
+                          a.c[0] - a.c[1], b.c[0] - b.c[1], c.c[0] - c.c[1]);
+            Expect(std::abs((b.c[0] - b.c[1]) * 2 - (a.c[0] - a.c[1])) <= 3 && c.c[0] - c.c[1] > a.c[0] - a.c[1], text);
+            (void)g.device->waitIdle();
+            orange.view.reset();
+            vmaDestroyImage(g.allocator, orange.image, orange.allocation);
         }
 
         (void)g.device->waitIdle();

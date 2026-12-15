@@ -130,7 +130,15 @@ fn a_long_control_leaves_the_row_name_its_floor() {
 
 #[test]
 fn folder_browse_emits_browse_with_the_key() {
-    let view = widgets::folder(false, "game_dir", "Game folder", "", "Not set", None, "en");
+    let view = widgets::folder(
+        false,
+        "game_dir",
+        iced::widget::text("Game folder").into(),
+        "",
+        "Not set",
+        None,
+        "en",
+    );
     let messages = click(view, "Browse…");
     assert!(
         matches!(&messages[0], Message::Browse(key) if key == "game_dir"),
@@ -143,7 +151,7 @@ fn a_folder_field_holds_the_path_and_sends_what_is_typed() {
     let view = widgets::folder(
         false,
         "mods_dir",
-        "Mods folder",
+        iced::widget::text("Mods folder").into(),
         r"D:\Mods",
         "Empty: mods/",
         None,
@@ -172,7 +180,7 @@ fn folder_open_targets_the_folder_it_is_given() {
     let view = widgets::folder(
         false,
         "user_dir",
-        "Saves folder",
+        iced::widget::text("Saves folder").into(),
         "",
         "",
         Some(target.clone()),
@@ -184,7 +192,15 @@ fn folder_open_targets_the_folder_it_is_given() {
         "{messages:?}"
     );
     // Without one (an unset game folder) Open does nothing.
-    let view = widgets::folder(false, "game_dir", "Game folder", "", "", None, "en");
+    let view = widgets::folder(
+        false,
+        "game_dir",
+        iced::widget::text("Game folder").into(),
+        "",
+        "",
+        None,
+        "en",
+    );
     assert!(click(view, "Open").is_empty());
 }
 

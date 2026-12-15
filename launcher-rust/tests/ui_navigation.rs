@@ -30,26 +30,27 @@ use spartanport_launcher::ui::update::UpdateMessage;
 use spartanport_launcher::ui::widgets;
 use spartanport_launcher::ui::widgets::modal::{Modal, ModalKind, ModalMessage};
 
-/// The page order of the Global Constraints.
-const ORDER: [Page; 9] = [
+/// The page order of spec 3.3.0 item 10.
+const ORDER: [Page; 10] = [
     Page::Home,
     Page::Graphics,
     Page::Performance,
     Page::Game,
-    Page::Trophies,
+    Page::Cheats,
     Page::Controls,
+    Page::Trophies,
     Page::Mods,
-    Page::Advanced,
-    Page::Log,
+    Page::Support,
+    Page::Launcher,
 ];
 
-/// The pages whose drawer takes 72 % of the window (R95 adds Performance).
+/// The pages whose drawer takes 72 % of the window (R95 adds Performance; Support holds the log).
 const WIDE: [Page; 5] = [
     Page::Performance,
     Page::Trophies,
     Page::Controls,
     Page::Mods,
-    Page::Log,
+    Page::Support,
 ];
 
 /// A state over `dir` only: data and ini live there.
@@ -131,8 +132,8 @@ fn the_drawer_width_slides_between_the_two_sizes() {
     tick(&mut state, opened + Duration::from_secs(1));
     assert!(!app::drawer_animating(&state));
 
-    // Ruling R81: Graphics (46 %) to Log (72 %) in the slide's 220 ms.
-    let _ = app::update(&mut state, Message::ShowPage(Page::Log));
+    // Ruling R81: Graphics (46 %) to Support (72 %) in the slide's 220 ms.
+    let _ = app::update(&mut state, Message::ShowPage(Page::Support));
     let switched = state.now;
     tick(&mut state, switched + Duration::from_millis(110));
     let width = drawer_width(&state);
@@ -403,52 +404,28 @@ fn a_red_hairline_tops_the_bar_and_edges_the_drawer() {
     );
 }
 
-/// The drawer subtitles of the mockup (`launcher-mockup-v13.html`), without its sample counts.
-const SUBTITLES: [(Page, &str); 8] = [
-    (
-        Page::Graphics,
-        "Stored in spartanport.ini; the in-game menu (Insert or R3+L2) changes the same values.",
-    ),
-    (
-        Page::Performance,
-        "Frame rate, shaders and GPU data paths. Applied when the game starts.",
-    ),
-    (Page::Game, "Your game dump, saves and the game patches."),
-    (
-        Page::Trophies,
-        "The trophies this port recorded while you played.",
-    ),
-    (Page::Controls, "Keyboard, mouse and gamepad mapping."),
-    (
-        Page::Mods,
-        "Change textures, sounds and text. Your game files stay untouched.",
-    ),
-    (
-        Page::Advanced,
-        "Launcher options, diagnostics and system tools.",
-    ),
-    (
-        Page::Log,
-        "Output of the last start. last_run.log holds the same text.",
-    ),
-];
-
 #[test]
-fn every_drawer_has_its_subtitle() {
+fn tab_drawers_show_only_their_title() {
+    // Spec 3.3.0 item 9, rule 6: the long subtitles under the drawer titles are gone; the
+    // controller mapper, which has no tab, keeps its instruction.
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
-    for (page, english) in SUBTITLES {
-        for lang in ["en", "pt"] {
-            state.lang = lang.into();
-            let shown = tr(lang, english);
-            if lang == "pt" {
-                assert_ne!(shown, english, "{page:?} has no Portuguese subtitle");
-            }
-            let _ = app::update(&mut state, Message::ShowPage(page));
-            let mut ui = settled_ui(&mut state);
-            assert!(ui.find(shown.as_str()).is_ok(), "{page:?} {lang}: {shown}");
+    let gone = [
+        "Stored in spartanport.ini; the in-game menu (Insert or R3+L2) changes the same values.",
+        "Frame rate, shaders and GPU data paths. Applied when the game starts.",
+        "Your game dump, saves and the game patches.",
+        "Launcher options, diagnostics and system tools.",
+        "Output of the last start. last_run.log holds the same text.",
+    ];
+    for page in Page::ALL.into_iter().filter(|page| *page != Page::Home) {
+        assert_eq!(page.subtitle_en(), "", "{page:?}");
+        let _ = app::update(&mut state, Message::ShowPage(page));
+        let mut ui = settled_ui(&mut state);
+        for english in gone {
+            assert!(ui.find(english).is_err(), "{page:?}: {english}");
         }
     }
+    assert!(!Page::Mapper.subtitle_en().is_empty());
 }
 
 #[test]
@@ -491,18 +468,9 @@ fn rtl_mirrors_the_drawer_rows_and_header() {
         control.x,
         name.x
     );
-    // The header: Save at the left, the title and its subtitle at the right.
+    // The header: Save at the left, the rows' names at the right.
     let save = ui.find(tr("ar", "Save")).unwrap().bounds();
-    let subtitle = ui
-        .find(tr("ar", Page::Graphics.subtitle_en()))
-        .unwrap()
-        .bounds();
-    assert!(
-        save.x < subtitle.x,
-        "Save at {}, subtitle at {}",
-        save.x,
-        subtitle.x
-    );
+    assert!(save.x < name.x, "Save at {}, name at {}", save.x, name.x);
     drop(ui);
 
     // Left to right nothing moves: the name first, Save at the right.
@@ -515,8 +483,7 @@ fn rtl_mirrors_the_drawer_rows_and_header() {
     let control = ui.find("Open the screenshots folder").unwrap().bounds();
     assert!(name.x < control.x);
     let save = ui.find("Save").unwrap().bounds();
-    let subtitle = ui.find(Page::Graphics.subtitle_en()).unwrap().bounds();
-    assert!(subtitle.x < save.x);
+    assert!(name.x < save.x);
 }
 
 /// The window of `state` at 1280 × 800, once the drawer has finished sliding.
@@ -565,4 +532,209 @@ fn the_drawer_scrollbar_sits_beside_the_page() {
         "the Open button ends at {}, under the scrollbar at {scrollbar}",
         open.x + open.width + 10.0
     );
+}
+
+/// Whether the window of `state`, with `page` open, shows `english` (in English).
+fn shows(state: &mut State, page: Page, english: &'static str) -> bool {
+    let _ = app::update(state, Message::ShowPage(page));
+    let mut ui = settled_ui(state);
+    // The Discord and GitHub buttons are icons named by their id.
+    ui.find(english).is_ok() || ui.find(iced::widget::Id::new(english)).is_ok()
+}
+
+#[test]
+fn each_option_lives_on_its_new_tab() {
+    // Spec 3.3.0 item 10: (text, the tab that shows it, a tab that no longer does).
+    let moved = [
+        ("Infinite health", Page::Cheats, Page::Game),
+        ("Turn off all cheats", Page::Cheats, Page::Game),
+        ("Damage dealt", Page::Cheats, Page::Game),
+        ("Free camera", Page::Cheats, Page::Controls),
+        ("Open last_run.log", Page::Support, Page::Launcher),
+        ("Port folder", Page::Support, Page::Launcher),
+        ("Clear shader cache", Page::Support, Page::Launcher),
+        (
+            "DIAGNOSTICS (FOR DEVELOPMENT)",
+            Page::Support,
+            Page::Launcher,
+        ),
+        ("Discord", Page::Support, Page::Launcher),
+        ("GitHub", Page::Support, Page::Launcher),
+        ("Report an issue", Page::Support, Page::Launcher),
+        ("Launcher language", Page::Launcher, Page::Support),
+        ("Mute the trophy sound", Page::Game, Page::Cheats),
+        ("Game folder", Page::Game, Page::Cheats),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    state.lang = "en".into();
+    for (english, now, before) in moved {
+        assert!(
+            shows(&mut state, now, english),
+            "{english} is not on {now:?}"
+        );
+        assert!(
+            !shows(&mut state, before, english),
+            "{english} is still on {before:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cheat_keeps_its_ini_key_on_the_new_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    let _ = app::update(&mut state, Message::ShowPage(Page::Cheats));
+    assert!(!state.store.flag("cheat_health"));
+    assert!(!state.store.flag("free_camera"));
+    // A window tall enough for the whole page, once the drawer has finished sliding.
+    let _ = app::update(
+        &mut state,
+        Message::Tick(Instant::now() + Duration::from_secs(1)),
+    );
+    for label in ["Infinite health", "Free camera"] {
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(1280.0, 4000.0),
+            app::view(&state),
+        );
+        ui.click(label)
+            .unwrap_or_else(|error| panic!("click {label:?}: {error:?}"));
+        let sent: Vec<Message> = ui.into_messages().collect();
+        for message in sent {
+            let _ = app::update(&mut state, message);
+        }
+    }
+    assert!(state.store.flag("cheat_health"));
+    assert!(state.store.flag("free_camera"));
+}
+
+#[test]
+fn report_a_bug_is_one_click_on_support() {
+    // Parte 4 item 11: the button asks for the report; nothing leaves the PC by itself.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    let _ = app::update(&mut state, Message::ShowPage(Page::Support));
+    let mut ui = settled_ui(&mut state);
+    ui.click("Report a bug").unwrap();
+    assert!(ui.into_messages().any(|m| matches!(m, Message::ReportBug)));
+}
+
+#[test]
+fn the_release_notes_show_once_after_an_update() {
+    // Parte 4 item 8: an install that already had settings sees the notes of the new version
+    // once; a new install (its setup comes first) does not, and the notes follow the language.
+    use spartanport_launcher::core::notes;
+    use spartanport_launcher::ui::persist;
+    let open = |dir: &Path| State::open(Paths::from_env(dir, &|_| None));
+    let dir = tempfile::tempdir().unwrap();
+    assert!(open(dir.path()).modal.is_none(), "new install");
+    let paths = Paths::from_env(dir.path(), &|_| None);
+    std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
+    std::fs::write(paths.config_file(), r#"{"ui_language": "pt"}"#).unwrap();
+    let mut state = open(dir.path());
+    let modal = state.modal.clone().expect("notes after an update");
+    assert!(
+        modal.title.contains(spartanport_launcher::VERSION),
+        "{}",
+        modal.title
+    );
+    assert_eq!(modal.text, notes::text("pt"));
+    // Seen: kept in settings.json, not shown again.
+    assert!(persist::collect_unless_unreadable(&mut state));
+    assert!(open(dir.path()).modal.is_none());
+    assert_ne!(notes::text("pt"), notes::text("en"));
+    assert_eq!(notes::text("ko"), notes::text("en"));
+}
+
+#[test]
+fn the_faq_answers_ten_questions_in_every_language() {
+    // Parte 4 item 20: a folded FAQ on Support, in the 15 languages.
+    use spartanport_launcher::ui::pages::support::FAQ;
+    assert_eq!(FAQ.len(), 10);
+    for lang in [
+        "pt", "es", "pl", "fr", "de", "it", "tr", "ar", "zh", "ja", "ko", "id", "cs", "ru",
+    ] {
+        for text in FAQ
+            .iter()
+            .flat_map(|(q, a)| [*q, *a])
+            .chain(["Frequently asked questions"])
+        {
+            assert_ne!(tr(lang, text), text, "{lang}: {text}");
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    for lang in ["en", "pt", "ko"] {
+        state.lang = lang.into();
+        let title: &'static str = Box::leak(
+            tr(lang, "Frequently asked questions")
+                .to_uppercase()
+                .into_boxed_str(),
+        );
+        let first: &'static str = Box::leak(tr(lang, FAQ[0].0).into_boxed_str());
+        let last: &'static str = Box::leak(tr(lang, FAQ[9].1).into_boxed_str());
+        assert!(!shows(&mut state, Page::Support, first), "{lang}: folded");
+        let mut ui = settled_ui(&mut state);
+        ui.click(title).unwrap();
+        for message in ui.into_messages().collect::<Vec<_>>() {
+            let _ = app::update(&mut state, message);
+        }
+        assert!(shows(&mut state, Page::Support, first), "{lang}");
+        assert!(shows(&mut state, Page::Support, last), "{lang}");
+        state.folds.clear();
+    }
+}
+
+#[test]
+fn support_says_nothing_is_sent_on_its_own() {
+    // Spec 3.3.0 Parte 4 item 19: no telemetry, said plainly, in every language.
+    use spartanport_launcher::core::i18n::tr;
+    use spartanport_launcher::ui::pages::support::NO_TELEMETRY;
+    for lang in [
+        "pt", "es", "pl", "fr", "de", "it", "tr", "ar", "zh", "ja", "ko", "id", "cs", "ru",
+    ] {
+        assert_ne!(tr(lang, NO_TELEMETRY), NO_TELEMETRY, "{lang}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    for lang in ["en", "pt", "ko"] {
+        state.lang = lang.into();
+        let text: &'static str = Box::leak(tr(lang, NO_TELEMETRY).into_boxed_str());
+        assert!(shows(&mut state, Page::Support, text), "{lang}");
+    }
+}
+
+#[test]
+fn the_support_links_open_the_project_pages() {
+    use spartanport_launcher::ui::pages::support;
+    assert_eq!(
+        support::GITHUB,
+        "https://github.com/FelipePrado0/SpartanPort"
+    );
+    for (label, url) in [
+        ("GitHub", support::GITHUB.to_string()),
+        (
+            "Report an issue",
+            format!("{}/issues/new/choose", support::GITHUB),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        let _ = app::update(&mut state, Message::ShowPage(Page::Support));
+        let mut ui = settled_ui(&mut state);
+        if label == "GitHub" {
+            // An icon now: the name is its id, never shown as text.
+            assert!(ui.find(label).is_err());
+            ui.click(iced::widget::Id::new(label)).unwrap();
+        } else {
+            ui.click(label).unwrap();
+        }
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            sent.iter()
+                .any(|m| matches!(m, Message::OpenUrl(u) if *u == url)),
+            "{label}: {sent:?}"
+        );
+    }
 }

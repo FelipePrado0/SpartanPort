@@ -19,13 +19,14 @@ use serde_json::json;
 use spartanport_launcher::core::launch::Exit;
 use spartanport_launcher::core::log::ExitHint;
 use spartanport_launcher::core::paths::Paths;
+use spartanport_launcher::core::preflight::Host;
 use spartanport_launcher::core::release::{Channel, Release, ReleaseId};
 use spartanport_launcher::core::update::ReleaseHost;
 use spartanport_launcher::ui::app::{self, Message, State};
 use spartanport_launcher::ui::fire;
 use spartanport_launcher::ui::home;
 use spartanport_launcher::ui::pages::Page;
-use spartanport_launcher::ui::play::{self, GameMessage, GameState, LiveAction};
+use spartanport_launcher::ui::play::{self, GameMessage, GameState, LiveAction, PreflightAnswer};
 use spartanport_launcher::ui::update::{Listing, UpdateMessage};
 use spartanport_launcher::ui::widgets::modal::{ModalKind, ModalMessage};
 
@@ -342,7 +343,7 @@ fn play_runs_the_fake_game_and_shows_its_lines_then_the_exit() {
     );
     // The advice opened the Log page (2.7.0); Esc brings the Home back, where PLAY is back with
     // the hint under the settings line.
-    assert_eq!(state.page, Page::Log);
+    assert_eq!(state.page, Page::Support);
     send(&mut state, Message::CloseDrawer);
     assert!(idle(&state));
     assert!(state.status.is_empty());
@@ -493,7 +494,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
             hint: Some(ExitHint::GuestMemory),
         })),
     );
-    assert_eq!(state.page, Page::Log);
+    assert_eq!(state.page, Page::Support);
     let text = state.log.text();
     assert!(
         text.contains("The game exited (code 21).\nWindows could not reserve"),
@@ -519,7 +520,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
     );
     assert!(state.visible);
     assert!(!play::exit_after_game(&state));
-    assert_eq!(state.page, Page::Log);
+    assert_eq!(state.page, Page::Support);
 
     // test_clean_exit_destroys_root_when_hidden_for_game: nothing shows the window again.
     send(&mut state, Message::Play);
@@ -624,7 +625,16 @@ fn run_log_is_written() {
         }
         pump(&mut state, BOUND, idle);
         let written = fs::read_to_string(&log).unwrap().replace("\r\n", "\n");
-        assert_eq!(written, "line 1\nline 2\nline 3\nline 4\nline 5\n");
+        // The fake game exits with 3, so the second run's log opens naming the first.
+        let marker = if close_on_play {
+            "Previous run: ended with exit code 3; its log is previous_run.log\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            written,
+            format!("{marker}line 1\nline 2\nline 3\nline 4\nline 5\n")
+        );
     }
     assert!(!dir.path().join("user").join("last_run.log").exists());
 }
@@ -748,6 +758,10 @@ fn every_live_action_is_refused_while_the_game_runs() {
         (
             LiveAction::ResetTrophies,
             "Close the game before resetting the trophies.",
+        ),
+        (
+            LiveAction::UnlockTrophy,
+            "Close the game before unlocking a trophy.",
         ),
         (
             LiveAction::ClearShaderCache,
@@ -1058,6 +1072,17 @@ fn play_starts_the_launcher_exe_with_run() {
     assert!(state.launch_command.is_none());
     state.launcher_exe = Some(exe);
     send(&mut state, Message::Play);
+    // The miniature game has none of the WADs: PLAY warns first (item 12), Play anyway starts.
+    let shown = state.modal.clone().expect("the warnings dialog");
+    assert!(
+        matches!(shown.kind, ModalKind::Preflight { .. }),
+        "{shown:?}"
+    );
+    assert!(shown.text.contains("DUMP-WAD-MISSING"), "{}", shown.text);
+    send(
+        &mut state,
+        Message::Game(GameMessage::Preflight(PreflightAnswer::PlayAnyway)),
+    );
     assert!(state.modal.is_none(), "{:?}", state.modal);
     pump(&mut state, Duration::from_secs(60), idle);
     let log: Vec<&str> = state.log.lines().collect();
@@ -1211,4 +1236,131 @@ fn the_fire_clock_comes_back_after_the_game_exits() {
         send(&mut state, Message::Tick(at));
     }
     assert!(state.fire.particle_count() > 0);
+}
+
+// ---- Warnings before the start (spec 3.3.0 item 12) ---------------------------------------------
+
+/// `ready` with the warnings checked as for a player, on a PC with nothing to report.
+fn checked(dir: &Path, args: &[&str]) -> State {
+    let mut state = ready(dir, args);
+    state.preflight.with_launch_command = true;
+    state.preflight.host = Some(Host::default());
+    state
+}
+
+fn answer(state: &mut State, answer: PreflightAnswer) {
+    send(state, Message::Game(GameMessage::Preflight(answer)));
+}
+
+fn warnings_shown(state: &State) -> bool {
+    matches!(
+        state.modal.as_ref().map(|m| &m.kind),
+        Some(ModalKind::Preflight { .. })
+    )
+}
+
+#[test]
+fn a_dump_without_its_wads_warns_and_play_anyway_starts_the_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = checked(dir.path(), &["--lines", "1", "--exit", "0"]);
+    send(&mut state, Message::Play);
+    assert!(warnings_shown(&state), "{:?}", state.modal);
+    assert!(idle(&state));
+    let text = state.modal.clone().unwrap().text;
+    assert!(text.contains("DUMP-WAD-MISSING"), "{text}");
+    assert!(text.contains("The game may work anyway."), "{text}");
+    assert!(shows(&state, "Play anyway"));
+    assert!(shows(&state, "Copy report"));
+    answer(&mut state, PreflightAnswer::PlayAnyway);
+    assert!(state.modal.is_none());
+    assert!(!idle(&state), "Play anyway starts the game");
+    pump(&mut state, BOUND, idle);
+    let log = fs::read_to_string(state.paths.run_log_path("")).unwrap();
+    assert!(log.starts_with("Preflight: DUMP-WAD-MISSING\n"), "{log}");
+}
+
+#[test]
+fn without_warnings_the_game_starts_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = checked(dir.path(), &["--lines", "1", "--exit", "0"]);
+    // Another region: no WAD list to check against.
+    let sfo_file = dir.path().join("dump").join("sce_sys").join("param.sfo");
+    let other = sfo(&[
+        ("TITLE_ID", "CUSA01715"),
+        ("TITLE", "God of War III"),
+        ("APP_VER", "01.02"),
+    ]);
+    fs::write(&sfo_file, other).unwrap();
+    send(&mut state, Message::Play);
+    assert!(state.modal.is_none(), "{:?}", state.modal);
+    assert!(!idle(&state));
+    pump(&mut state, BOUND, idle);
+    let log = fs::read_to_string(state.paths.run_log_path("")).unwrap();
+    assert!(log.starts_with("Preflight: no warnings\n"), "{log}");
+}
+
+#[test]
+fn cancel_keeps_the_game_closed_and_a_muted_warning_stays_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = checked(dir.path(), &["--lines", "1", "--exit", "0"]);
+    send(&mut state, Message::Play);
+    assert!(warnings_shown(&state));
+    send(&mut state, Message::Modal(ModalMessage::Dismiss));
+    assert!(idle(&state));
+    send(&mut state, Message::Play);
+    assert!(warnings_shown(&state));
+    answer(&mut state, PreflightAnswer::Mute(true));
+    assert!(matches!(
+        state.modal.as_ref().map(|m| &m.kind),
+        Some(ModalKind::Preflight { mute: true })
+    ));
+    answer(&mut state, PreflightAnswer::PlayAnyway);
+    pump(&mut state, BOUND, idle);
+    let saved = fs::read_to_string(state.paths.config_file()).unwrap();
+    assert!(saved.contains("preflight_muted"), "{saved}");
+    send(&mut state, Message::Play);
+    assert!(state.modal.is_none(), "{:?}", state.modal);
+    pump(&mut state, BOUND, idle);
+}
+
+#[test]
+fn a_risky_setting_and_a_weak_pc_are_listed_with_their_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = checked(dir.path(), &["--lines", "1", "--exit", "0"]);
+    state.preflight.host = Some(Host {
+        cpu_required: vec!["AVX"],
+        ..Host::default()
+    });
+    set(&mut state, "motion_blur", json!(false));
+    send(&mut state, Message::Play);
+    let text = state.modal.clone().unwrap().text;
+    for code in ["DUMP-WAD-MISSING", "CPU-INSTR", "CFG-MOTIONBLUR"] {
+        assert!(text.contains(code), "{code}: {text}");
+    }
+    assert!(text.starts_with("3 warnings."), "{text}");
+}
+
+/// The real check on a dump of the test's (`SPARTAN_TEST_DUMP`): run with
+/// `cargo test --test ui_play -- --ignored real_dump`.
+#[test]
+#[ignore = "needs SPARTAN_TEST_DUMP"]
+fn real_dump_warns_or_starts_at_once() {
+    let dump = PathBuf::from(std::env::var("SPARTAN_TEST_DUMP").expect("SPARTAN_TEST_DUMP"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    set(&mut state, "game_dir", json!(text_of(&dump)));
+    fake_game(&mut state, &["--lines", "1", "--exit", "0"]);
+    state.preflight.with_launch_command = true;
+    send(&mut state, Message::Play);
+    // A complete dump on a sound PC shows nothing and starts at once.
+    if let Some(shown) = state.modal.clone() {
+        println!("{}\n---\n{}", shown.title, shown.text);
+        assert!(warnings_shown(&state));
+        answer(&mut state, PreflightAnswer::PlayAnyway);
+    }
+    assert!(!idle(&state), "PLAY starts the game");
+    pump(&mut state, BOUND, idle);
+    let log = fs::read_to_string(state.paths.run_log_path("")).unwrap();
+    println!("last_run.log:\n{log}");
+    assert!(log.starts_with("Preflight: "), "{log}");
 }

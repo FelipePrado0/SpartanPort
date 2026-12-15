@@ -1341,8 +1341,15 @@ void PipelineCache::PrepareShaders(const std::filesystem::path& manifest_path,
         std::printf("Shader preparation: done at an earlier start\n");
         return;
     }
-    // What the loading screen lists and why it says the game prepares.
-    SpartanOverlay::SetLoadingReason(u32(ReasonFor(stored, now)));
+    // What the loading screen lists and why it says the game prepares; the log says it too (a
+    // new GPU driver rebuilds every pipeline binary: they are the driver's own code).
+    const auto reason = ReasonFor(stored, now);
+    SpartanOverlay::SetLoadingReason(u32(reason));
+    static constexpr const char* reasons[] = {"first start", "new GPU driver", "new shader list",
+                                              "SpartanPort update"};
+    std::printf("Shader preparation: running (%s:%s%s%s)\n", reasons[u32(reason)],
+                work.shaders ? " shaders" : "", work.keys ? " keys" : "",
+                work.pipelines ? " pipelines" : "");
     SpartanOverlay::AddLoadingSteps((work.shaders || work.keys ? SpartanOverlay::LoadingShaders : 0u) |
                                     (work.pipelines && driver.keySize ? SpartanOverlay::LoadingPipelines : 0u));
     // Nothing else runs yet: every core but the one showing the progress.
@@ -1568,19 +1575,20 @@ void PipelineCache::IndexDiskShaders() {
     const auto cache_path = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
                             Common::ElfInfo::Instance().GameSerial();
     std::error_code error;
-    for (const auto& entry : std::filesystem::directory_iterator{cache_path, error}) {
-        const auto ext = entry.path().extension();
-        if (ext == ".spv") {
-            const auto stem = entry.path().stem().string();
-            const auto sep = stem.rfind('_');
-            if (sep != std::string::npos) {
-                const u64 hash = std::strtoull(stem.substr(0, sep).c_str(), nullptr, 16);
-                const auto idx = std::strtoul(stem.c_str() + sep + 1, nullptr, 10);
-                if (hash && idx < 64) {
-                    disk_permutations[hash].push_back(u32(idx));
-                }
+    // The shader pack holds the binaries once migrated (loose .spv files are removed), so the index
+    // comes from the store, not only from the loose files in the folder.
+    for (const auto& stem : db.ListBlobs(Storage::BlobType::ShaderBinary)) {
+        const auto sep = stem.rfind('_');
+        if (sep != std::string::npos) {
+            const u64 hash = std::strtoull(stem.substr(0, sep).c_str(), nullptr, 16);
+            const auto idx = std::strtoul(stem.c_str() + sep + 1, nullptr, 10);
+            if (hash && idx < 64) {
+                disk_permutations[hash].push_back(u32(idx));
             }
-        } else if (ext == ".key") {
+        }
+    }
+    for (const auto& entry : std::filesystem::directory_iterator{cache_path, error}) {
+        if (entry.path().extension() == ".key") {
             disk_pipeline_keys.insert(entry.path().stem().string());
         }
     }
@@ -1613,6 +1621,7 @@ static std::vector<DiskBlob> ReadDiskProgram(u64 hash, const std::vector<u32>& i
 
 // spartanport: worker threads read saved programs in sorted directory order at startup, so the GPU
 // thread finds the files in the system's file cache instead of waiting on mechanical disk seeks.
+// Thread 0 first reads the shader pack in order; loose files of older builds move into the pack.
 struct PipelineCache::DiskPrefetch {
     std::mutex mutex;
     std::unordered_set<u64> claimed;
@@ -1650,6 +1659,9 @@ void PipelineCache::StartDiskPrefetch() {
             Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
             SpartanThreads::MakeBackground();
             auto& db = Storage::DataBase::Instance();
+            if (t == 0) {
+                db.PrefetchPack([&stop] { return stop.stop_requested(); });
+            }
             while (!stop.stop_requested()) {
                 const size_t i = next_index->fetch_add(1, std::memory_order_relaxed);
                 if (i >= total) {

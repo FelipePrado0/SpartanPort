@@ -36,6 +36,20 @@ int main() {
     std::set<std::string_view> keys;
     for (size_t i = 0; i < chinese_table.count; ++i) keys.insert(chinese_table.texts[i].first);
     assert(keys.size() == chinese_table.count); // no text twice
+    // The saturation slider and the F7 HUD toggle (every table must hold what the Chinese one does).
+    for (const char* text : {"Saturation", "Not used in native HDR: use the colour grading settings on the HDR page.",
+                             "Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen "
+                             "when this menu closes, or at once with Pause game off.",
+                             "Hide HUD (F7)",
+                             "Hides the game's HUD while you play, for screenshots and video. Comes back by itself "
+                             "while a menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept "
+                             "for the next start.",
+                             "HUD hidden (F7)", "HUD shown"}) {
+        if (!keys.count(text)) {
+            std::printf("not translated: \"%s\"\n", text);
+            assert(false);
+        }
+    }
     for (int l = 1; l < LanguageCount; ++l) {
         const Language& table = Languages[l];
         assert(table.count == keys.size());

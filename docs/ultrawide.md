@@ -37,9 +37,9 @@ Every size but 1440x1080, 2048x1536 and 2560x1920 was tested in game: on an RX 6
 
 They come from the game, which is built for 16:9, and are already known; they will be fixed soon:
 
-- **Menus**: the darkened background covers only the middle 16:9 area, so the sides stay lighter, and on the
-  start menu Kratos is half covered by the fade.
-- **QTE prompts and some HUD elements** keep a 16:9 layout.
+- **Start menu**: its darkened background covers only the middle 16:9 area, so the sides stay lighter, and
+  Kratos is half covered by the fade. The pause, options and Power Up backgrounds reach the sides.
+- **Portrait and other sizes taller than 16:9**: the HUD keeps its 16:9 layout in the middle.
 - The sides can **flash black for a moment** in the transition from a camera sequence back to gameplay.
 - **Startup logo screens** are stretched to the whole screen.
 - **Pre-rendered videos** (cutscenes, intros) keep their native 16:9 size, with black bars at the sides.
@@ -64,8 +64,13 @@ What you get:
   rest of the screen (at 16:9 there is no rest), so the last game frame used to stay in the bars. While the
   video decoder hands out pictures, the presenter now draws everything outside that picture black
   (`video_core/renderer_vulkan/movie_bars.h`; render sizes within 1% of 16:9 are left alone).
-- **Menus are 16:9.** The game fits its menus and HUD to a 16:9 area in the middle, so the darkened
-  background of a menu does not reach the sides (the top and bottom at 16:10).
+- **The HUD sits at the screen's edges.** Meters, weapon icons, orb, god and hit counters, the tutorial box
+  and the side and paired QTE prompts keep their 16:9 distance from the edges (centred prompts stay
+  centred), and the pause, options and Power Up backgrounds and the HUD's fades reach the sides. The
+  launcher moves them in its copy of `R_UI.WAD`, by record name and original value
+  (`launcher-rust/src/runner/hud_layout.rs`; the Log says `HUD layout: 79/79 anchors, ...`); a WAD where
+  anything does not match is left as the game's. The menus themselves stay 16:9 in the middle (the top and
+  bottom at 16:10).
 - At 32:9 the field of view is multiplied by 2 horizontally. It is rectilinear, so objects at the very
   edges look stretched, as in any game with a very wide field of view.
 
@@ -79,16 +84,54 @@ bottom, without distortion. The 16:10 entries therefore only set the resolution 
 
 1. The render resolution, as the built-in `Resolution Patch` entries do, and the Video Arena size.
 2. The display aspect ratio, two floats in the video mode (`16/9` → `width/height`).
-3. The tangent `t` of the field of view, multiplied by `k = (width/height) / (16/9)` (43/32 at
-   3440x1440), in the four places the cameras read it. The projection is `x = 2/t`, `y = 2A/t`
-   (`A` = aspect ratio), so with the new `A` and `t·k` the vertical view stays the one of a 16:9 picture and
-   the horizontal one widens. The same `t` feeds the culling vectors (two builders) and the standard
-   camera's `tan(fov/2)`, so nothing is culled at the sides.
+3. The width `t` of the 2D (orthographic) cameras, multiplied by `k = (width/height) / (16/9)` (43/32 at
+   3440x1440), in the three places the code reads it. The projection is `x = 2/t`, `y = 2A/t`
+   (`A` = aspect ratio), so with the new `A` and `t·k` the HUD, menus and videos keep their 16:9 size. The
+   same `t` feeds the culling vectors (two builders). The world camera gets the same `k` from the game hook
+   (next section), so its vertical view stays the one of a 16:9 picture and the horizontal one widens.
 
-There is no room for a multiplication in place. Each of the four sites becomes a `jmp` into two chained
+There is no room for a multiplication in place. Each of the three sites becomes a `jmp` into two chained
 15-byte NOP pads between functions ("caves": the first runs the replaced instruction, the second
-multiplies by `k` and jumps back), and a ninth pad holds the constant `k`. Every site and pad is found
+multiplies by `k` and jumps back), and a seventh pad holds the constant `k`. Every site and pad is found
 by a signature (`Pattern`/`At`) like the built-in patches; a build that does not match skips the patch.
+
+## Field of view (`fov_scale`)
+
+`fov_scale` in `spartanport.ini` (percent, 100 to 200, default 100; an older 50 to 95 reads as 100, since below 100 the camera closes in on Kratos; the environment variable `SPARTAN_FOV_SCALE`
+overrides it and also takes `1.1`) widens or narrows the world camera at **any** render size, live: the launcher
+slider, the overlay (Insert) and the game's own menu change it and the next frame shows it, with no restart.
+
+How: `src/fov_hook.h`. The game builds a view's projection at `0x1cbdf0`; in its perspective branch
+`vdivss xmm0, xmm0, [rbp-0xd4]` (image offset `0x1cc0ef`) turns sin/cos of half the angle into `tan(fov/2)`, which
+then gives both the projection and the culling extents. The probe replaces that instruction with a jump to a stub
+that replays it and multiplies the tangent by a float of the port (`SpartanSettings::fov_world`), refreshed at every
+flip as `k × fov_scale / 100`. `k` is the picture's own factor, `max(1, (width/height) / (16/9))`, read once from the
+aspect ratio the resolution patch wrote into the game's video mode. The orthographic cameras (HUD, pause, videos,
+loading) take the other branch, so they keep their size whatever the field of view.
+
+Why 200 is safe: the stub scales the tangent, never the angle, so no value reaches the 180 degree pole of
+`tan`. The game's vertical view is about 32 degrees (`tests/test_camera_vp.cpp`); 200% gives about 60 degrees, about
+75 on 21:9 with `k`. The near and far planes are the game's own (the stub touches only the tangent), and the culling
+extents come from the same tangent, so nothing at the new edges is culled away. The cost is the extra world drawn:
+more GPU work, and places built for the game's narrow view can show their unfinished edges at the sides.
+
+The ultrawide entries therefore divert only three sites (the orthographic width read by the projection and the two
+culling builders), all multiplied by the entry's own `k`, so the 2D cameras get the width of the wider picture. Up
+to 3.2.x a fourth cave diverted the perspective site above and the launcher multiplied `K` by `fov_scale` before
+the start, which resized the HUD and needed a restart. An older patch file that still diverts that site (a
+third-party one, or the Ultrawide mod of 3.2.x) makes the hook log `FOV: live unavailable (camera site already patched)` and keeps its own field of
+view; on success the log says `FOV: live hook ready (picture k ...)`.
+
+## HUD scale (`hud_scale`)
+
+`hud_scale` in `spartanport.ini` (percent, 50 to 150, default 100) sizes the combat HUD and the button prompts,
+which stay in the screen's corners. The launcher slider, the overlay (Insert) and the game's Graphics Settings
+change it; it applies on the next start, because the launcher places the HUD in its copy of `R_UI.WAD`
+(`launcher-rust/src/runner/hud_layout.rs`): the combat HUD camera (`CAM_HUDCombatCam`) gets a width of
+`32 / scale`, the corner pieces move by the difference so they keep their margin (scaled with them), and the
+prompts centred near the top and bottom move with the edge. The log says
+`HUD layout: ... (hud k ... scale N%)` and, when the scale is not 100, `HUD: F7 hook ready (combat HUD camera,
+scaled, mark ...)`: the F7 hook recognises the scaled camera by its own mark.
 
 ## Other resolutions
 

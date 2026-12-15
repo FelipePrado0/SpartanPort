@@ -311,6 +311,9 @@ pub static RESOLUTIONS: &[&str] = &[
     "5120x2880",
     "11520x2160",
     "8K",
+    "1080x1920",
+    "1200x1920",
+    "1080x1440",
 ];
 
 /// Custom sizes confirmed in game; the other ones after the first seven are beta.
@@ -347,6 +350,8 @@ const ASPECTS: &[(&str, f64)] = &[
     ("32:9", 32.0 / 9.0),
     ("48:9", 48.0 / 9.0),
     ("4:3", 4.0 / 3.0),
+    ("9:16", 9.0 / 16.0),
+    ("3:4", 0.75),
 ];
 
 /// `RESOLUTIONS[7..]` without the tested ones.
@@ -518,6 +523,25 @@ mod tests {
     }
 
     #[test]
+    fn portrait_sizes_have_their_aspect_and_are_beta() {
+        assert_eq!(aspect_of("1080x1920").as_deref(), Some("9:16"));
+        assert_eq!(aspect_of("1080x1440").as_deref(), Some("3:4"));
+        assert_eq!(aspect_of("1200x1920").as_deref(), Some("5:8"));
+        assert_eq!(
+            resolution_label("1080x1920", true),
+            "1080 × 1920 · 9:16 (beta)"
+        );
+        assert_eq!(
+            resolution_label("1080x1440", true),
+            "1080 × 1440 · 3:4 (beta)"
+        );
+        assert_eq!(
+            resolution_label("1200x1920", true),
+            "1200 × 1920 · 5:8 (beta)"
+        );
+    }
+
+    #[test]
     fn aspect_of_2560x1080_is_21_9() {
         assert_eq!(aspect_of("2560x1080").as_deref(), Some("21:9"));
         assert_eq!(aspect_of("bogus"), None);
@@ -588,7 +612,7 @@ mod tests {
         }
         let names: HashSet<_> = RESOLUTIONS.iter().collect();
         assert_eq!(names.len(), RESOLUTIONS.len());
-        assert_eq!(RESOLUTIONS.len(), 26);
+        assert_eq!(RESOLUTIONS.len(), 29);
     }
 
     #[test]
@@ -621,7 +645,10 @@ mod tests {
                 "2880x1800",
                 "5120x2880",
                 "11520x2160",
-                "8K"
+                "8K",
+                "1080x1920",
+                "1200x1920",
+                "1080x1440"
             ]
         );
     }

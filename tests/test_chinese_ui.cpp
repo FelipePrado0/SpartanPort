@@ -14,6 +14,7 @@ int main() {
     assert(std::strcmp(Tr("Close"), "关闭") == 0);
     assert(std::strcmp(Tr("Automatic QTE"), "自动完成 QTE") == 0);
     assert(std::strcmp(Tr("Fullscreen"), "全屏") == 0);
+    assert(std::strcmp(Tr("Hide HUD (F7)"), "隐藏 HUD（F7）") == 0);
     assert(std::strcmp(Tr("cheats"), "cheats") == 0); // Internal directory, not a UI label.
     assert(std::strcmp(Tr("##value"), "##value") == 0);
     assert(Tr(nullptr) == nullptr);

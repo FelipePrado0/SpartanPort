@@ -32,5 +32,13 @@ class AspectFloatsTests(unittest.TestCase):
             self.assertNotEqual(data[4:], struct.pack('<f', 4 / 3))
 
 
+@unittest.skipIf(tool is None, 'capstone is not installed')
+class CameraSitesTests(unittest.TestCase):
+    def test_the_world_camera_is_left_to_the_game_hook(self):
+        # vdivss xmm0, xmm0, [rbp-0xd4]: src/fov_hook.h scales it live and needs it untouched.
+        self.assertEqual(len(tool.CAMERA_SITES), 3)
+        self.assertNotIn('c5fa5e852cffffff', [original for _, original, _ in tool.CAMERA_SITES])
+
+
 if __name__ == '__main__':
     unittest.main()

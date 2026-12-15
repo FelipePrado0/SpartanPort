@@ -1,4 +1,4 @@
-//! The Graphics page: window, upscaling, effects, textures, overlay and screenshots.
+//! The Graphics page: window, upscaling, image, textures, overlay and screenshots.
 //!
 //! Upscaling shows the switch, the upscaler and its preset; the upscaler outputs the Render
 //! resolution of the Performance page. `output_res`, `live_resolution` and `object_motion` stay
@@ -12,11 +12,27 @@ use crate::core::options::{
     ANISOTROPY, ANTI_ALIASING, DISPLAY_MODES, FRAME_GENERATION, PRESETS, UPSCALERS,
 };
 use crate::ui::app::{Message, State};
+use crate::ui::pages::controls::ini_number;
 use crate::ui::theme;
-use crate::ui::widgets::{checkbox, choice_pairs, row, section, select, select_pairs};
+use crate::ui::widgets::row::{line, restart, tagged};
+use crate::ui::widgets::{checkbox, choice_pairs, row, section, select, select_pairs, slider};
 
 /// The hint of the Anti-aliasing row: FXAA / SMAA here, and the port's own TAA under Upscaler.
 pub const AA_HINT: &str = "Smooths jagged edges. FXAA is cheap and a little soft; SMAA keeps the picture sharper and costs a bit more. Both also touch the HUD slightly. For temporal anti-aliasing at native resolution choose TAA under Upscaler (Native AA preset): the port's own, tuned for this game. Its default values are the optimized ones, and every setting can be adjusted to your taste in the in-game menu (Insert / R3+L2) > Image. Use TAA with this set to Off.";
+
+/// The hint of the Field of view row.
+pub const FOV_HINT: &str = "Widens or narrows the world's view at any render size, on the next frame; the HUD keeps its size. 100% is the game's own. Also in the in-game menu (Insert / R3+L2) > Image. In game, hold F9 and press Up or Down.";
+/// The Field of view slider, percent: below 100 the camera closes in on Kratos (FovScaleMin and
+/// FovScaleMax in gpu/shim/spartanport_graphics.h, which the game clamps to as well).
+const FOV_LOW: f32 = 100.0;
+const FOV_HIGH: f32 = 200.0;
+
+/// An older ini's 50 to 95 shows as 100, as the game plays it.
+fn fov_shown(value: f32) -> f32 {
+    value.clamp(FOV_LOW, FOV_HIGH)
+}
+
+pub const HUD_SCALE_HINT: &str = "Size of the combat HUD and the button prompts, kept in the screen's corners. 100% is the game's own. Applies on the next start. Also in the in-game menu (Insert / R3+L2) > Image and in the pause menu's Options.";
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let lang = state.lang.as_str();
@@ -58,12 +74,10 @@ pub fn view(state: &State) -> Element<'_, Message> {
     .collect();
     let monitor = state.store.text("monitor");
 
-    // The Python marks a row that needs a new start of the game with a small `restart` note.
-    let anisotropy_label = format!(
-        "{}  ·  {}",
-        tr(lang, "Anisotropic filtering"),
-        tr(lang, "restart")
-    );
+    // A row that needs a new start of the game carries the restart mark.
+    let anisotropy_label = restart(lang, "Anisotropic filtering");
+    let fov_label = tr(lang, "Field of view");
+    let hud_scale_label = restart(lang, "HUD scale");
 
     let shots = button(text(tr(lang, "Open the screenshots folder")))
         .style(theme::button_flat)
@@ -121,37 +135,19 @@ pub fn view(state: &State) -> Element<'_, Message> {
         ),
         row(
             state.rtl,
-            &format!("{}  ·  {}", tr(lang, "Quality preset"), tr(lang, "restart")),
+            &restart(lang, "Quality preset"),
             select_pairs("preset", &preset_pairs, &ini("preset")),
             Some(&hint(
                 "Share of the Render resolution (Performance page) the game renders at; the upscaler rebuilds the full Render resolution. Lower renders faster. Native AA keeps the full resolution."
             )),
         ),
-        row(
+        line(
             state.rtl,
-            &format!("{}  ·  {}", tr(lang, "Frame generation"), tr(lang, "Experimental")),
+            tagged(&tr(lang, "Frame generation"), &tr(lang, "Experimental")),
+            &tr(lang, "Frame generation"),
             select("frame_generation", FRAME_GENERATION, &ini("frame_generation"), lang),
             Some(&hint(
                 "A generated frame between game frames: up to twice the frames on screen. Needs an upscaler. AMD FSR: any graphics card."
-            )),
-        ),
-        section(state.rtl, &tr(lang, "Effects")),
-        checkbox(
-            state.rtl,
-            "motion_blur",
-            &tr(lang, "Motion blur"),
-            state.store.flag("motion_blur"),
-            Some(&hint(
-                "The game's own motion blur on fast moving objects and the camera. Off removes it."
-            )),
-        ),
-        checkbox(
-            state.rtl,
-            "depth_of_field",
-            &tr(lang, "Depth of field"),
-            state.store.flag("depth_of_field"),
-            Some(&hint(
-                "The game's own blur of distant objects, strongest in cutscenes. Off keeps the whole picture sharp."
             )),
         ),
         row(
@@ -159,6 +155,60 @@ pub fn view(state: &State) -> Element<'_, Message> {
             &tr(lang, "Anti-aliasing"),
             select("anti_aliasing", ANTI_ALIASING, &ini("anti_aliasing"), lang),
             Some(&hint(AA_HINT)),
+        ),
+        section(state.rtl, &tr(lang, "Image")),
+        row(
+            state.rtl,
+            &tr(lang, "Saturation (SDR)"),
+            slider(
+                "picture_saturation",
+                0.0,
+                200.0,
+                "%",
+                ini_number(state, "picture_saturation"),
+            ),
+            Some(&hint("100% is the game's own. HDR has its own.")),
+        ),
+        row(
+            state.rtl,
+            &fov_label,
+            slider("fov_scale", FOV_LOW, FOV_HIGH, "%", fov_shown(ini_number(state, "fov_scale"))),
+            Some(&hint(FOV_HINT)),
+        ),
+        checkbox(
+            state.rtl,
+            "motion_blur",
+            &tr(lang, "Motion blur"),
+            state.store.flag("motion_blur"),
+            None,
+        ),
+        checkbox(
+            state.rtl,
+            "depth_of_field",
+            &tr(lang, "Depth of field"),
+            state.store.flag("depth_of_field"),
+            None,
+        ),
+        section(state.rtl, &tr(lang, "HUD")),
+        row(
+            state.rtl,
+            &hud_scale_label,
+            slider("hud_scale", 50.0, 150.0, "%", ini_number(state, "hud_scale")),
+            Some(&hint(HUD_SCALE_HINT)),
+        ),
+        checkbox(
+            state.rtl,
+            "hud_centered",
+            &restart(lang, "Centered HUD (16:9)"),
+            state.store.flag("hud_centered"),
+            Some(&hint("Keeps the HUD in the middle on screens wider than 16:9.")),
+        ),
+        checkbox(
+            state.rtl,
+            "hud_hidden",
+            &tr(lang, "Hide HUD (F7)"),
+            state.store.flag("hud_hidden"),
+            Some(&hint("F7 in the game switches it too.")),
         ),
         section(state.rtl, &tr(lang, "Textures")),
         row(
@@ -191,4 +241,16 @@ pub fn view(state: &State) -> Element<'_, Message> {
     ]
     .spacing(2)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fov_shown;
+
+    #[test]
+    fn fov_slider_shows_an_older_ini_inside_100_to_200() {
+        assert_eq!(fov_shown(50.0), 100.0);
+        assert_eq!(fov_shown(120.0), 120.0);
+        assert_eq!(fov_shown(250.0), 200.0);
+    }
 }

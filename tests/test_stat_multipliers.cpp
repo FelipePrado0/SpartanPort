@@ -1,5 +1,6 @@
 // Damage and green/blue/gold orb multipliers (src/damage_hook.h, src/orb_hook.h).
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -9,7 +10,14 @@
 #include <vector>
 #include "../src/damage_hook.h"
 #include "../src/orb_hook.h"
+#include "../src/fov_hook.h"
+#include "../src/hud_hook.h"
 #include "spartanport_settings.h"
+
+extern "C" uintptr_t spartanport_fov_world();
+extern "C" void spartanport_fov_status(int ready, float shape);
+extern "C" uintptr_t spartanport_hud_camera();
+extern "C" void spartanportgpu_hud_blocked(int blocked);
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -88,6 +96,52 @@ static Amounts Pickup(Amounts in, float green, float blue, float gold) {
     return out;
 }
 
+// Runs the field of view stub as the projection code would: xmm0 the sine, [rbp-0xd4] the cosine.
+// Returns the tangent the code goes on with.
+static float Tangent(float sine, float cosine, float factor) {
+    unsigned char* code = Executable();
+    const unsigned char entry[] = {0x55, 0x48,0x89,0xfd, 0xff,0x25,0,0,0,0};  // push rbp; mov rbp, rdi
+    std::memcpy(code, entry, sizeof(entry));
+    const uintptr_t stub = Address(code + 64), exit = Address(code + 512);
+    std::memcpy(code + sizeof(entry), &stub, 8);
+    assert(spartanport_fov_build_stub(code + 64, Address(&factor), exit) < 448);
+    const unsigned char leave[] = {0x5d, 0xc3};
+    std::memcpy(code + 512, leave, sizeof(leave));
+    Seal(code);
+    float frame[64]{};
+    float* top = frame + 64;
+    std::memcpy(reinterpret_cast<unsigned char*>(top) - 0xd4, &cosine, 4);
+    return reinterpret_cast<float(__attribute__((sysv_abi))*)(void*, float)>(code)(top, sine);
+}
+
+// Runs the F7 stub as the projection code would: rbx the view, rcx the 2D camera with its width bits
+// at +0xd8, xmm1 the width as loaded (a wide patch's cave scales it). Returns the width the code goes
+// on with and checks the replayed lea instructions (rsi, rax).
+static float HudWidth(uint32_t bits, uint32_t hide, float width, uint32_t* hits, uint32_t mark = SPARTAN_HUD_MARK) {
+    unsigned char* code = Executable();
+    const unsigned char entry[] = {0x53, 0x48,0x89,0xfb, 0x48,0x89,0xf1, 0xc5,0xf8,0x28,0xc8,
+                                   0xff,0x25,0,0,0,0};  // push rbx; rbx, rcx; xmm1 = width
+    std::memcpy(code, entry, sizeof(entry));
+    const uintptr_t stub = Address(code + 64), exit = Address(code + 512);
+    std::memcpy(code + sizeof(entry), &stub, 8);
+    std::atomic<uint32_t> flag[2]{hide, 0};
+    const uintptr_t table = 0x123456789abcull;
+    assert(spartanport_hud_build_stub(code + 64, Address(flag), table, exit, mark) < 448);
+    const unsigned char leave[] = {0xc5,0xf8,0x28,0xc1, 0x48,0x89,0x33, 0x48,0x89,0x43,0x08, 0x5b, 0xc3};
+    std::memcpy(code + 512, leave, sizeof(leave));
+    Seal(code);
+    std::vector<unsigned char> camera(0x100), view(0x100);
+    std::memcpy(camera.data() + 0xd8, &bits, 4);
+    const float result = reinterpret_cast<float(__attribute__((sysv_abi))*)(void*, void*, float)>(code)(
+        view.data(), camera.data(), width);
+    uintptr_t rsi, rax;
+    std::memcpy(&rsi, view.data(), 8);
+    std::memcpy(&rax, view.data() + 8, 8);
+    assert(rsi == Address(view.data() + 0xc0) && rax == table);
+    *hits = flag[1];
+    return result;
+}
+
 static std::string Read(const char* path) {
     std::ifstream in(path);
     std::stringstream s;
@@ -121,6 +175,60 @@ int main(int argc, char** argv) {
     a = Pickup({0, -5, 4}, 2, 3, 100);
     assert(a.health == 0 && a.magic == -5 && a.rage == 400);
 
+    // Field of view (src/fov_hook.h): the replayed division, then the live factor.
+    assert(spartanport_fov_signature_match(spartanport_fov_original, SPARTAN_FOV_HOOK_LENGTH));
+    assert(Tangent(3, 4, 1) == 0.75f);
+    assert(Tangent(3, 4, 2) == 1.5f);
+    assert(Tangent(1, 2, 0.5f) == 0.25f);
+    // k of the shape, from the aspect the resolution patches write (their K constant: the same
+    // float the caves of the HUD's cameras multiply by, so 100% looks as before).
+    const struct { uint32_t aspect, k; } shapes[] = {
+        {0x4017b426, 0x3faaaaab},  // 2560x1080, 5120x2160
+        {0x4018e38e, 0x3fac0000},  // 3440x1440
+        {0x4019999a, 0x3faccccd},  // 3840x1600
+        {0x40638e39, 0x40000000},  // 5120x1440
+        {0x40aaaaab, 0x40400000},  // 11520x2160
+    };
+    for (const auto& s : shapes) {
+        float aspect, k;
+        std::memcpy(&aspect, &s.aspect, 4);
+        std::memcpy(&k, &s.k, 4);
+        assert(std::fabs(spartanport_fov_shape(aspect) - k) <= k * 1e-6f);
+    }
+    for (const float taller : {16.0f / 9.0f, 1.6f, 4.0f / 3.0f, 9.0f / 16.0f, 0.0f, -2.0f, 100.0f, nan})
+        assert(spartanport_fov_shape(taller) == 1.0f);
+
+    // F7 (src/hud_hook.h): only the combat HUD's camera, only while hidden, collapses.
+    {
+        const unsigned char site[] = {0x48,0x8d,0xb3,0xc0,0x00,0x00,0x00, 0x48,0x8d,0x05,0x1f,0xc1,0x8a,0x01,
+                                      0xc5,0xf2,0x5e,0x10, 0xc5,0xfa,0x10,0x9b,0x80,0x02,0x00,0x00};
+        assert(spartanport_hud_signature_match(site, sizeof(site)));
+        assert(spartanport_hud_table(site) == Address(site) + 14 + 0x18ac11f);
+        // The launcher marks the combat camera's 32.0 one unit up (SPARTAN_HUD_MARK); the others keep 32.0.
+        static_assert(SPARTAN_HUD_MARK == 0x42000001u);
+        uint32_t hits = 0;
+        assert(HudWidth(SPARTAN_HUD_MARK, 1, 32.0f, &hits) >= 1e29f && hits == 1);
+        assert(HudWidth(SPARTAN_HUD_MARK, 1, 43.0f, &hits) >= 1e29f && hits == 1);  // a wide cave's scale
+        assert(HudWidth(SPARTAN_HUD_MARK, 0, 32.0f, &hits) == 32.0f && hits == 0);
+        for (const uint32_t other : {0x42000000u, 0x42000002u, 0x41ffffffu, 0u}) {
+            assert(HudWidth(other, 1, 43.0f, &hits) == 43.0f && hits == 0);
+        }
+        // A HUD scale resizes the camera (150%: 32 / 1.5, one unit up); the launcher passes those bits
+        // (--hud-mark) and only they collapse.
+        uint32_t scaled;
+        const float width = 32.0f / 1.5f;
+        std::memcpy(&scaled, &width, 4);
+        ++scaled;
+        assert(HudWidth(scaled, 1, 28.0f, &hits, scaled) >= 1e29f && hits == 1);
+        assert(HudWidth(SPARTAN_HUD_MARK, 1, 32.0f, &hits, scaled) == 32.0f && hits == 0);
+        assert(HudWidth(scaled, 1, 28.0f, &hits) == 28.0f && hits == 0);
+        assert(spartanport_hud_mark_parse("0x41aaaaac") == 0x41aaaaacu);
+        assert(spartanport_hud_mark_parse(nullptr) == SPARTAN_HUD_MARK);
+        assert(spartanport_hud_mark_parse("") == SPARTAN_HUD_MARK);
+        assert(spartanport_hud_mark_parse("wide") == SPARTAN_HUD_MARK);
+        assert(spartanport_hud_mark_parse("0x0") == SPARTAN_HUD_MARK);
+    }
+
     const char* path = "stat-multipliers-test.ini";
     {
         std::ofstream out(path);
@@ -143,6 +251,27 @@ int main(int argc, char** argv) {
                              "blue_orb_multiplier=100.000\n", "gold_orb_multiplier=4.000\n"}) {
         assert(saved.find(line) != std::string::npos);
     }
+    // The live factor: the shape's k times the player's field of view, at once.
+    v.fov_scale = 120;
+    spartanport_fov_status(1, 1.5f);
+    assert(v.fov_supported && *reinterpret_cast<float*>(spartanport_fov_world()) == 1.5f * 1.2f);
+    v.fov_scale = 200;
+    SpartanSettings::SyncFov();
+    assert(v.fov_world == 3.0f);
+    v.fov_scale = 50; // below the range: the game's own view, never closer in
+    SpartanSettings::SyncFov();
+    assert(v.fov_world == 1.5f);
+    assert(!SpartanSettings::GraphicsNeedRestart());
+    // The flag the F7 stub reads: hidden, unless the overlay or a QTE prompt is up (the pad's call).
+    const auto* hud = reinterpret_cast<const uint32_t*>(spartanport_hud_camera());
+    v.hud_hidden = true;
+    spartanportgpu_hud_blocked(0);
+    assert(hud[0] == 1);
+    spartanportgpu_hud_blocked(1);
+    assert(hud[0] == 0);
+    v.hud_hidden = false;
+    spartanportgpu_hud_blocked(0);
+    assert(hud[0] == 0);
     std::remove(path);
     std::puts("PASS: stat multipliers");
 }

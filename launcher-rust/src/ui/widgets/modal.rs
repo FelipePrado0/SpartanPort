@@ -1,10 +1,11 @@
 //! Info, error and yes/no dialogs over a dim layer.
 
-use iced::widget::{button, column, container, mouse_area, row, text};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, scrollable, text};
 use iced::{Background, Center, Color, Element, Fill, Right};
 
 use crate::core::i18n::tr;
 use crate::ui::app::Message;
+use crate::ui::play::{GameMessage, PreflightAnswer};
 use crate::ui::theme::{self, palette, CINZEL_BOLD};
 
 /// What a dialog asks.
@@ -14,8 +15,19 @@ use crate::ui::theme::{self, palette, CINZEL_BOLD};
 #[derive(Debug, Clone)]
 pub enum ModalKind {
     Info,
+    /// The "What's new" dialog: `ui::notes` draws the release text once it arrives, else this
+    /// shows the short notes like an Info.
+    Notes,
     Error,
-    YesNo { yes: Message, no: Message },
+    YesNo {
+        yes: Message,
+        no: Message,
+    },
+    /// The warnings PLAY found (spec 3.3.0 item 12): Play anyway, Cancel, Copy report, and
+    /// whether "Don't warn me about these again" is ticked.
+    Preflight {
+        mute: bool,
+    },
 }
 
 /// An open dialog.
@@ -64,6 +76,13 @@ pub enum ModalMessage {
 
 /// Width of the card.
 const CARD_WIDTH: f32 = 440.0;
+/// Width of the warnings card, and the tallest its list grows before it scrolls.
+const WARNINGS_WIDTH: f32 = 560.0;
+const WARNINGS_HEIGHT: f32 = 360.0;
+
+fn preflight(answer: PreflightAnswer) -> Message {
+    Message::Game(GameMessage::Preflight(answer))
+}
 
 pub fn modal<'a>(kind: ModalKind, title: &str, body: &str, lang: &str) -> Element<'a, Message> {
     let title_color = match kind {
@@ -75,31 +94,60 @@ pub fn modal<'a>(kind: ModalKind, title: &str, body: &str, lang: &str) -> Elemen
             .style(theme::button_flat)
             .on_press(Message::Modal(ModalMessage::Dismiss))
     };
-    let buttons = match kind {
-        ModalKind::Info | ModalKind::Error => row![ok()],
+    let flat = |label: &str, message: Message| {
+        button(text(tr(lang, label)))
+            .style(theme::button_flat)
+            .on_press(message)
+    };
+    let buttons = match &kind {
+        ModalKind::Info | ModalKind::Notes | ModalKind::Error => row![ok()],
+        ModalKind::Preflight { .. } => row![
+            flat("Copy report", preflight(PreflightAnswer::CopyReport)),
+            flat("Cancel", Message::Modal(ModalMessage::Dismiss)),
+            button(text(tr(lang, "Play anyway")))
+                .style(theme::button_play)
+                .on_press(preflight(PreflightAnswer::PlayAnyway)),
+        ],
         ModalKind::YesNo { yes, no } => row![
             button(text(tr(lang, "Yes")))
                 .style(theme::button_play)
-                .on_press(yes),
+                .on_press(yes.clone()),
             button(text(tr(lang, "No")))
                 .style(theme::button_flat)
-                .on_press(no),
+                .on_press(no.clone()),
         ],
     }
     .spacing(8);
-    let card = container(
-        column![
-            text(title.to_string())
-                .font(CINZEL_BOLD)
-                .size(18)
-                .color(title_color),
-            text(body.to_string()),
-            container(buttons).width(Fill).align_x(Right),
-        ]
-        .spacing(14),
-    )
-    .padding(20)
-    .width(CARD_WIDTH)
+    let heading = text(title.to_string())
+        .font(CINZEL_BOLD)
+        .size(18)
+        .color(title_color);
+    let card = match kind {
+        ModalKind::Preflight { mute } => container(
+            column![
+                heading,
+                container(scrollable(text(body.to_string()))).max_height(WARNINGS_HEIGHT),
+                checkbox(mute)
+                    .label(tr(lang, "Don't warn me about these again"))
+                    .on_toggle(|on| preflight(PreflightAnswer::Mute(on)))
+                    .style(theme::checkbox_red),
+                container(buttons).width(Fill).align_x(Right),
+            ]
+            .spacing(14),
+        )
+        .padding(20)
+        .width(WARNINGS_WIDTH),
+        _ => container(
+            column![
+                heading,
+                text(body.to_string()),
+                container(buttons).width(Fill).align_x(Right),
+            ]
+            .spacing(14),
+        )
+        .padding(20)
+        .width(CARD_WIDTH),
+    }
     .style(theme::container_card);
     let layer = container(card)
         .width(Fill)

@@ -88,6 +88,7 @@ void spartanport_camera_file_opened(const char *guest) {
     camera_title = title;
     printf("Free camera: %s (%s)\n", title ? "title screen, the game's camera" : "in play", name);
     fflush(stdout);
+    spartanportgpu_fov_title(title);
 }
 int spartanport_camera_live(void) { return !camera_title; }
 

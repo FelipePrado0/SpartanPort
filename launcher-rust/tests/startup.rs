@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! The program's start: what the arguments ask for, the first language and the window.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use iced::{window, Point, Size};
 use spartanport_launcher::core::i18n::launcher_language;
@@ -10,7 +11,8 @@ use spartanport_launcher::core::paths::Paths;
 use spartanport_launcher::core::release::ReleaseId;
 use spartanport_launcher::core::settings::app_defaults;
 use spartanport_launcher::startup::{
-    confirm_window, log_failure, prepare_window, route, route_on, start, Route, WINDOW_STATE,
+    confirm_window, copy_old_data, copy_old_saves, log_failure, prepare_window, route, route_on,
+    start, Context, Route, WINDOW_STATE,
 };
 use spartanport_launcher::ui::app::{
     self, centred_position, fitted_window, window_message, Message, State, WINDOW_SIZE,
@@ -630,4 +632,276 @@ fn the_window_start_is_confirmed_after_it_has_run_a_while() {
     assert!(marker.exists());
     let _ = app::update(&mut state, Message::Tick(opened + app::WINDOW_CONFIRM));
     assert!(!marker.exists());
+}
+
+/// A port folder from before RecompLauncher had its own data folder: saves, trophies, the
+/// settings, a shader cache and a log.
+fn old_port(dir: &Path) -> PathBuf {
+    let port = dir.join("port");
+    let user = port.join("user");
+    for folder in ["launcher", "user/savedata/slot0", "user/cache"] {
+        std::fs::create_dir_all(port.join(folder)).unwrap();
+    }
+    std::fs::write(port.join("launcher/spartanport.png"), b"png").unwrap();
+    std::fs::write(
+        user.join("savedata/slot0/SAVE.DAT"),
+        [0u8, 1, 2, 255, 13, 10],
+    )
+    .unwrap();
+    std::fs::write(user.join("savedata/param.sfo"), b"sfo").unwrap();
+    std::fs::write(user.join("trophies.dat"), b"trophies").unwrap();
+    std::fs::write(user.join("cache/shaders.bin"), b"cache").unwrap();
+    std::fs::write(user.join("last_run.log"), b"log").unwrap();
+    std::fs::write(port.join("settings.json"), br#"{"game_dir":"C:/old"}"#).unwrap();
+    std::fs::write(port.join("spartanport.ini"), b"[main]\nold=1\n").unwrap();
+    port
+}
+
+/// Every file under `dir` (relative path, contents); empty when `dir` is missing.
+fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else {
+                let name = path.strip_prefix(root).unwrap().to_string_lossy();
+                files.insert(name.replace('\\', "/"), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, dir, &mut files);
+    files
+}
+
+fn started_from(port: &Path, pairs: &[(&str, &str)]) -> Context {
+    start(&[], port, vars(pairs), true).1
+}
+
+#[test]
+fn a_first_start_from_recomplauncher_copies_the_old_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    let context = started_from(&port, &[("RECOMPLAUNCHER_DATA", data.to_str().unwrap())]);
+    copy_old_data(&context);
+    let (old, new) = (tree(&port), tree(&data));
+    for file in [
+        "user/savedata/slot0/SAVE.DAT",
+        "user/savedata/param.sfo",
+        "user/trophies.dat",
+        "settings.json",
+        "spartanport.ini",
+    ] {
+        assert!(new.contains_key(file), "{file}");
+        assert_eq!(new.get(file), old.get(file), "{file}");
+    }
+    // The cache can be rebuilt and the log is the old run's.
+    assert!(!data.join("user/cache").exists());
+    assert!(!data.join("user/last_run.log").exists());
+    assert!(!data.join("user/savedata.tmp").exists());
+    // The next start finds the saves there and changes nothing.
+    copy_old_data(&context);
+    assert_eq!(tree(&data), new);
+}
+
+#[test]
+fn the_old_folder_stays_byte_for_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let before = tree(&port);
+    assert!(copy_old_saves(&port, &dir.path().join("recompdata")).unwrap());
+    assert_eq!(tree(&port), before);
+}
+
+#[test]
+fn saves_already_in_the_new_folder_are_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    std::fs::create_dir_all(data.join("user/savedata")).unwrap();
+    std::fs::write(data.join("user/savedata/SAVE.DAT"), b"newer").unwrap();
+    let before = tree(&data);
+    assert!(!copy_old_saves(&port, &data).unwrap());
+    assert_eq!(tree(&data), before);
+}
+
+#[test]
+fn without_old_saves_nothing_is_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = dir.path().join("port");
+    let data = dir.path().join("recompdata");
+    std::fs::create_dir_all(port.join("user/savedata")).unwrap();
+    std::fs::write(port.join("settings.json"), b"{}").unwrap();
+    std::fs::create_dir(&data).unwrap();
+    // An empty savedata folder holds no saves either.
+    assert!(!copy_old_saves(&port, &data).unwrap());
+    assert!(!copy_old_saves(&dir.path().join("missing"), &data).unwrap());
+    assert!(tree(&data).is_empty());
+    assert!(!data.join("user").exists());
+}
+
+#[test]
+fn only_a_data_folder_from_recomplauncher_is_filled() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    let data = data.to_str().unwrap();
+    for pairs in [
+        vec![("SPARTAN_DATA_DIR", data)],
+        vec![("SPARTAN_DATA_DIR", data), ("RECOMPLAUNCHER_DATA", data)],
+        vec![("RECOMPLAUNCHER_DATA", "")],
+        vec![],
+    ] {
+        copy_old_data(&started_from(&port, &pairs));
+        assert!(tree(Path::new(data)).is_empty(), "{pairs:?}");
+    }
+}
+
+#[test]
+fn settings_ini_and_trophies_already_there_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    std::fs::create_dir_all(data.join("user")).unwrap();
+    std::fs::write(data.join("settings.json"), br#"{"game_dir":"D:/recomp"}"#).unwrap();
+    std::fs::write(data.join("spartanport.ini"), b"[main]\nnew=1\n").unwrap();
+    std::fs::write(data.join("user/trophies.dat"), b"mine").unwrap();
+    let mine = tree(&data);
+    assert!(copy_old_saves(&port, &data).unwrap());
+    let new = tree(&data);
+    for (file, contents) in &mine {
+        assert_eq!(&new[file], contents, "{file}");
+    }
+    assert_eq!(
+        new["user/savedata/param.sfo"],
+        tree(&port)["user/savedata/param.sfo"]
+    );
+}
+
+#[test]
+fn a_copy_that_fails_midway_leaves_nothing_half_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    let before = tree(&port);
+    let save = port.join("user/savedata/slot0/SAVE.DAT");
+    // A save another program holds without sharing it cannot be read.
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&save)
+            .unwrap()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&save, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    assert!(copy_old_saves(&port, &data).is_err());
+    #[cfg(windows)]
+    drop(lock);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&save, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(tree(&data).is_empty(), "{:?}", tree(&data).keys());
+    assert_eq!(tree(&port), before);
+}
+
+#[test]
+fn a_last_step_that_fails_is_undone_and_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    let before = tree(&port);
+    // Something in the way of the finished copy, as a file an antivirus holds.
+    std::fs::create_dir_all(data.join("user")).unwrap();
+    std::fs::write(data.join("user/savedata"), b"").unwrap();
+    assert!(copy_old_saves(&port, &data).is_err());
+    assert!(!data.join("user/savedata.tmp").exists());
+    assert!(data.join("user/savedata").is_file());
+    assert_eq!(tree(&port), before);
+    // The next start tries again.
+    std::fs::remove_file(data.join("user/savedata")).unwrap();
+    assert!(copy_old_saves(&port, &data).unwrap());
+    assert_eq!(
+        tree(&data.join("user/savedata")),
+        tree(&port.join("user/savedata"))
+    );
+}
+
+#[test]
+fn saves_deleted_after_the_copy_are_not_brought_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    assert!(copy_old_saves(&port, &data).unwrap());
+    std::fs::remove_dir_all(data.join("user/savedata")).unwrap();
+    assert!(!copy_old_saves(&port, &data).unwrap());
+    assert!(!data.join("user/savedata").exists());
+}
+
+/// Takes the right to list `dir` away (and gives it back on drop), so reading it fails.
+struct Unlistable(PathBuf);
+
+impl Unlistable {
+    fn new(dir: &Path) -> Self {
+        #[cfg(windows)]
+        assert!(std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/deny", "*S-1-1-0:(RD)"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        Unlistable(dir.to_path_buf())
+    }
+}
+
+impl Drop for Unlistable {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        let _ = std::process::Command::new("icacls")
+            .arg(&self.0)
+            .args(["/remove:d", "*S-1-1-0"])
+            .output();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+
+#[test]
+fn new_saves_that_cannot_be_read_stop_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = old_port(dir.path());
+    let data = dir.path().join("recompdata");
+    let slot = data.join("user/savedata/slot0");
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::write(slot.join("SAVE.DAT"), b"newer").unwrap();
+    let unlistable = Unlistable::new(&slot);
+    assert!(
+        std::fs::read_dir(&slot).is_err(),
+        "the test needs an unreadable folder"
+    );
+    assert!(copy_old_saves(&port, &data).is_err());
+    drop(unlistable);
+    assert_eq!(std::fs::read(slot.join("SAVE.DAT")).unwrap(), b"newer");
+    // Nothing else was copied either.
+    assert!(!data.join("settings.json").exists());
+    assert!(!data.join("user/trophies.dat").exists());
+    assert!(!data.join("user/savedata.tmp").exists());
 }

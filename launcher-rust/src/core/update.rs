@@ -39,7 +39,7 @@ fn http_error(error: ureq::Error) -> UpdateError {
 
 /// A GET with the launcher's user agent. `global` bounds the whole request; without it only
 /// connecting and the wait for the response are bounded (a download may take a while).
-fn get(
+pub(crate) fn get(
     url: &str,
     accept: Option<&str>,
     global: Option<Duration>,
@@ -259,7 +259,7 @@ pub fn relaunch_appimage(target: &Path, env: &IndexMap<String, String>) -> io::R
 }
 
 /// Names the player owns: an update never copies them over, at any depth.
-pub const USER_FILES: [&str; 12] = [
+pub const USER_FILES: [&str; 14] = [
     "user",
     "out",
     "mods",
@@ -271,6 +271,8 @@ pub const USER_FILES: [&str; 12] = [
     "patches.json",
     "last_run.log",
     "last_run.jsonl",
+    "previous_run.log",
+    "previous_run_2.log",
     "gamecontrollerdb.txt",
 ];
 
@@ -732,6 +734,8 @@ mod tests {
                 "patches.json",
                 "last_run.log",
                 "last_run.jsonl",
+                "previous_run.log",
+                "previous_run_2.log",
                 "gamecontrollerdb.txt",
             ]
         );

@@ -1,7 +1,8 @@
-//! The nine pages of the tab bar, the controller mapper's page (opened from Controls, with no tab)
+//! The ten pages of the tab bar, the controller mapper's page (opened from Controls, with no tab)
 //! and the drawer body of each.
 
 pub mod advanced;
+pub mod cheats;
 pub mod control_center;
 pub mod controls;
 pub mod game;
@@ -10,6 +11,7 @@ pub mod log;
 pub mod mapper;
 pub mod mods;
 pub mod performance;
+pub mod support;
 pub mod trophies;
 
 use iced::widget::text;
@@ -25,27 +27,31 @@ pub enum Page {
     Graphics,
     Performance,
     Game,
-    Trophies,
+    Cheats,
     Controls,
+    Trophies,
     Mods,
-    Advanced,
-    Log,
+    /// Help links, the log, files and diagnostics.
+    Support,
+    /// The launcher's own options.
+    Launcher,
     /// "Set up a controller", opened from the Controls page; it has no tab of its own.
     Mapper,
 }
 
 impl Page {
     /// Tab order, which is also the order of the arrow keys.
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Home,
         Page::Graphics,
         Page::Performance,
         Page::Game,
-        Page::Trophies,
+        Page::Cheats,
         Page::Controls,
+        Page::Trophies,
         Page::Mods,
-        Page::Advanced,
-        Page::Log,
+        Page::Support,
+        Page::Launcher,
     ];
 
     /// The English tab label, which is also the translation key.
@@ -55,33 +61,22 @@ impl Page {
             Page::Graphics => "Graphics",
             Page::Performance => "Performance",
             Page::Game => "Game",
+            Page::Cheats => "Cheats",
             Page::Trophies => "Trophies",
             Page::Controls => "Controls",
             Page::Mods => "Mods",
-            Page::Advanced => "Advanced",
-            Page::Log => "Log",
+            Page::Support => "Support",
+            Page::Launcher => "Launcher",
             Page::Mapper => "Set up a controller",
         }
     }
 
-    /// The English subtitle under the drawer's title (the mockup's, without its sample counts),
-    /// which is also the translation key; Home has no drawer.
+    /// The English subtitle under the drawer's title, which is also the translation key: only the
+    /// controller mapper, which has no tab, has one (spec 3.3.0 item 9, rule 6).
     pub fn subtitle_en(self) -> &'static str {
         match self {
-            Page::Home => "",
-            Page::Graphics => {
-                "Stored in spartanport.ini; the in-game menu (Insert or R3+L2) changes the same values."
-            }
-            Page::Performance => {
-                "Frame rate, shaders and GPU data paths. Applied when the game starts."
-            }
-            Page::Game => "Your game dump, saves and the game patches.",
-            Page::Trophies => "The trophies this port recorded while you played.",
-            Page::Controls => "Keyboard, mouse and gamepad mapping.",
-            Page::Mods => "Change textures, sounds and text. Your game files stay untouched.",
-            Page::Advanced => "Launcher options, diagnostics and system tools.",
-            Page::Log => "Output of the last start. last_run.log holds the same text.",
             Page::Mapper => "Choose Configure next to a control. Each change is saved immediately.",
+            _ => "",
         }
     }
 
@@ -93,17 +88,17 @@ impl Page {
                 | Page::Trophies
                 | Page::Controls
                 | Page::Mods
-                | Page::Log
+                | Page::Support
                 | Page::Mapper
         )
     }
 
-    /// The tab to the right, wrapping from Log to Home.
+    /// The tab to the right, wrapping from the last tab to Home.
     pub fn next(self) -> Page {
         Page::ALL[(self.index() + 1) % Page::ALL.len()]
     }
 
-    /// The tab to the left, wrapping from Home to Log.
+    /// The tab to the left, wrapping from Home to the last tab.
     pub fn previous(self) -> Page {
         Page::ALL[(self.index() + Page::ALL.len() - 1) % Page::ALL.len()]
     }
@@ -131,11 +126,12 @@ pub fn view(state: &State, page: Page) -> Element<'_, Message> {
         Page::Graphics => graphics::view(state),
         Page::Performance => performance::view(state),
         Page::Game => game::view(state),
+        Page::Cheats => cheats::view(state),
         Page::Trophies => trophies::view(state),
         Page::Controls => controls::view(state),
         Page::Mods => mods::view(state),
-        Page::Advanced => advanced::view(state),
-        Page::Log => log::view(state),
+        Page::Support => support::view(state),
+        Page::Launcher => advanced::view(state),
         Page::Mapper => mapper::view(state),
     }
 }

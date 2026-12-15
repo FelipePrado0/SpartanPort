@@ -1,3 +1,4 @@
+#include "spartanport_frame_stats.h"
 #include "spartanport_write_log.h"
 // spartanport: glue between the C loader and the vendored shadPS4 video core.
 #include "spartanport_overlay.h"
@@ -214,6 +215,7 @@ static void StartProfileWriter() {
 #endif
 
 extern "C" void spartanportgpu_flush_cache(void) {
+    SpartanFrameStats::PrintRun(); // every way out of the game passes here
     const char* env = std::getenv("SPARTAN_CACHE_FLUSH_ON_EXIT");
     static const bool enabled = !(env && env[0] == '0');
     auto& cache = Storage::DataBase::Instance();
@@ -385,6 +387,10 @@ extern "C" int spartanportgpu_audio_init(void) {
     static std::mutex init_lock;
     std::scoped_lock lock{init_lock};
     return SDL_InitSubSystem(SDL_INIT_AUDIO);
+}
+
+extern "C" int spartanportgpu_light_bar_percent(void) {
+    return SpartanSettings::Get().light_bar_brightness.load(std::memory_order_relaxed);
 }
 
 extern "C" unsigned spartanportgpu_dualsense_features(int* speaker_gain) {

@@ -431,13 +431,20 @@ const PRESET_SCALES: [f64; 6] = [1.0, 1.5, 1.7, 2.0, 3.0, 1.3];
 /// straight into the display buffer, before the upscaler can run, so it is 2 pixels short instead.
 /// Near 1920x1080 that is not enough: a scene that rounds up to 1920x1080 (width to 16, height to
 /// 8, 1918x1078 for one) played the pre-rendered cutscenes black (#1184), so 1920x1080 renders at
-/// 1904x1072, still 16:9. None for an unknown preset.
+/// 1904x1072, still 16:9. None for an unknown preset. The floor and ceiling swap axes for a
+/// portrait output, so it keeps its shape (360 wide at the smallest).
 pub fn upscale_render_size(preset: &str, output: (u32, u32)) -> Option<(u32, u32)> {
     let scale = *PRESET_SCALES.get(preset.trim().parse::<usize>().ok()?)?;
     let even = |value: f64| ((value / 2.0).round() * 2.0) as u32;
+    // The 640x360 floor and 7680x4320 ceiling follow the output's orientation.
+    let ((min_w, min_h), (max_w, max_h)) = if output.0 >= output.1 {
+        ((640, 360), (7680, 4320))
+    } else {
+        ((360, 360), (4320, 7680))
+    };
     let size = (
-        even(f64::from(output.0) / scale).clamp(640, 7680),
-        even(f64::from(output.1) / scale).clamp(360, 4320),
+        even(f64::from(output.0) / scale).clamp(min_w, max_w),
+        even(f64::from(output.1) / scale).clamp(min_h, max_h),
     );
     if size == (1920, 1080) {
         return Some((1904, 1072));
@@ -480,6 +487,33 @@ pub fn live_path_fallback(
     );
     (upscaler.is_some_and(|name| name == "fsr3ui") && size.is_some_and(|s| s != (1920, 1080)))
         .then_some("fsr3")
+}
+
+/// The combat HUD's scale in percent (`spartanport.ini` `hud_scale`, 50 to 150; 100 when unset or
+/// not a whole number). Read at start: the game places the HUD when it loads it.
+pub fn hud_scale(config: &Path) -> u32 {
+    read_file_values(config)
+        .get("hud_scale")
+        .and_then(|value| {
+            value
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|&percent| percent > 0)
+        })
+        .map_or(crate::runner::hud_layout::SCALE_NEUTRAL, |percent| {
+            percent.clamp(
+                crate::runner::hud_layout::SCALE_MIN,
+                crate::runner::hud_layout::SCALE_MAX,
+            )
+        })
+}
+
+/// Whether the combat HUD stays in the 16:9 middle past 16:9 (`spartanport.ini` `hud_centered`).
+pub fn hud_centered(config: &Path) -> bool {
+    read_file_values(config)
+        .get("hud_centered")
+        .is_some_and(|value| value.trim() == "1")
 }
 
 /// `(width, height, output)` when a temporal upscaler preset renders below the output size. The
@@ -603,8 +637,16 @@ pub fn resolution_patch_xml(
                 .map(|b| format!("{b:02x}"))
                 .collect()
         };
-        let aspect = float(ow as f32 / oh as f32);
-        let mut lines = vec![line("0x005f0b57", format!("{aspect}{aspect}"))?];
+        let shape = ow as f32 / oh as f32;
+        // The game letterboxes to 16:9 when the second float is exactly 4/3 (function at
+        // 0x56fc60); one unit above does not match, as in the built-in 4:3 entries.
+        let second = if shape.to_bits() == (4.0f32 / 3.0).to_bits() {
+            f32::from_bits(shape.to_bits() + 1)
+        } else {
+            shape
+        };
+        let aspect = float(shape);
+        let mut lines = vec![line("0x005f0b57", format!("{aspect}{}", float(second)))?];
         let mut targets = Vec::new();
         let close = block.find("</PatchList>")?;
         if u64::from(ow) * 9 > u64::from(oh) * 16 {
@@ -1226,6 +1268,66 @@ mod tests {
         assert_eq!(found, expected);
     }
 
+    #[test]
+    fn the_game_lists_the_launcher_resolutions_in_order() {
+        // gpu/shim/spartanport_graphics.h Resolutions is an index in the game (window.cpp,
+        // spartanport.ini keeps names): the order and the count match RESOLUTIONS.
+        let header = fs::read_to_string(repo("gpu/shim/spartanport_graphics.h")).unwrap();
+        let rest = header.split("Resolutions = {").nth(1).unwrap();
+        let (list, _) = rest.split_once("};").unwrap();
+        let found: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert_eq!(found, RESOLUTIONS);
+        assert!(header.contains(&format!(
+            "std::string_view, {}> Resolutions",
+            RESOLUTIONS.len()
+        )));
+    }
+
+    #[test]
+    fn a_portrait_resolution_is_kept_and_patched() {
+        let startup = |name: &str| startup(&[("render_resolution", name)]).render_resolution;
+        assert_eq!(startup("1080x1920"), "1080x1920");
+        let xml = fs::read_to_string(repo("patches/CUSA01623.xml")).unwrap();
+        // A 9:16 output rendered below its size takes the display aspect, with no Hor+ hooks.
+        let made = resolution_patch_xml(&xml, 720, 1280, (1080, 1920)).unwrap();
+        assert!(made.contains("Address=\"0x005f0b57\" Value=\"0000103f0000103f\""));
+        assert!(!made.contains("0x005cbeff"));
+        let built_in = &xml[xml.find("Name=\"Resolution Patch - 1080x1920\"").unwrap()..];
+        let built_in = &built_in[..built_in.find("</Metadata>").unwrap()];
+        assert!(built_in.contains("Address=\"0x005f0b57\" Value=\"0000103f0000103f\""));
+        assert!(built_in.contains("Address=\"0x005f0b3b\" Value=\"38040000\""));
+        assert!(built_in.contains("Address=\"0x005f0b43\" Value=\"80070000\""));
+    }
+
+    #[test]
+    fn hud_scale_reads_the_ini_like_the_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("spartanport.ini");
+        assert_eq!(hud_scale(&ini), 100);
+        for (value, percent) in [
+            ("130", 130),
+            ("900", 150),
+            ("10", 50),
+            ("0", 100),
+            ("", 100),
+            ("big", 100),
+        ] {
+            fs::write(&ini, format!("fov_scale=120\nhud_scale={value}\n")).unwrap();
+            assert_eq!(hud_scale(&ini), percent, "{value}");
+        }
+    }
+
+    #[test]
+    fn hud_centered_is_on_only_when_the_ini_says_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("spartanport.ini");
+        assert!(!hud_centered(&ini));
+        for (value, on) in [("1", true), ("0", false), ("", false), ("yes", false)] {
+            fs::write(&ini, format!("hud_centered={value}\n")).unwrap();
+            assert_eq!(hud_centered(&ini), on, "{value}");
+        }
+    }
+
     fn dmi(vendor: &str, product: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("sys_vendor"), format!("{vendor}\n")).unwrap();
@@ -1611,13 +1713,14 @@ render_resolution=native
                 Some("26b4174026b41740")
             );
             assert_eq!(value(&made, "0x005c03c1").as_deref(), Some("abaaaa3f"));
-            // Hor+ needs the hooks that apply K too, or the picture is zoomed 1.33x; their
-            // targets must still name the lines they jump to.
+            // The 2D cameras need the hooks that apply K too (the world camera takes K from the
+            // game hook, src/fov_hook.h); their targets must still name the lines they jump to.
+            // The aspect, K and three sites with two caves each: 11 lines.
             let lines: Vec<&str> = made.split("<Line ").skip(1).collect();
             let builtin = &xml[xml.find("Name=\"Resolution Patch - 5120x2160\"").unwrap()..];
             let builtin = &builtin[..builtin.find("</Metadata>").unwrap()];
             let hooks: Vec<&str> = builtin.split("<Line ").skip(1).skip(15).collect();
-            assert_eq!(lines[lines.len() - hooks.len()..].len(), 14);
+            assert_eq!(lines[lines.len() - hooks.len()..].len(), 11);
             for (made_line, hook) in lines[lines.len() - hooks.len()..].iter().zip(&hooks) {
                 assert_eq!(made_line.split("/>").next(), hook.split("/>").next());
             }
@@ -1655,5 +1758,17 @@ render_resolution=native
         let made = resolution_patch_xml(&xml, 1918, 1078, (1920, 1080)).unwrap();
         assert_eq!(value(&made, "0x005f0b57"), None);
         assert_eq!(value(&made, "0x005c03c1"), None);
+    }
+
+    #[test]
+    fn upscaled_4_3_output_is_not_letterboxed() {
+        // The game letterboxes to 16:9 when its second aspect float is exactly 4/3; the built-in
+        // 4:3 entries write it one unit above, and so must the upscaler's patch.
+        let xml = fs::read_to_string(repo("patches/CUSA01623.xml")).unwrap();
+        let made = resolution_patch_xml(&xml, 984, 738, (1280, 960)).unwrap();
+        assert!(made.contains("Address=\"0x005f0b57\" Value=\"abaaaa3facaaaa3f\""));
+        let built_in = &xml[xml.find("Name=\"Resolution Patch - 1280x960\"").unwrap()..];
+        let built_in = &built_in[..built_in.find("</Metadata>").unwrap()];
+        assert!(built_in.contains("Value=\"abaaaa3facaaaa3f\""));
     }
 }

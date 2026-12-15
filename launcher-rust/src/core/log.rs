@@ -88,19 +88,49 @@ impl LogBuffer {
 pub struct RunLog {
     file: Option<File>,
     journal: Option<RunJournal>,
+    /// The Windows user name, left out of every path written (`redact_user`).
+    user: Option<String>,
 }
 
 impl RunLog {
-    /// Creates the folder and truncates the file, and does the same for `last_run.jsonl` beside
-    /// it; a file that fails is left closed.
+    /// Keeps the last two logs (`previous_run.log`, `previous_run_2.log`), creates the folder and
+    /// truncates the file, and does the same for `last_run.jsonl` beside it; a file that fails is
+    /// left closed. A previous run that failed or left no exit record is named on the first line.
     pub fn open(path: &Path) -> RunLog {
-        let journal = create_truncated(&path.with_extension("jsonl"))
+        let var = |key: &str| std::env::var(key).ok();
+        let name = var("USERNAME")
+            .filter(|name| !name.is_empty())
+            .or_else(|| var("USER"));
+        RunLog::open_as(
+            path,
+            profile_user(var("USERPROFILE").as_deref(), name.as_deref()),
+        )
+    }
+
+    /// [`RunLog::open`] for the user name `user`.
+    pub(crate) fn open_as(path: &Path, user: Option<String>) -> RunLog {
+        let journal_path = path.with_extension("jsonl");
+        let previous = previous_run_note(&journal_path);
+        if path.is_file() {
+            if let Some(dir) = path.parent() {
+                // Best effort: a log that cannot move is overwritten, as before.
+                let _ =
+                    std::fs::rename(dir.join("previous_run.log"), dir.join("previous_run_2.log"));
+                let _ = std::fs::rename(path, dir.join("previous_run.log"));
+            }
+        }
+        let journal = create_truncated(&journal_path)
             .and_then(|file| RunJournal::new(Box::new(file)))
             .ok();
-        RunLog {
+        let mut log = RunLog {
             file: create_truncated(path).ok(),
             journal,
+            user,
+        };
+        if let Some(note) = previous {
+            log.write_from(&format!("{note}\n"), Source::Launcher);
         }
+        log
     }
 
     pub fn is_open(&self) -> bool {
@@ -123,6 +153,8 @@ impl RunLog {
 
     fn write_from(&mut self, text: &str, source: Source) {
         let arrival = Arrival::now();
+        let redacted = self.user.as_deref().map(|user| redact_user(text, user));
+        let text = redacted.as_deref().unwrap_or(text);
         if let Some(file) = &mut self.file {
             if file
                 .write_all(text.as_bytes())
@@ -142,6 +174,80 @@ impl RunLog {
             }
         }
     }
+}
+
+/// The first line of a run whose previous run did not end cleanly, read from that run's journal
+/// (`last_run.jsonl`) before it is truncated; `None` for a clean exit or no journal.
+fn previous_run_note(journal: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(journal).ok()?;
+    let last = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    // Text that is not a record (an older launcher's journal) says nothing about that run.
+    let record: Value = serde_json::from_str(last).ok()?;
+    if record["type"] != "exit" {
+        return Some(
+            "Previous run: ended abnormally, no exit was recorded (the game, the launcher or the PC \
+             stopped first); its log is previous_run.log"
+                .to_string(),
+        );
+    }
+    match record["code"].as_i64() {
+        Some(0) => None,
+        Some(code) => Some(format!(
+            "Previous run: ended with exit code {code}; its log is previous_run.log"
+        )),
+        None => Some(
+            "Previous run: its exit code could not be read; its log is previous_run.log"
+                .to_string(),
+        ),
+    }
+}
+
+/// The user name the logs leave out: the last part of `profile` (USERPROFILE), which can differ
+/// from `name` (USERNAME) after an account rename; `name` when there is no profile.
+fn profile_user(profile: Option<&str>, name: Option<&str>) -> Option<String> {
+    let leaf = profile
+        .map(|path| path.trim_end_matches(['\\', '/']))
+        .and_then(|path| path.rsplit(['\\', '/']).next())
+        .filter(|leaf| !leaf.is_empty());
+    leaf.or(name)
+        .filter(|user| !user.is_empty())
+        .map(str::to_string)
+}
+
+/// `text` with the folder named `user` under `Users\` or `home/` (any case, either slash) as
+/// `<user>`, so a shared log does not show the Windows user name.
+pub fn redact_user(text: &str, user: &str) -> String {
+    if user.is_empty() {
+        return text.to_string();
+    }
+    let name = user.to_ascii_lowercase();
+    let mut text = text.to_string();
+    for parent in ["users", "home"] {
+        let lower = text.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let is_slash = |at: usize| matches!(bytes.get(at), Some(b'\\' | b'/'));
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        let mut search = 0;
+        while let Some(found) = lower[search..].find(parent) {
+            let at = search + found;
+            search = at + 1;
+            let start = at + parent.len() + 1;
+            let end = start + name.len();
+            let whole = (at == 0 || is_slash(at - 1))
+                && is_slash(start - 1)
+                && lower.get(start..end) == Some(name.as_str())
+                && (end == lower.len() || is_slash(end));
+            if whole {
+                out.push_str(&text[from..start]);
+                out.push_str("<user>");
+                from = end;
+            }
+        }
+        out.push_str(&text[from..]);
+        text = out;
+    }
+    text
 }
 
 fn create_truncated(path: &Path) -> io::Result<File> {
@@ -1035,6 +1141,7 @@ mod tests {
         let mut log = RunLog {
             file: File::create(&log_path).ok(),
             journal: Some(journal),
+            user: None,
         };
         log.write("one\n");
         assert!(
@@ -1076,5 +1183,98 @@ mod tests {
         let lines = line_records(&dir.path().join("last_run.jsonl"));
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["text"], "only in the journal");
+    }
+
+    #[test]
+    fn run_log_keeps_the_two_previous_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last_run.log");
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+        std::fs::write(&path, "one\n").unwrap();
+        let run = |text: &str| {
+            let mut log = RunLog::open(&path);
+            log.write(text);
+            log.finish(Some(0), None);
+        };
+        run("two\n");
+        assert_eq!(read("previous_run.log"), "one\n");
+        run("three\n");
+        run("four\n");
+        assert_eq!(read("last_run.log"), "four\n");
+        assert_eq!(read("previous_run.log"), "three\n");
+        assert_eq!(read("previous_run_2.log"), "two\n");
+    }
+
+    #[test]
+    fn a_run_without_an_exit_record_is_marked_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last_run.log");
+        RunLog::open(&path).write("crashed mid-way\n");
+        drop(RunLog::open(&path));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("Previous run: ended abnormally, no exit was recorded"),
+            "{text}"
+        );
+        assert!(text.contains("previous_run.log"), "{text}");
+    }
+
+    #[test]
+    fn a_failed_exit_is_marked_and_a_clean_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last_run.log");
+        RunLog::open(&path).finish(Some(3), None);
+        drop(RunLog::open(&path));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("Previous run: ended with exit code 3"),
+            "{text}"
+        );
+        RunLog::open(&path).finish(Some(0), None);
+        drop(RunLog::open(&path));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn the_name_hidden_is_the_profile_folders() {
+        assert_eq!(
+            profile_user(Some(r"C:\Users\Felipe Prado"), Some("felip")).as_deref(),
+            Some("Felipe Prado")
+        );
+        assert_eq!(
+            profile_user(Some("C:/Users/felip/"), None).as_deref(),
+            Some("felip")
+        );
+        assert_eq!(profile_user(None, Some("felip")).as_deref(), Some("felip"));
+        assert_eq!(profile_user(Some(""), Some("")), None);
+    }
+
+    #[test]
+    fn the_windows_user_name_is_left_out_of_paths() {
+        assert_eq!(
+            redact_user(r"C:\Users\Felip\AppData\x and c:/users/felip/y", "felip"),
+            r"C:\Users\<user>\AppData\x and c:/users/<user>/y"
+        );
+        assert_eq!(
+            redact_user(r"C:\Users\felipe\x C:\Users\felip", "felip"),
+            r"C:\Users\felipe\x C:\Users\<user>"
+        );
+        assert_eq!(
+            redact_user("/home/felip/.local", "felip"),
+            "/home/<user>/.local"
+        );
+        assert_eq!(redact_user("felip plays", "felip"), "felip plays");
+        assert_eq!(redact_user(r"C:\Users\felip", ""), r"C:\Users\felip");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last_run.log");
+        let mut log = RunLog::open_as(&path, Some("felip".to_string()));
+        log.write("Settings: C:\\Users\\felip\\spartanport.ini\n");
+        log.finish(Some(0), None);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "Settings: C:\\Users\\<user>\\spartanport.ini\n"
+        );
+        let journal = std::fs::read_to_string(dir.path().join("last_run.jsonl")).unwrap();
+        assert!(!journal.contains("felip"), "{journal}");
     }
 }

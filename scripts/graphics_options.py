@@ -15,7 +15,8 @@ RESOLUTIONS = ('native', '480p', '720p', '900p', '1440p', '1800p', '4K',
                '2560x1080', '3440x1440', '3840x1600', '5120x1440', '1920x1200', '2560x1600', '1280x800',
                '1440x900', '1360x768',
                '1280x960', '1440x1080', '1920x1440', '2048x1536', '2560x1920',
-               '5120x2160', '2880x1800', '5120x2880', '11520x2160', '8K')
+               '5120x2160', '2880x1800', '5120x2880', '11520x2160', '8K',
+               '1080x1920', '1200x1920', '1080x1440')
 # The ultrawide, 16:10 and 4:3 sizes of the Ultrawide mod (#202), built in: beta until more screens confirm
 # them, except the ones tested in game (the maintainer's own tests and players' reports in issues #180, #505
 # and #519): 2560x1080, 1440x1080, 2048x1536, 2560x1920 and 8K are still beta.
@@ -24,7 +25,7 @@ TESTED_RESOLUTIONS = ('3440x1440', '3840x1600', '5120x1440', '5120x2160', '1920x
 BETA_RESOLUTIONS = tuple(r for r in RESOLUTIONS[7:] if r not in TESTED_RESOLUTIONS)
 SIZES = {'native': (1920, 1080), '480p': (854, 480), '720p': (1280, 720), '900p': (1600, 900),
          '1440p': (2560, 1440), '1800p': (3200, 1800), '4K': (3840, 2160), '8K': (7680, 4320)}
-ASPECTS = (('16:9', 16 / 9), ('16:10', 16 / 10), ('21:9', 2.37), ('32:9', 32 / 9), ('48:9', 48 / 9), ('4:3', 4 / 3))
+ASPECTS = (('16:9', 16 / 9), ('16:10', 16 / 10), ('21:9', 2.37), ('32:9', 32 / 9), ('48:9', 48 / 9), ('4:3', 4 / 3), ('9:16', 9 / 16), ('3:4', 3 / 4))
 ENGINE_FPS = (60, 100, 120, 144, 180, 240)
 # The Steam Deck's DMI names: LCD (Jupiter) and OLED (Galileo), both with a 1280 × 800 screen (#855).
 STEAM_DECK_PRODUCTS = ('Jupiter', 'Galileo')
@@ -118,11 +119,14 @@ def upscale_render_size(preset, output):
     except (ValueError, TypeError, IndexError):
         return None
     even = lambda value: 2 * round(value / 2)
-    size = (min(max(even(output[0] / scale), 640), 7680), min(max(even(output[1] / scale), 360), 4320))
+    (min_w, min_h), (max_w, max_h) = ((640, 360), (7680, 4320)) if output[0] >= output[1] else ((360, 360), (4320, 7680))
+    size = (min(max(even(output[0] / scale), min_w), max_w), min(max(even(output[1] / scale), min_h), max_h))
     if size == SIZES['native']:
         size = (1904, 1072)  # a scene rounding up to 1920x1080 played cutscenes black (#1184)
     elif size == tuple(output):
         size = (size[0] - 2, size[1] - 2)
+    elif size[1] == 480:
+        size = (size[0], 478)  # at this height the game shows a third of the frame, zoomed in
     return size
 
 
@@ -304,6 +308,20 @@ def restrict_to_available(names, available):
 def applied_engine_fps(names):
     """The engine rate the applied patch list gives: 60 without a frame rate patch."""
     return max((int(n.split(' - ')[1].split()[0]) for n in names if n.startswith(f'{FPS_PREFIX} - ')), default=60)
+
+
+def fov_scale(ini, environment):
+    """The player's field of view multiplier (spartanport.ini fov_scale, or SPARTAN_FOV_SCALE: percent \"110\" or
+    plain \"1.1\"), 1.0 when unset or not a number. Applied to the ultrawide sizes' k at the next start
+    (scripts/patches.py); patches.clamp_fov_scale bounds it."""
+    text = (environment.get('SPARTAN_FOV_SCALE') or ini.get('fov_scale') or '').strip()
+    try:
+        value = float(text)
+    except ValueError:
+        return 1.0
+    if not math.isfinite(value) or value <= 0:
+        return 1.0
+    return value / 100 if value >= 10 else value
 
 
 def environment(options):

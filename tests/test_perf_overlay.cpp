@@ -36,9 +36,20 @@ int main() {
     s.vram_total_gb = 12.0;
     assert(P::Format(s, P::DefaultItems, true) == "238 FPS   4.2 ms   FSR 3.1");
     assert(P::Format(s, P::AllItems, false) ==
-           "238 FPS\n4.2 ms\nFSR 3.1\nRTX 4070 87%\nCPU 34%\nRAM 6.1 / 31.9 GB\nVRAM 5.4 / 12.0 GB");
+           "238 FPS\n4.2 ms\nLow n/a\nFSR 3.1\nRTX 4070 87%\nCPU 34%\nCPU name n/a\nRAM 6.1 / 31.9 GB\n"
+           "VRAM 5.4 / 12.0 GB");
     assert(P::Format(s, P::Cpu | P::Vram, true) == "CPU 34%   VRAM 5.4 / 12.0 GB");
     assert(P::Format(s, 0, true).empty());
+
+    // 3.3.0: the lows of the last 2 s next to the frame rate, the CPU name next to its use.
+    s.low1_fps = 180.4f;
+    s.low01_fps = 120.0f;
+    s.cpu_name = "AMD Ryzen 5 5600X 6-Core Processor";
+    assert(P::Format(s, P::Lows, true) == "Low 1% 180 / 0.1% 120 FPS");
+    assert(P::Format(s, P::CpuName, true) == "AMD Ryzen 5 5600X 6-Core Processor");
+    assert(P::Format(s, P::Fps | P::Lows | P::CpuName | P::Cpu, true) ==
+           "238 FPS   Low 1% 180 / 0.1% 120 FPS   CPU 34%   AMD Ryzen 5 5600X 6-Core Processor");
+    assert(P::AllItems == (1u << 9) - 1);
 
     P::Sample fg;
     fg.fps = 120.0f;
@@ -54,22 +65,23 @@ int main() {
            "Native\nGPU n/a\nCPU n/a\nRAM n/a\nVRAM n/a");
     unknown.ram_used_gb = 2.0;
     assert(P::Format(unknown, P::Ram, true) == "RAM 2.0 GB");
+    assert(P::Format(unknown, P::Lows | P::CpuName, false) == "Low n/a\nCPU name n/a");
 
     const char* path = "perf-overlay-test.ini";
     {
         std::ofstream out(path);
         out << "show_fps=1\noverlay_fps=0\noverlay_frametime=1\noverlay_upscaler=0\noverlay_gpu=1\n"
                "overlay_cpu=1\noverlay_ram=0\noverlay_vram=1\noverlay_scale=400\noverlay_corner=2\n"
-               "overlay_opacity=-5\noverlay_layout=1\nmenu_tab=3\n";
+               "overlay_opacity=-5\noverlay_layout=1\nmenu_tab=3\noverlay_lows=1\n";
     }
     _putenv_s("SPARTAN_CONFIG", path);
     auto& v = SpartanSettings::Get();
     assert(v.overlay_items == P::DefaultItems && v.overlay_scale == 100 && v.overlay_corner == 1);
     SpartanSettings::Load();
-    assert(v.overlay_items == (P::FrameTime | P::Gpu | P::Cpu | P::Vram));
+    assert(v.overlay_items == (P::FrameTime | P::Gpu | P::Cpu | P::Vram | P::Lows));
     assert(v.overlay_scale == 300 && v.overlay_corner == 2 && v.overlay_opacity == 0);
     assert(v.overlay_layout == 1 && v.menu_tab == 3);
-    v.overlay_items = P::Fps | P::Ram;
+    v.overlay_items = P::Fps | P::Ram | P::CpuName;
     v.overlay_scale = 150;
     v.overlay_opacity = 70;
     v.menu_tab = 1;
@@ -77,7 +89,7 @@ int main() {
     const std::string saved = Read(path);
     for (const char* line : {"overlay_fps=1\n", "overlay_frametime=0\n", "overlay_ram=1\n", "overlay_vram=0\n",
                              "overlay_scale=150\n", "overlay_corner=2\n", "overlay_opacity=70\n",
-                             "overlay_layout=1\n", "menu_tab=1\n"}) {
+                             "overlay_layout=1\n", "menu_tab=1\n", "overlay_lows=0\n", "overlay_cpu_name=1\n"}) {
         assert(saved.find(line) != std::string::npos);
     }
     {

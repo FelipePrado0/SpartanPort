@@ -43,9 +43,10 @@ use crate::core::env::Lookup;
 use crate::core::fs::atomic_write;
 use crate::core::python::python_json;
 use crate::runner::glyphs::{entries, Entry};
+use crate::runner::hud_layout::{self, Layout};
 
 /// Of the patch: a change rebuilds the cached copy.
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 30;
 pub const WAD: &str = "EXEC/WAD/PS4_LE/R_UI.WAD";
 
 /// The Exit to Desktop row's text in one language.
@@ -280,7 +281,7 @@ fn control_change(index: usize, direction: i32) -> usize {
 struct Texts {
     /// The Graphics Settings page: its title, its nine controls, Restore Defaults and Apply.
     graphics_title: &'static str,
-    graphics_names: [&'static str; 11],
+    graphics_names: [&'static str; GRAPHICS_CONTROLS + 2],
     /// The question Restore Defaults asks, and its answers.
     restore_graphics: &'static str,
     yes_no: [&'static str; 2],
@@ -308,6 +309,8 @@ static ENGLISH: Texts = Texts {
         "Shadows",
         "Motion Blur",
         "Bloom",
+        "Field of View",
+        "HUD Scale",
         "Restore Graphics Defaults",
         "Apply and Restart",
     ],
@@ -355,6 +358,8 @@ static PORTUGUESE: Texts = Texts {
         "Sombras",
         "Desfoque de movimento",
         "Bloom",
+        "Campo de visão",
+        "Escala do HUD",
         "Restaurar padrões gráficos",
         "Aplicar e reiniciar",
     ],
@@ -1700,7 +1705,7 @@ impl Emitter<'_, '_> {
     /// The Graphics Settings page's title and the eight rows it shows from row `first` (`selected`
     /// with its arrows; `change`, the builtin that changes it, runs instead of its query). The
     /// Sharpening Strength slider shows only while the page is at the top; scrollbar 13 follows the
-    /// 8 rows of 11.
+    /// 8 rows of 13.
     fn graphics_window(
         &mut self,
         first: usize,
@@ -1718,7 +1723,7 @@ impl Emitter<'_, '_> {
                 .ok_or_else(|| script("list index out of range"))?;
             self.string(name.as_bytes())?;
             self.assign(1 + slot)?;
-            if row < 9 {
+            if row < GRAPHICS_CONTROLS {
                 let read = match change {
                     Some(change) if selected == Some(row) => change,
                     _ => 0xf70 + row,
@@ -1733,7 +1738,7 @@ impl Emitter<'_, '_> {
             self.slider(3, Some(0xfa3))?;
         }
         self.bars(first == 0, &[3])?;
-        self.scrollbar(13, first, 11, 8)
+        self.scrollbar(13, first, GRAPHICS_CONTROLS + 2, 8)
     }
 
     fn selection(
@@ -1986,8 +1991,12 @@ fn kept_labels(
 }
 
 /// The Graphics Settings controls that move left and right (Frames Queued, Sharpening Strength,
-/// Anisotropic Filtering, Texture Quality); the others toggle.
-const SLIDING_GRAPHICS: [usize; 4] = [0, 3, 4, 5];
+/// Anisotropic Filtering, Texture Quality, Field of View, HUD Scale); the others toggle.
+const SLIDING_GRAPHICS: [usize; 6] = [0, 3, 4, 5, 9, 10];
+
+/// The Graphics Settings page's controls (builtins 0xf70 + i read them), before Restore Defaults and
+/// Apply and Restart.
+const GRAPHICS_CONTROLS: usize = 11;
 
 /// Native Options > Graphics Settings and Options > Cheats > Multipliers, and the port's display
 /// and control settings after the game's rows of Display and Controls (both pages scroll), sharing
@@ -2057,7 +2066,7 @@ pub fn native_cheats(
         link(),
     ));
     specs.push(Spec::new("NativeGraphics", "pause", back()));
-    for i in 0..9 {
+    for i in 0..GRAPHICS_CONTROLS {
         let events = if SLIDING_GRAPHICS.contains(&i) {
             vec![left.clone(), right.clone(), up.clone(), down.clone()]
         } else {
@@ -2331,11 +2340,12 @@ pub fn native_cheats(
         }
     }
 
-    // Graphics Settings: nine controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i
-    // change them; Texture Quality, Shadows, Motion Blur and Bloom apply live), Restore Defaults
+    // Graphics Settings: eleven controls (builtins 0xf70 + i read them, 0xf80 + i and 0xf90 + i
+    // change them; Texture Quality, Shadows, Motion Blur, Bloom and Field of View, through
+    // src/fov_hook.h, apply live), Restore Defaults
     // behind a Yes/No question (0xfb0 restores) and Apply and Restart, which asks only when a
     // change waits for a restart (0xfc9); eight rows show at a time.
-    let graphics_rows: Vec<String> = (0..9)
+    let graphics_rows: Vec<String> = (0..GRAPHICS_CONTROLS)
         .map(|i| format!("NativeGraphic{i}"))
         .chain(["NativeGraphicsReset", "NativeGraphicsApply"].map(String::from))
         .collect();
@@ -2383,7 +2393,7 @@ pub fn native_cheats(
         e.end();
         let targets = new_states(rows);
         for (index, name) in rows.iter().enumerate() {
-            let control = graphics && index < 9;
+            let control = graphics && index < GRAPHICS_CONTROLS;
             let first = index.saturating_sub(7);
             if graphics {
                 e.begin(name, "entry");
@@ -3234,7 +3244,29 @@ pub fn patch(data: &[u8], language: Option<&str>, env: Lookup) -> Result<Vec<u8>
     spans.push((pause_pieces.entry, new_code_end));
     display_health_bar(&mut work, &mut spans)?;
     native_cheats(&mut work, &spans, language, env)?;
+    mark_combat_hud(&mut work);
     Ok(work)
+}
+
+/// Marks the combat HUD's camera for F7 (`src/hud_hook.h`): its width, 32.0 like the pause, video,
+/// end and loading cameras, goes one unit up (0x42000001), which the game's projection cannot tell
+/// apart and the probe's hook can. Only the 2D record (flags byte 0x40 at 0x169) with 32.0; false
+/// when there is none (F7 then leaves the HUD on).
+pub fn mark_combat_hud(data: &mut [u8]) -> bool {
+    const NAME: &[u8] = b"CAM_HUDCombatCam\0";
+    const WIDTH: usize = 0x1b0;
+    let mut at = 0;
+    while let Some(found) = find(data, NAME, at, data.len()) {
+        at = found + 1;
+        let Some(width) = data.get_mut(found + WIDTH..found + WIDTH + 4) else {
+            break;
+        };
+        if *width == 32.0f32.to_le_bytes() && data[found + 0x169] & 0x40 != 0 {
+            data[found + WIDTH..found + WIDTH + 4].copy_from_slice(&0x4200_0001u32.to_le_bytes());
+            return true;
+        }
+    }
+    false
 }
 
 /// `str(Path(path))` of the Python: the platform's separators, without `.` parts or doubled
@@ -3264,13 +3296,16 @@ fn mtime_ns(meta: &std::fs::Metadata) -> io::Result<i64> {
 /// The patched copy of `source` (the game's own `R_UI.WAD` when `None`, else another patched copy)
 /// for the runner to mount; `None` when there is no source or the script is not the one this patch
 /// knows (said on `log`). The copy in `out/pause_menu` is kept until the source or the language
-/// changes; `stamp.json` records them as the Python's `json.dumps` does.
+/// changes; `stamp.json` records them as the Python's `json.dumps` does. The combat HUD's `layout`
+/// (`hud_layout`) goes in first, on the source's bytes, and only when every piece of it is found;
+/// its Log line is kept beside the copy and said at every start.
 pub fn build(
     game: &Path,
     out: &Path,
     source: Option<&Path>,
     language: Option<&str>,
     env: Lookup,
+    layout: &Layout,
     log: &mut dyn FnMut(String),
 ) -> Result<Option<PathBuf>, MenuError> {
     let source = match source.filter(|source| !source.as_os_str().is_empty()) {
@@ -3284,14 +3319,23 @@ pub fn build(
     }
     let label = resolve_label(language, env);
     let meta = std::fs::metadata(&source)?;
-    let stamp = python_json(&serde_json::json!([
+    let mut stamp = serde_json::json!([
         VERSION,
         python_path(&source),
         meta.len(),
         mtime_ns(&meta)?,
         label.key
-    ]))?;
+    ]);
+    if !layout.is_neutral() {
+        if let Some(parts) = stamp.as_array_mut() {
+            parts.push(layout.key().into());
+        }
+    }
+    let stamp = python_json(&stamp)?;
     let stamp_file = target.join("stamp.json");
+    let layout_file = target.join("hud_layout.txt");
+    // The combat HUD camera's width bits when a HUD scale changed them (the F7 hook's mark).
+    let mark_file = target.join("hud_mark.txt");
     if std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
         let _ = std::fs::remove_dir_all(&target);
         // As the Python's mkdir(parents=True): a folder that could not be removed is an error.
@@ -3299,7 +3343,22 @@ pub fn build(
             std::fs::create_dir_all(parent)?;
         }
         std::fs::create_dir(&target)?;
-        let data = match patch(&std::fs::read(&source)?, Some(label.key), env) {
+        let mut original = std::fs::read(&source)?;
+        if !layout.is_neutral() {
+            let mut moved = original.clone();
+            let report = hud_layout::apply(&mut moved, layout);
+            let mut line = report.line(layout);
+            if report.complete() {
+                original = moved;
+                if layout.mark() != hud_layout::combat_mark(hud_layout::SCALE_NEUTRAL) {
+                    atomic_write(&mark_file, format!("{:#010x}", layout.mark()).as_bytes())?;
+                }
+            } else {
+                line.push_str("; not this game's R_UI.WAD, the HUD keeps the 16:9 layout");
+            }
+            atomic_write(&layout_file, line.as_bytes())?;
+        }
+        let data = match patch(&original, Some(label.key), env) {
             Ok(data) => data,
             Err(MenuError::Script(error)) => {
                 log(format!("Pause menu: {error}; no Exit to Desktop row"));
@@ -3312,6 +3371,9 @@ pub fn build(
     }
     if !copy.is_file() {
         return Ok(None);
+    }
+    if let Ok(line) = std::fs::read_to_string(&layout_file) {
+        log(line);
     }
     Ok(Some(copy))
 }
@@ -3345,6 +3407,43 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    /// A camera record as `R_UI.WAD` has them: the name, the width 0x1b0 in, the flags byte of the
+    /// 2D cameras (0x40) at 0x169.
+    fn camera(name: &str, width: f32, flags: u8) -> Vec<u8> {
+        let mut record = vec![0u8; 0x200];
+        record[..name.len()].copy_from_slice(name.as_bytes());
+        record[0x1b0..0x1b4].copy_from_slice(&width.to_le_bytes());
+        record[0x169] = flags;
+        record
+    }
+
+    #[test]
+    fn only_the_combat_hud_camera_is_marked_for_f7() {
+        let mut data = [
+            camera("CAM_HUDPauseCam", 32.0, 0xc0),
+            camera("CAM_HUDCombatCam", 32.0, 0xc0),
+            camera("CAM_HUDCombatCam", 0.0, 0),
+            camera("CAM_HUDCombatCam2", 32.0, 0xc0),
+            camera("CAM_HUDMpegCam", 32.0, 0xc0),
+        ]
+        .concat();
+        let before = data.clone();
+        assert!(mark_combat_hud(&mut data));
+        let width =
+            |at: usize| u32::from_le_bytes(data[at + 0x1b0..at + 0x1b4].try_into().unwrap());
+        assert_eq!(width(0x200), 0x4200_0001);
+        for at in [0, 0x400, 0x600, 0x800] {
+            assert_eq!(
+                width(at),
+                u32::from_le_bytes(before[at + 0x1b0..at + 0x1b4].try_into().unwrap())
+            );
+        }
+        assert_eq!(data.iter().zip(&before).filter(|(a, b)| a != b).count(), 1);
+        // Already marked, or not there: nothing to do.
+        assert!(!mark_combat_hud(&mut data));
+        assert!(!mark_combat_hud(&mut camera("CAM_HUDPauseCam", 32.0, 0xc0)));
     }
 
     /// The stamp `build` keeps beside the copy (`json.dumps([VERSION, str(source), size, mtime, key])`).
@@ -3395,6 +3494,7 @@ mod tests {
             Some(&source),
             None,
             &no_env,
+            &Layout::neutral(),
             &mut |line| log.push(line),
         );
         assert_eq!(made.unwrap(), None);
@@ -3481,6 +3581,7 @@ mod tests {
             Some(&source),
             Some("ja"),
             &no_env,
+            &Layout::neutral(),
             &mut |_| {},
         );
         assert_eq!(made.unwrap(), None);
@@ -3499,6 +3600,7 @@ mod tests {
             Some(&source),
             None,
             &japanese,
+            &Layout::neutral(),
             &mut |_| {},
         );
         assert_eq!(made.unwrap(), None);
@@ -3510,6 +3612,7 @@ mod tests {
             Some(&source),
             None,
             &english,
+            &Layout::neutral(),
             &mut |_| {},
         );
         assert!(made.unwrap().is_some());
@@ -3527,6 +3630,7 @@ mod tests {
             Some(&source),
             Some("EN "),
             &no_env,
+            &Layout::neutral(),
             &mut |line| log.push(line),
         );
         let copy = dir.path().join("pause_menu").join("R_UI.WAD");
@@ -4438,6 +4542,7 @@ mod tests {
             Some(&source),
             Some("en"),
             &no_env,
+            &Layout::neutral(),
             &mut |line| log.push(line),
         );
         assert_eq!(made.unwrap(), None);
@@ -4628,24 +4733,65 @@ mod tests {
     }
 
     #[test]
+    fn graphics_field_of_view_steps_by_builtins_and_is_in_both_languages() {
+        for (language, label) in [("en", "Field of View"), ("pt", "Campo de visão")] {
+            let data = native(language);
+            let s = Script::parse(&data).unwrap();
+            assert!(SLIDING_GRAPHICS.contains(&9));
+            let row = s.one("NativeGraphic9").unwrap();
+            assert!(calls(&block(&s, row, 1, None)).contains(&0xf79));
+            let left = calls(&block(&s, row, 3, Some(&[0xe6, 0xf2])));
+            let right = calls(&block(&s, row, 3, Some(&[0xe2, 0xee])));
+            assert!(left.contains(&0xf89) && !left.contains(&0xf99));
+            assert!(right.contains(&0xf99) && !right.contains(&0xf89));
+            // The page shows rows 2 to 9 here: Field of View is the eighth, local 8.
+            // The script keeps the text as UTF-8 bytes, which `string` reads one char per byte.
+            let stored: String = label.bytes().map(char::from).collect();
+            assert_eq!(assignments(&s, &block(&s, row, 1, None))[&8], stored);
+        }
+    }
+
+    #[test]
+    fn graphics_hud_scale_steps_by_builtins_and_is_in_both_languages() {
+        for (language, label) in [("en", "HUD Scale"), ("pt", "Escala do HUD")] {
+            let data = native(language);
+            let s = Script::parse(&data).unwrap();
+            assert!(SLIDING_GRAPHICS.contains(&10));
+            let row = s.one("NativeGraphic10").unwrap();
+            assert!(calls(&block(&s, row, 1, None)).contains(&0xf7a));
+            let left = calls(&block(&s, row, 3, Some(&[0xe6, 0xf2])));
+            let right = calls(&block(&s, row, 3, Some(&[0xe2, 0xee])));
+            assert!(left.contains(&0xf8a) && !left.contains(&0xf9a));
+            assert!(right.contains(&0xf9a) && !right.contains(&0xf8a));
+            // The page shows rows 3 to 10 here: HUD Scale is the eighth, local 8.
+            let stored: String = label.bytes().map(char::from).collect();
+            assert_eq!(assignments(&s, &block(&s, row, 1, None))[&8], stored);
+        }
+    }
+
+    #[test]
     fn graphics_scrolls_and_hides_the_slider_and_its_scrollbar() {
         let data = native("en");
         let s = Script::parse(&data).unwrap();
         let entry = |name: &str| block(&s, s.one(name).unwrap(), 1, None);
-        // The eight first rows fit; Bloom, Restore Defaults and Apply scroll the page by one row
-        // each.
+        // The eight first rows fit; Bloom, Field of View, HUD Scale, Restore Defaults and Apply
+        // scroll the page by one row each.
         let tops = [
             "Frames Queued",
             "Async Shader Compilation",
             "RCAS Sharpening",
             "Sharpening Strength",
+            "Anisotropic Filtering",
+            "Texture Quality",
         ];
         for (name, first) in [
             ("NativeGraphic0", 0),
             ("NativeGraphic7", 0),
             ("NativeGraphic8", 1),
-            ("NativeGraphicsReset", 2),
-            ("NativeGraphicsApply", 3),
+            ("NativeGraphic9", 2),
+            ("NativeGraphic10", 3),
+            ("NativeGraphicsReset", 4),
+            ("NativeGraphicsApply", 5),
         ] {
             let code = entry(name);
             let shown = assignments(&s, &code);
@@ -4672,7 +4818,7 @@ mod tests {
         let names = ["NativeGraphics", "NativeGraphicsReset"]
             .map(String::from)
             .into_iter()
-            .chain((0..9).map(|i| format!("NativeGraphic{i}")));
+            .chain((0..10).map(|i| format!("NativeGraphic{i}")));
         for name in names {
             let record = s.one(&name).unwrap();
             for b in Script::blocks(record) {
@@ -4865,7 +5011,7 @@ mod tests {
         let s = Script::parse(&data).unwrap();
         for name in ["NativeGraphicsReset", "NativeGraphicsApply"] {
             let texts = texts(&s, &block(&s, s.one(name).unwrap(), 1, None));
-            for text in ["Graphics Settings", "Anisotropic Filtering"] {
+            for text in ["Graphics Settings", "Texture Quality"] {
                 assert!(texts.iter().any(|t| t == text), "{name}: {text}");
             }
         }

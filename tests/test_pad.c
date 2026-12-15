@@ -11,12 +11,16 @@ static int vibration_percent=100;
 static uint16_t rumble_low, rumble_high;
 int spartanportgpu_overlay_captures_input(void) { return capture; }
 int spartanportgpu_vibration_percent(void) { return vibration_percent; }
+static int light_bar_percent_set=100;
+int spartanportgpu_light_bar_percent(void) { return light_bar_percent_set; }
 unsigned spartanportgpu_dualsense_features(int *speaker_gain) { *speaker_gain=4; return 0; }
 static int engine_fps_steps, engine_fps_presses;
 void spartanportgpu_engine_fps_step(int direction) { engine_fps_steps+=direction; ++engine_fps_presses; }
 static int engine_fps_cap=-1, engine_fps_cap_calls, engine_fps_cap_type=-2, engine_fps_held_calls;
 static unsigned engine_fps_cap_kinds, engine_fps_held_kinds;
 void spartanportgpu_engine_fps_cap(int fps) { engine_fps_cap=fps; ++engine_fps_cap_calls; }
+static int hud_blocked=-1;
+void spartanportgpu_hud_blocked(int blocked) { hud_blocked=blocked; }
 void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type) { engine_fps_cap_kinds=kinds; engine_fps_cap_type=type; }
 void spartanportgpu_engine_fps_cap_held(unsigned kinds) { engine_fps_held_kinds=kinds; ++engine_fps_held_calls; }
 int runtime_file_cronos(void) { return 0; }
@@ -350,6 +354,24 @@ int main(void) {
     assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMEPAD));
     assert(pad_init()==0 && pad_open(1,0,0,NULL)==1);
 
+    /* F7 yields only to the overlay and a QTE prompt: a game menu the pad guesses at (up from the
+     * start, until a dodge or 2 s of walking) no longer keeps the HUD on screen. */
+    PadData hud=read_pad();
+    assert(game_menu.up && hud_blocked==0);
+    capture=1;
+    hud=read_pad();
+    assert(hud_blocked==1);
+    capture=0;
+    hud=read_pad();
+    assert(hud_blocked==0);
+    __atomic_add_fetch(&spartanport_qte.kinds[SPARTAN_QTE_COUNT_TIMED],1,__ATOMIC_RELAXED);
+    hud=read_pad();
+    assert(hud_blocked==1);
+    usleep(QTE_ACTIVE_US+20000);
+    hud=read_pad();
+    assert(hud_blocked==0);
+    (void)hud;
+
     /* A click without a touch surface (Back, Tab, Backspace, the pad file) plays like a finger:
      * the touch comes first, the button CLICK_LEAD_US later, and the touch stays CLICK_TAIL_US
      * after the release. SpartanPort opens photo mode on the release of a left click with
@@ -626,6 +648,20 @@ int main(void) {
     assert(pad_reset_light_bar(1)==0);
     assert(led_writes==2 && led_rgb[0]==0 && led_rgb[1]==0 && led_rgb[2]==255);
     assert(pad_light_bar(2,red)==ERR_INVALID_HANDLE);
+    /* The menu's light bar brightness scales every colour; a change is written at the next read. */
+    assert(light_bar_scale(255,100)==255 && light_bar_scale(255,50)==127 && light_bar_scale(255,0)==0);
+    assert(light_bar_scale(16,50)==8 && light_bar_scale(255,150)==255);
+    light_bar_percent_set=50;
+    assert(pad_light_bar(1,red)==0);
+    assert(led_writes==3 && led_rgb[0]==127 && led_rgb[1]==8 && led_rgb[2]==0);
+    light_bar_percent_set=0;
+    (void)read_pad();
+    assert(led_writes==4 && led_rgb[0]==0 && led_rgb[1]==0 && led_rgb[2]==0);
+    (void)read_pad();
+    assert(led_writes==4);
+    light_bar_percent_set=100;
+    (void)read_pad();
+    assert(led_writes==5 && led_rgb[0]==255 && led_rgb[1]==16 && led_rgb[2]==0);
     assert(data.touches[0].x==1439 && data.touches[0].y==471 && data.touches[0].id==0);
     assert(data.touches[1].x==480 && data.touches[1].y==942 && data.touches[1].id==1);
     capture=1;

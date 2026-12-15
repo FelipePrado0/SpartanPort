@@ -28,6 +28,7 @@ layout (push_constant) uniform settings {
     float hdr_peak;           // spartanport: hdr 2, 3: nits the highlights roll off towards
     float hdr_scene_white;    // spartanport: hdr 3: the scene's white in UI-white units (Game / UI Brightness)
     float hdr_gamma_correction; // spartanport: hdr 3: RenoDX's gamma correction (0 none, 1 2.2, 2 2.4)
+    float picture_saturation; // spartanport: SDR: 0 grey, 1 as made, 2 double colour
 } pp;
 
 const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
@@ -58,6 +59,8 @@ vec3 picture_adjust(vec3 encoded) {
     vec3 v = clamp(encoded, 0.0, 1.0);
     // pow() is not exact on GPUs, so a gamma of 2.20 skips it and only brightness and contrast act.
     if (pp.picture_power != 1.0) v = pow(v, vec3(pp.picture_power));
+    // Saturation blends with the pixel's own luma (Rec. 709 weights); the clamp below bounds the result.
+    if (pp.picture_saturation != 1.0) v = mix(vec3(dot(v, vec3(0.2126, 0.7152, 0.0722))), v, pp.picture_saturation);
     v = clamp((v - 0.5) * pp.picture_contrast + 0.5, 0.0, 1.0);
     const float lift = pp.picture_brightness;
     v = lift >= 0.0 ? v * (1.0 - lift) + lift : max(v + lift, 0.0) / (1.0 + lift);

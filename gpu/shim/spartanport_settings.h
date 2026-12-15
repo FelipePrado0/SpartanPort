@@ -8,6 +8,7 @@
 #include "../../src/cheat_hook.h"
 #include "spartanport_graphics.h"
 #include "spartanport_hdr_settings.h"
+#include "spartanport_hud_rule.h"
 
 #include <atomic>
 #include <cstdint>
@@ -124,6 +125,21 @@ struct Values {
     std::atomic<uint32_t> cheats_supported{0};
     /// Damage hook (src/actor_hook.h): enemy health bar, off by default.
     std::atomic<bool> enemy_health_bar{false};
+    /// Hide the HUD (F7; spartanport_hud_rule.h). Saved as hud_hidden (a key the ini lacks is false, so a
+    /// player who never touched it keeps the HUD). hud_context_blocked: the overlay is open or a QTE prompt
+    /// is up (set by the pad, src/runtime_pad.c), which makes the HUD show regardless.
+    std::atomic<bool> hud_hidden{false};
+    /// The combat HUD in the 16:9 middle past 16:9 (hud_centered): the launcher places it at start;
+    /// the game only keeps the key.
+    std::atomic<bool> hud_centered{false};
+    std::atomic<bool> hud_context_blocked{false};
+    /// What the F7 stub reads (src/hud_hook.h): [0] HudHidden() as the pad last saw it, [1] how many
+    /// times the stub collapsed the combat HUD's camera.
+    std::atomic<uint32_t> hud_camera[2]{};
+    bool HudHidden() const {
+        return SpartanHud::HiddenNow(hud_hidden.load(std::memory_order_relaxed),
+                                     hud_context_blocked.load(std::memory_order_relaxed));
+    }
     std::atomic<bool> actor_watch_supported{false};
     /// QTE prompts answered in the game's own checks (src/qte_hook.h), off by default. Live.
     std::atomic<bool> auto_qte{false};
@@ -186,6 +202,21 @@ struct Values {
     std::atomic<int> picture_brightness{SpartanGraphics::PictureBrightnessNeutral};
     std::atomic<int> picture_contrast{SpartanGraphics::PictureContrastNeutral};
     std::atomic<int> picture_gamma{SpartanGraphics::PictureGammaNeutral};
+    /// Field of view of the world camera, percent (fov_scale), at any render size. Live: SyncFov turns it
+    /// into fov_world, the factor the game's projection code reads (src/fov_hook.h); fov_shape is the
+    /// picture's own k (1 up to 16:9), set once by the hook. fov_supported: the hook is in.
+    std::atomic<int> fov_scale{SpartanGraphics::FovScaleNeutral};
+    std::atomic<float> fov_world{1.0f};
+    float fov_shape = 1.0f;
+    std::atomic<bool> fov_supported{false};
+    /// The title screen is up (src/runtime_camera.c): its 3D scene keeps the game's own view (100%).
+    std::atomic<bool> fov_title{false};
+    /// Combat HUD size, percent (hud_scale); startup_hud_scale is the one in the running copy of
+    /// R_UI.WAD (a change waits for a restart).
+    std::atomic<int> hud_scale{SpartanGraphics::HudScaleNeutral};
+    int startup_hud_scale = SpartanGraphics::HudScaleNeutral;
+    /// Colour strength (picture_saturation, percent; 100 as made). Live, SDR only.
+    std::atomic<int> picture_saturation{SpartanGraphics::PictureSaturationNeutral};
     /// HDR output's paper white and peak, in nits (SpartanGraphics::Hdr*; ini keys hdr_paper_white,
     /// hdr_peak). Live.
     std::atomic<int> hdr_paper_white{SpartanGraphics::HdrPaperWhiteDefault};
@@ -225,12 +256,15 @@ struct Values {
     std::atomic<int> frames_queued{1};
     /// Controller vibration strength in percent; 0 turns it off (runtime_pad.c). Live.
     std::atomic<int> vibration{100};
+    /// Light bar brightness in percent (DualShock 4 and DualSense); 0 turns it off (runtime_pad.c). Live.
+    std::atomic<int> light_bar_brightness{100};
     /// Menu confirmation button: 0 Cross confirms, Circle cancels (default); 1 Circle confirms, Cross cancels. Live.
     std::atomic<int> menu_confirm_swap{0};
     bool menu_confirm_swap_explicit{false};
     /// DualSense extras (src/dualsense.h), shown in the menu while a DualSense is connected.
     /// Live, except the speaker, which is taken when the game opens its audio ports at start.
-    std::atomic<bool> dualsense_triggers{true}, dualsense_hitflash{true}, dualsense_qte{true};
+    /// The trigger click starts off (#1376): a saved dualsense_triggers=1 keeps it on.
+    std::atomic<bool> dualsense_triggers{false}, dualsense_hitflash{true}, dualsense_qte{true};
     std::atomic<bool> dualsense_speaker{true}, dualsense_motion{true}, dualsense_gyroaim{true};
     /// The pad speaker's preamp gain, 0 to 7.
     std::atomic<int> dualsense_speaker_gain{4};
@@ -339,9 +373,14 @@ int EngineFpsNow();
 /// Present thread, every vblank: writes EngineFpsNow() into the game once the game has set its
 /// own rate (a frame rate patch applied), when they differ.
 void SyncEngineFps();
+/// fov_world = fov_shape x the player's fov_scale. On load, at every flip and when the hook reports.
+void SyncFov();
 /// R3 + R1 / L1, F9 + Right / Left: the next stop from EngineFpsChosen() toward `direction` (saved);
 /// 0 when this launch cannot change it.
 int StepEngineFps(int direction);
+/// F9 + Up / Down and the pause menu's Field of View row: fov_scale 5% toward `direction`, clamped
+/// and saved; live from the next flip (SyncFov). The new percent.
+int StepFov(int direction);
 /// F10 + 1 to 8 (#320): cheat `number` switched and saved, 1 to 7 the cheats and 8 Automatic QTE;
 /// 1 now on, 0 now off, -1 when this game build lacks it or the number is out of range.
 int ToggleCheat(int number);

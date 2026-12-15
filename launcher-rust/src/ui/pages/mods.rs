@@ -829,7 +829,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         folder(
             state.rtl,
             key,
-            &tr(lang, label),
+            text(tr(lang, label)).into(),
             &value,
             &default.display().to_string(),
             Some(open),

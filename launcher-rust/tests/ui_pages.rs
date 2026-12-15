@@ -50,6 +50,35 @@ fn graphics_rows_change_the_right_keys() {
 }
 
 #[test]
+fn the_game_gets_the_dump_version_for_the_overlay() {
+    // The port's own param.sfo has no APP_VER: the overlay's Game row reads the dump's from here.
+    let dir = tempfile::tempdir().unwrap();
+    let dump = dir.path().join("dump");
+    std::fs::create_dir_all(dump.join("sce_sys")).unwrap();
+    std::fs::write(dump.join("eboot.bin"), b"elf").unwrap();
+    std::fs::write(
+        dump.join("sce_sys").join("param.sfo"),
+        sfo(&[("TITLE_ID", "CUSA01623"), ("APP_VER", "01.02")]),
+    )
+    .unwrap();
+    let mut state = state(dir.path());
+    let env = |state: &spartanport_launcher::ui::app::State| {
+        game_environment(
+            state.store.app(),
+            &state.paths,
+            "en",
+            &indexmap::IndexMap::new(),
+            true,
+        )
+    };
+    assert!(!env(&state).contains_key("SPARTAN_GAME_VERSION"));
+    state
+        .store
+        .set("game_dir", serde_json::json!(dump.display().to_string()));
+    assert_eq!(env(&state)["SPARTAN_GAME_VERSION"], "01.02");
+}
+
+#[test]
 fn a_stored_string_zero_shows_checked_like_the_game_gets_it() {
     // Python truthiness: "0" is a non-empty string, so the game gets SPARTAN_HDR=1, and the box
     // shows what the game gets.
@@ -171,7 +200,7 @@ fn every_row_control_ends_on_the_same_right_edge() {
             tr("Monitor"),
             tr("VSync"),
             tr("Allow HDR output"),
-            format!("{}  ·  {}", tr("Anisotropic filtering"), tr("restart")),
+            format!("{}  \u{21bb}", tr("Anisotropic filtering")),
             tr("Show performance overlay"),
             tr("F12 in the game"),
         ];
@@ -206,7 +235,7 @@ fn a_drop_down_keeps_the_width_of_its_longest_option() {
     state.lang = "pt".into();
     state.gpus = gpu_rows(&ARC_LAPTOP);
     let tr = |english: &str| spartanport_launcher::core::i18n::tr("pt", english);
-    let restart = |english: &str| format!("{}  ·  {}", tr(english), tr("restart"));
+    let restart = |english: &str| format!("{}  \u{21bb}", tr(english));
     let rows = performance::rows(&state, "pt");
     let mut ui = settled(&mut state, Page::Performance, 1280.0, 800.0);
     // Mockup `.sel { font-size: 12.5px }` (R98).
@@ -239,6 +268,11 @@ fn a_drop_down_keeps_the_width_of_its_longest_option() {
             "{key}: {} wide, its longest option at {size} px needs {natural}",
             control.width,
         );
+        // A long note is the tooltip of the name (spec 3.3.0 item 9): nothing spans the row.
+        if widgets::row::detail(Some(hint.as_str())).is_some() {
+            assert!(ui.find(hint.as_str()).is_err(), "{key}: the long note is shown");
+            continue;
+        }
         let label = ui.find(name.as_str()).unwrap().bounds();
         let note = ui.find(hint.as_str()).unwrap().bounds();
         assert!((note.x - label.x).abs() < 0.5, "{key}: {note:?}, {label:?}");
@@ -258,7 +292,7 @@ fn the_multisampling_name_keeps_clear_of_its_drop_down() {
     state.lang = "pt".into();
     state.gpus = gpu_rows(&ARC_LAPTOP);
     let tr = |english: &str| spartanport_launcher::core::i18n::tr("pt", english);
-    let name = format!("{}  ·  {}", tr("Game multisampling"), tr("restart"));
+    let name = format!("{}  \u{21bb}", tr("Game multisampling"));
     let mut ui = settled(&mut state, Page::Performance, 1280.0, 800.0);
     let control = control(&mut ui, &name);
     let label = ui.find(name.as_str()).unwrap().bounds();
@@ -500,13 +534,10 @@ fn performance_page_offers_the_choice() {
     assert_eq!(state.store.text("no_msaa"), "");
     // The page shows the rows with their hints. The text inside a closed pick_list is not a
     // widget the simulator can find, so the options are checked through `rows` below.
+    // The long hint is the tooltip of the name (spec 3.3.0 item 9).
     page_has(
         &state,
-        &[
-            "Game multisampling  ·  restart",
-            performance::NO_MSAA_HINT,
-            "Graphics card  ·  restart",
-        ],
+        &["Game multisampling  \u{21bb}", "Graphics card  \u{21bb}"],
     );
     // iced_test cannot open a pick_list: the page builds its drop-downs from `rows`, so those
     // are what the page offers.
@@ -549,7 +580,7 @@ fn performance_page_offers_the_choice() {
     state.lang = "pt".into();
     let hint = spartanport_launcher::core::i18n::tr("pt", performance::NO_MSAA_HINT);
     assert_ne!(hint, performance::NO_MSAA_HINT);
-    page_has(&state, &["Multisampling do jogo  ·  reiniciar", &hint]);
+    page_has(&state, &["Multisampling do jogo  \u{21bb}"]);
     let boxes = performance::rows(&state, "pt")
         .into_iter()
         .find(|row| row.key == "no_msaa")
@@ -1017,6 +1048,62 @@ fn reset_asks_and_relocks() {
 }
 
 #[test]
+fn unlock_asks_and_marks_one_locked_trophy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_with_trophies(dir.path());
+    open(&mut state, Page::Trophies);
+    load_trophies(&mut state);
+    // The first card (most earned first) is trophy 1, locked: its button asks.
+    assert!(messages(&state, "Unlock")
+        .iter()
+        .any(|m| matches!(m, Message::Trophies(TrophiesMessage::Unlock(1)))));
+    let _ = app::update(&mut state, Message::Trophies(TrophiesMessage::Unlock(1)));
+    let asked = state.modal.clone().unwrap();
+    assert!(matches!(
+        &asked.kind,
+        ModalKind::YesNo {
+            yes: Message::Trophies(TrophiesMessage::UnlockConfirmed(1)),
+            no: Message::Modal(ModalMessage::Dismiss)
+        }
+    ));
+    let name = trophy_text("en", 1).0;
+    assert_eq!(
+        asked.text,
+        format!("Mark \"{name}\" as unlocked? A copy is kept as trophies.dat.bak.")
+    );
+
+    let dat = state.paths.user_dir("").join("trophies.dat");
+    let bak = dat.with_file_name("trophies.dat.bak");
+    let _ = app::update(
+        &mut state,
+        Message::Trophies(TrophiesMessage::UnlockConfirmed(1)),
+    );
+    assert!(state.modal.is_none());
+    // The write runs on its own thread: wait for the backup and the new bit.
+    for _ in 0..200 {
+        if bak.is_file() && std::fs::read(&dat).unwrap_or_default().first() == Some(&0b1011) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(std::fs::read(&bak).unwrap(), [0b1001, 0, 0, 0]);
+    load_trophies(&mut state);
+    assert_eq!(
+        state.trophies.unlocked.iter().copied().collect::<Vec<_>>(),
+        [0, 1, 3]
+    );
+    assert!(tall_has(&state, "3 of 35 unlocked"));
+
+    let _ = app::update(
+        &mut state,
+        Message::Trophies(TrophiesMessage::UnlockDone(Err("disk full".into()))),
+    );
+    let failed = state.modal.clone().unwrap();
+    assert!(matches!(failed.kind, ModalKind::Error));
+    assert_eq!(failed.text, "Could not unlock the trophy: disk full");
+}
+
+#[test]
 fn opening_the_page_and_the_buttons_start_a_load() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state(dir.path());
@@ -1369,7 +1456,7 @@ fn capture_takes_the_mouse_and_gives_up_in_time() {
     assert!(tall_has(&state, "Press a key or mouse (1)"));
     // While it waits, a click anywhere is only its input (the mouse subscription delivers it):
     // the button, the box or the tab under the cursor does not react.
-    for label in ["Reset keyboard & mouse to defaults", "Wheel Up", "Graphics"] {
+    for label in ["Reset keyboard & mouse to defaults", "Space", "Graphics"] {
         let sent = tall_messages(&state, label);
         assert!(
             sent.iter().all(|message| matches!(message, Message::Noop)),
@@ -2472,15 +2559,29 @@ fn performance_page_has_the_shader_cache_rows() {
     let mut state = state(dir.path());
     state.lang = "en".into();
     open(&mut state, Page::Performance);
+    // Spec 3.3.0 item 10: the first-line shader rows show, the rest wait under "More".
     page_has(
         &state,
         &[
-            "Reuse compiled shaders from disk  ·  restart",
-            "Prepare all shaders on first start  ·  restart",
-            "Read the shader cache into memory at start  ·  restart",
-            "Show shader notes in the corner  ·  restart",
+            "Prepare all shaders on first start  \u{21bb}",
             "Shader cache",
             "Delete shader cache",
+            "MORE SHADER OPTIONS",
+        ],
+    );
+    {
+        let mut ui = settled(&mut state, Page::Performance, 1280.0, 4000.0);
+        assert!(ui
+            .find("Show shader notes in the corner  \u{21bb}")
+            .is_err());
+    }
+    let _ = app::update(&mut state, Message::Fold(performance::SHADERS_FOLD));
+    page_has(
+        &state,
+        &[
+            "Reuse compiled shaders from disk  \u{21bb}",
+            "Read the shader cache into memory at start  \u{21bb}",
+            "Show shader notes in the corner  \u{21bb}",
         ],
     );
     assert!(state.store.flag("disk_shaders"));
@@ -2489,8 +2590,8 @@ fn performance_page_has_the_shader_cache_rows() {
     // The rows sit below the first screen: a tall window reaches them.
     let mut ui = settled(&mut state, Page::Performance, 1280.0, 4000.0);
     for label in [
-        "Reuse compiled shaders from disk  ·  restart",
-        "Show shader notes in the corner  ·  restart",
+        "Reuse compiled shaders from disk  \u{21bb}",
+        "Show shader notes in the corner  \u{21bb}",
         "Delete shader cache",
     ] {
         ui.click(label)
@@ -2508,7 +2609,7 @@ fn performance_page_has_the_shader_cache_rows() {
     page_has(
         &state,
         &[
-            "Reutilizar shaders compilados do disco  ·  reiniciar",
+            "Reutilizar shaders compilados do disco  \u{21bb}",
             "Apagar cache de shaders",
         ],
     );
@@ -2583,7 +2684,7 @@ fn effects_row_toggles_the_fire() {
     let mut state = state(dir.path());
     state.lang = "en".into();
     assert!(state.store.flag("launcher_effects"));
-    open(&mut state, Page::Advanced);
+    open(&mut state, Page::Launcher);
     click(&mut state, "Effects");
     assert_eq!(state.store.json("launcher_effects"), Some(&false.into()));
     assert!(!state.store.flag("launcher_effects"));
@@ -2617,7 +2718,7 @@ fn the_launcher_buttons_wrap_instead_of_squeezing() {
     // Portuguese has the longest labels of the row; 1280 × 800 gives the narrowest drawer. The row
     // of Windows (with Check for updates) on every system.
     state.lang = "pt".into();
-    open(&mut state, Page::Advanced);
+    open(&mut state, Page::Launcher);
     let _ = app::update(
         &mut state,
         Message::Tick(iced::time::Instant::now() + std::time::Duration::from_secs(1)),
@@ -2651,8 +2752,15 @@ fn the_files_buttons_share_one_row_at_its_end() {
             "spartanport.ini".to_string(),
             tr(lang, "Clear shader cache"),
         ];
-        let mut ui = settled(&mut state, Page::Advanced, 1280.0, 4000.0);
-        let scale = control(&mut ui, &tr(lang, "GUI Scale"));
+        let _ = app::update(
+            &mut state,
+            Message::Fold(spartanport_launcher::ui::pages::support::DIAGNOSTICS_FOLD),
+        );
+        let mut ui = settled(&mut state, Page::Support, 1280.0, 4000.0);
+        let scale = control(
+            &mut ui,
+            &tr(lang, "Frame statistics in the log (every 5 s)"),
+        );
         let files = control(&mut ui, advanced::FILES_ROW);
         let shown: Vec<iced::Rectangle> = labels
             .iter()
@@ -2679,9 +2787,14 @@ fn the_files_buttons_share_one_row_at_its_end() {
             (edge - row_edge).abs() < 0.5,
             "{lang}: {files:?} vs {scale:?}"
         );
-        // The last button pads its label by 10 to the box's end.
+        // The last button pads its label by 10 to the box's end, unless the row's long note
+        // put its tooltip mark there (spec 3.3.0 item 9).
         let last = shown[2];
-        if lang != "ar" {
+        let note = tr(
+            lang,
+            "If the game only shows a black screen, this usually helps.",
+        );
+        if lang != "ar" && widgets::row::detail(Some(note.as_str())).is_none() {
             assert!(
                 (last.x + last.width + 10.0 - edge).abs() < 0.5,
                 "{lang}: {last:?} vs {edge}"
@@ -2691,8 +2804,9 @@ fn the_files_buttons_share_one_row_at_its_end() {
 }
 
 #[test]
-fn diagnostics_is_a_plain_section_after_the_others() {
-    // R93: no fold; the Diagnostics heading and its rows are always shown, last on the page.
+fn diagnostics_is_a_closed_fold_after_the_others() {
+    // Spec 3.3.0 item 10: the Diagnostics heading is last on the Support page and its rows stay
+    // folded until the heading is clicked.
     let dir = tempfile::tempdir().unwrap();
     let mut state = state(dir.path());
     state.lang = "en".into();
@@ -2705,7 +2819,7 @@ fn diagnostics_is_a_plain_section_after_the_others() {
     ] {
         assert!(advanced::check_keys(&state).contains(&key), "{key}");
     }
-    open(&mut state, Page::Advanced);
+    open(&mut state, Page::Support);
     let _ = app::update(
         &mut state,
         Message::Tick(iced::time::Instant::now() + std::time::Duration::from_secs(1)),
@@ -2718,6 +2832,14 @@ fn diagnostics_is_a_plain_section_after_the_others() {
     let heading = ui.find("DIAGNOSTICS (FOR DEVELOPMENT)").unwrap().bounds();
     let files = ui.find("FILES").unwrap().bounds();
     assert!(heading.y > files.y, "{heading:?} before {files:?}");
+    assert!(ui.find("Frame statistics in the log (every 5 s)").is_err());
+    drop(ui);
+    click_tall(&mut state, "DIAGNOSTICS (FOR DEVELOPMENT)");
+    let mut ui = iced_test::simulator::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1280.0, 4000.0),
+        app::view(&state),
+    );
     for label in [
         "Frame statistics in the log (every 5 s)",
         "Vulkan validation layers (needs the Vulkan SDK; much slower)",
@@ -2728,6 +2850,75 @@ fn diagnostics_is_a_plain_section_after_the_others() {
     drop(ui);
     click_tall(&mut state, "Frame statistics in the log (every 5 s)");
     assert!(state.store.flag("frame_stats"));
+}
+
+#[test]
+fn the_support_log_filters_errors_and_warnings() {
+    use spartanport_launcher::ui::pages::log::{LogFilter, LogMessage};
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    state.lang = "en".into();
+    state
+        .log
+        .push_text("all fine\nSTOP: Error opening file\nWarning: slow disk\nnext line\n");
+    open(&mut state, Page::Support);
+    page_has(&state, &["All lines", "Errors", "Warnings"]);
+    let _ = app::update(
+        &mut state,
+        Message::Log(LogMessage::Filter(LogFilter::Errors)),
+    );
+    page_has(&state, &["STOP: Error opening file"]);
+    let _ = app::update(
+        &mut state,
+        Message::Log(LogMessage::Filter(LogFilter::Warnings)),
+    );
+    page_has(&state, &["Warning: slow disk"]);
+}
+
+#[test]
+fn the_support_report_row_opens_and_zips_the_logs() {
+    use spartanport_launcher::ui::pages::support;
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    state.lang = "en".into();
+    let user = state.paths.user_dir("");
+    open(&mut state, Page::Support);
+    page_has(&state, &["Export logs (zip)", "Open logs folder"]);
+    let mut ui = settled(&mut state, Page::Support, 1280.0, 4000.0);
+    ui.click("Open logs folder").unwrap();
+    let sent: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::OpenFolder(p) if *p == user)),
+        "{sent:?}"
+    );
+    // Only the logs go in, never the saves or the ini.
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("last_run.log"), "now").unwrap();
+    std::fs::write(user.join("previous_run.log"), "before").unwrap();
+    std::fs::write(user.join("spartanport.ini"), "x").unwrap();
+    let out = dir.path().join("logs.zip");
+    assert_eq!(support::export_logs(&user, &out).unwrap(), 2);
+    let zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+    let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().to_string()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["last_run.log", "previous_run.log"]);
+}
+
+#[test]
+fn the_trophies_page_opens_the_saves_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    state.lang = "en".into();
+    let user = state.paths.user_dir("");
+    let mut ui = settled(&mut state, Page::Trophies, 1280.0, 800.0);
+    ui.click("Open folder").unwrap();
+    let sent: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::OpenFolder(p) if *p == user)),
+        "{sent:?}"
+    );
 }
 
 #[test]
@@ -2820,7 +3011,7 @@ fn log_page_shows_buffer_lines_and_clears() {
     let mut state = state(dir.path());
     state.lang = "en".into();
     state.log.push_text("line one\nline two\n");
-    open(&mut state, Page::Log);
+    open(&mut state, Page::Support);
     let mut ui = iced_test::simulator::simulator(app::view(&state));
     // The body is one text widget, so it is found by its whole text.
     assert!(ui
@@ -2869,7 +3060,7 @@ fn a_red_hairline_separates_the_log_header_from_the_log() {
         "line one
 ",
     );
-    open(&mut state, Page::Log);
+    open(&mut state, Page::Support);
     let _ = app::update(
         &mut state,
         Message::Tick(iced::time::Instant::now() + std::time::Duration::from_secs(1)),
@@ -2900,7 +3091,7 @@ fn log_header_translates() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state(dir.path());
     state.lang = "pt".into();
-    open(&mut state, Page::Log);
+    open(&mut state, Page::Support);
     let mut ui = iced_test::simulator::simulator(app::view(&state));
     assert!(ui.find("6 000 linhas mantidas").is_ok());
 }
@@ -3351,7 +3542,7 @@ fn graphics_effects_toggle_motion_blur_and_depth_of_field() {
     let mut state = state(dir.path());
     open(&mut state, Page::Graphics);
     // Section titles are drawn in capitals.
-    page_has(&state, &["EFFECTS", "Motion blur", "Depth of field"]);
+    page_has(&state, &["IMAGE", "Motion blur", "Depth of field"]);
     // On by default, as in the game.
     assert_eq!(state.store.text("motion_blur"), "1");
     assert_eq!(state.store.text("depth_of_field"), "1");
@@ -3362,15 +3553,38 @@ fn graphics_effects_toggle_motion_blur_and_depth_of_field() {
 }
 
 #[test]
+fn graphics_offers_saturation_and_the_f7_hud_switch() {
+    // Spec 3.3.0 item 10: the game's own ini keys, the same the in-game menu writes.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    open(&mut state, Page::Graphics);
+    page_has(&state, &["Saturation (SDR)", "HUD", "Hide HUD (F7)"]);
+    assert_eq!(state.store.text("picture_saturation"), "100");
+    assert_eq!(state.store.text("hud_hidden"), "0");
+    click_tall(&mut state, "Hide HUD (F7)");
+    assert_eq!(state.store.text("hud_hidden"), "1");
+}
+
+#[test]
+fn graphics_offers_the_centred_hud_for_wide_screens() {
+    // Spec 3.3.0 part 3: the HUD in the 16:9 middle instead of the corners, read at start.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    open(&mut state, Page::Graphics);
+    let label = "Centered HUD (16:9)  \u{21bb}";
+    page_has(&state, &[label]);
+    assert_eq!(state.store.text("hud_centered"), "0");
+    click_tall(&mut state, label);
+    assert_eq!(state.store.text("hud_centered"), "1");
+}
+
+#[test]
 fn game_audio_offers_volume_and_speakers() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state(dir.path());
     open(&mut state, Page::Game);
     // Section titles are drawn in capitals.
-    page_has(
-        &state,
-        &["AUDIO", "Volume", "100 %", "Speakers  ·  restart"],
-    );
+    page_has(&state, &["AUDIO", "Volume", "100 %", "Speakers  \u{21bb}"]);
     assert_eq!(state.store.text("master_volume"), "100");
     assert_eq!(state.store.text("audio_channels"), "auto");
     let _ = app::update(
@@ -3386,7 +3600,7 @@ fn game_audio_offers_volume_and_speakers() {
     assert_eq!(state.store.text("audio_channels"), "7.1");
     // Portuguese reuses the legacy launcher's translations.
     state.lang = "pt".into();
-    page_has(&state, &["ÁUDIO", "Alto-falantes  ·  reiniciar"]);
+    page_has(&state, &["ÁUDIO", "Alto-falantes  \u{21bb}"]);
 }
 
 #[test]

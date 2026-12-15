@@ -46,6 +46,8 @@ int spartanportgpu_overlay_captures_input(void);
 void spartanportgpu_wait_while_paused(void);
 /* Controller vibration strength set in the menu, 0 (off) to 100 (the game's own). */
 int spartanportgpu_vibration_percent(void);
+/* Light bar brightness set in the menu, 0 (off) to 100 (the colour the game set). */
+int spartanportgpu_light_bar_percent(void);
 /* Menu confirm button: 0 Cross confirms, Circle cancels; 1 Circle confirms, Cross cancels. */
 int spartanportgpu_menu_confirm_swap(void);
 /* DualSense extras set in the menu (DS_TRIGGERS... of src/dualsense.h) and the speaker gain (0..7). */
@@ -82,6 +84,8 @@ void spartanportgpu_engine_fps_cap(int fps);
 /* For the log line of the next cap: the prompt kinds counting (SPARTAN_QTE_KIND_* bits, src/qte_hook.h)
  * and the prompt type (+0x10 of the QTE block) when the update counts, else -1. */
 void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type);
+/* The overlay or a QTE prompt is up: the hidden HUD shows meanwhile (src/hud_hook.h). */
+void spartanportgpu_hud_blocked(int blocked);
 /* The cap has been held 20 s: logged once, with the kinds still counting (a hook that also runs
  * outside prompts would keep the game at 60). */
 void spartanportgpu_engine_fps_cap_held(unsigned kinds);
@@ -100,6 +104,8 @@ int spartanportgpu_mouse_aim_style(void);
 int spartanportgpu_mouse_aim_sensitivity(void);
 /* Free camera (src/runtime_camera.c) on in the menu or the launcher; G and R3 switch it in play. */
 int spartanportgpu_free_camera(void);
+/* Title screen (1) or play (0), told by src/runtime_camera.c: the chosen FOV is for play only. */
+void spartanportgpu_fov_title(int title);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned spartanportgpu_symbol_count(void);
 /* Yields of threads waiting for guest memory copies (CPU report, #209). */

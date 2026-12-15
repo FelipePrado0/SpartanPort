@@ -28,12 +28,13 @@ inline constexpr std::array<int, 8> FpsLimits = {30, 60, 100, 120, 144, 180, 240
 /// Game patch suffixes ("Resolution Patch - <name>"); "native" is no resolution patch.
 /// The ones after 900p are the Ultrawide mod's sizes (#202) and the 16:10 and 4:3 ones, built in as beta
 /// (scripts/graphics_options.py).
-inline constexpr std::array<std::string_view, 26> Resolutions = {
+inline constexpr std::array<std::string_view, 29> Resolutions = {
     "native", "480p", "720p", "900p", "1440p", "1800p", "4K",
     "2560x1080", "3440x1440", "3840x1600", "5120x1440", "1920x1200", "2560x1600", "1280x800",
     "1440x900", "1360x768",
     "1280x960", "1440x1080", "1920x1440", "2048x1536", "2560x1920",
-    "5120x2160", "2880x1800", "5120x2880", "11520x2160", "8K"};
+    "5120x2160", "2880x1800", "5120x2880", "11520x2160", "8K",
+    "1080x1920", "1200x1920", "1080x1440"};
 /// The resolutions to choose from: the built-in ones, then those of the enabled mods' patch files
 /// (SPARTAN_EXTRA_RESOLUTIONS, ";"-separated sizes such as "3440x1440"; run.py sets it at every start).
 inline std::vector<std::string> ResolutionNames() {
@@ -145,9 +146,11 @@ inline float RcasAttenuation(int strength) {
 /// leaves the picture as the game made it, 2.40 is the TVs the game was made for. Contrast scales
 /// the encoded value around mid grey, in percent. Brightness sets the black level like a TV's
 /// Brightness, at 1/400 of the range per step: +50 lifts black to 12.5% of the range and -50 crushes
-/// the darkest 12.5% to black, while white stays white.
+/// the darkest 12.5% to black, while white stays white. Saturation blends each pixel with its own luma
+/// in percent: 0 is grey, 100 is as made, 200 doubles the colour.
 inline constexpr int PictureBrightnessMin = -50, PictureBrightnessMax = 50, PictureBrightnessNeutral = 0;
 inline constexpr int PictureContrastMin = 50, PictureContrastMax = 150, PictureContrastNeutral = 100;
+inline constexpr int PictureSaturationMin = 0, PictureSaturationMax = 200, PictureSaturationNeutral = 100;
 inline constexpr int PictureGammaMin = 180, PictureGammaMax = 280, PictureGammaNeutral = 220;
 /// An ini or environment gamma: hundredths ("240") or the plain value ("2.4"); empty is neutral.
 inline int ParsePictureGamma(std::string_view text) {
@@ -165,15 +168,32 @@ inline float PicturePower(int gamma) {
 inline float PictureContrast(int contrast) {
     return float(std::clamp(contrast, PictureContrastMin, PictureContrastMax)) / 100.0f;
 }
+inline float PictureSaturation(int saturation) {
+    return float(std::clamp(saturation, PictureSaturationMin, PictureSaturationMax)) / 100.0f;
+}
 inline float PictureBrightness(int brightness) {
     return float(std::clamp(brightness, PictureBrightnessMin, PictureBrightnessMax)) / 400.0f;
 }
-/// Whether the three controls leave the picture as the game made it. The post pass then skips
+/// Whether the four controls leave the picture as the game made it. The post pass then skips
 /// them, so the default picture is the same, bit for bit, as without the controls.
-inline bool PictureNeutral(int brightness, int contrast, int gamma) {
+inline bool PictureNeutral(int brightness, int contrast, int gamma, int saturation) {
     return PictureBrightness(brightness) == 0.0f && PictureContrast(contrast) == 1.0f &&
-           PicturePower(gamma) == 1.0f;
+           PicturePower(gamma) == 1.0f && PictureSaturation(saturation) == 1.0f;
 }
+
+/// The player's field of view, in percent of the world camera's tangent (ini key fov_scale), on top of
+/// the picture's own k (src/fov_hook.h). Live, at any render size; the HUD keeps its size. 100 is the
+/// game's own, 110 widens the view by 10% of its tangent. Below 100 the camera closes in on Kratos, so
+/// it only widens. 200 is safe: the hook scales the tangent, never the angle (no 180 degree pole), and
+/// the projection and culling extents follow it while the near plane stays the game's.
+inline constexpr int FovScaleMin = 100, FovScaleMax = 200, FovScaleNeutral = 100;
+inline float FovScale(int percent) {
+    return float(std::clamp(percent, FovScaleMin, FovScaleMax)) / 100.0f;
+}
+
+/// Size of the combat HUD, percent (ini key hud_scale; launcher-rust/src/runner/hud_layout.rs). The
+/// launcher places the HUD in its copy of R_UI.WAD at start, so a change applies on restart.
+inline constexpr int HudScaleMin = 50, HudScaleMax = 150, HudScaleNeutral = 100;
 
 /// HDR output (post_process.frag, pp.hdr 2), in nits. Live. Paper white is where the SDR picture's
 /// white is shown; the highlights above it are boosted up to 1.5 times and fitted under the peak,

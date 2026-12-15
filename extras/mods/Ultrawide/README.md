@@ -22,7 +22,8 @@ proportions and you see more to the sides.
 | 1360x768 | 16:9 | **Tested in game** (the shape of the original picture) |
 
 Every size but 1440x1080, 2048x1536 and 2560x1920 was tested in game. Thanks to the players who tested them in issue #180. Since 2.4.0 these sizes are
-built in (Render resolution); the mod is for older versions. If something looks wrong on your screen, please say
+built in (Render resolution); the mod is for older versions. Since 3.3.0 the mod no longer changes the world camera: the game widens it
+itself and the Field of view slider works with the mod, live. On 3.2.x or older use the Ultrawide.zip of that release. If something looks wrong on your screen, please say
 how it looks (resolution, and whether anything is cropped, stretched or missing at the edges) in an issue.
 
 ## How to install
@@ -101,7 +102,7 @@ lados.
 `Ultrawide-installer.zip` (anexado ao pull request #202), extraia, dê dois cliques no **`INSTALL.bat`**, cole
 a pasta do jogo, escolha a resolução no menu e inicie o jogo pelo **`Play SpartanPort.exe`** (não pelo
 launcher). Para desfazer: **`UNINSTALL.bat`**. Em **Render resolution** aparecem `3440x1440 (mod)` e os outros tamanhos (e no menu do jogo,
-tecla Insert). O **Engine frame rate** (60, 100, 120, 144, 180 ou 240) é uma escolha à parte e vale com qualquer resolução.
+tecla Insert). O **Engine frame rate** (60, 100, 120, 144, 180 ou 240) é uma escolha à parte e vale com qualquer resolução. Desde a 3.3.0 o mod não mexe mais na câmera do mundo: o próprio jogo a alarga e o Campo de visão funciona com o mod, ao vivo. Na 3.2.x ou anterior, use o Ultrawide.zip daquela versão.
 
 **As cutscenes continuam com bordas:** são vídeos 16:9 pré-renderizados, então tocam com barras pretas dos
 lados (em cima e embaixo no 16:10); as builds anteriores à de teste deixavam o último frame do jogo nessas

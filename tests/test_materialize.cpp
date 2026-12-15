@@ -71,11 +71,21 @@ static std::vector<u32> StandIn(std::span<const u32> code, const Manifest::Progr
     return {code[0], permutation.perm_idx};
 }
 
+// Binaries live in the store's shader pack (cache_storage.cpp), the rest in loose files.
 static bool Has(const fs::path& cache, const std::string& name) {
+    if (name.ends_with(".spv")) {
+        std::vector<u32> spv;
+        Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
+                                           name.substr(0, name.size() - 4), spv);
+        return !spv.empty();
+    }
     return fs::exists(cache / name);
 }
 
 static size_t Count(const fs::path& cache, std::string_view extension) {
+    if (extension == ".spv") {
+        return Storage::DataBase::Instance().ListBlobs(Storage::BlobType::ShaderBinary).size();
+    }
     size_t count = 0;
     for (const auto& entry : fs::directory_iterator(cache)) {
         count += entry.path().extension() == extension;

@@ -28,6 +28,8 @@
 #include "spartanport_actors.h"
 #include "spartanport_graphics.h"
 #include "spartanport_perf_stats.h"
+#include "spartanport_frame_stats.h"
+#include "spartanport_system_info.h"
 #include "spartanport_trophy_rarity.h"
 #include "spartanport_trophy_texts.h"
 #include "spartanport_trophy_toast.h"
@@ -163,6 +165,7 @@ float base_scale = 1.0f;
 // Present rate for the FPS counter.
 std::chrono::steady_clock::time_point last_present{};
 float frame_ms_avg = 0.0f;
+std::atomic<bool> report_wanted{false}; // "Copy report": the window thread copies it
 
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
@@ -422,24 +425,34 @@ void PictureRows(SpartanSettings::Values& s) {
     SliderRow("Contrast", s.picture_contrast, G::PictureContrastMin, G::PictureContrastMax, "%d%%",
               "Spreads or narrows the tones around mid grey. 100% is the game as made. Seen when this menu "
               "closes, or at once with Pause game off.");
+    // Native HDR draws from the unclipped float scene, where the SDR picture controls do not act.
+    ImGui::BeginDisabled(s.hdr_native_active.load());
+    SliderRow("Saturation", s.picture_saturation, G::PictureSaturationMin, G::PictureSaturationMax, "%d%%",
+              s.hdr_native_active.load()
+                  ? "Not used in native HDR: use the colour grading settings on the HDR page."
+                  : "Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this "
+                    "menu closes, or at once with Pause game off.");
+    ImGui::EndDisabled();
     PictureGammaRow(s.picture_gamma,
                     "The display gamma the picture is shaped for: 2.20 is a PC monitor and the game as made, 2.40 "
                     "the TVs the game was made for (darker mid tones). Seen when this menu closes, or at once "
                     "with Pause game off.");
 }
 
-// Brightness 0, contrast 100% and gamma 2.20 again; greyed out while they already are.
+// Brightness 0, contrast 100%, saturation 100% and gamma 2.20 again; greyed out while they already are.
 void PictureResetButton(SpartanSettings::Values& s) {
     namespace G = SpartanGraphics;
-    const bool neutral = G::PictureNeutral(s.picture_brightness, s.picture_contrast, s.picture_gamma);
+    const bool neutral = G::PictureNeutral(s.picture_brightness, s.picture_contrast, s.picture_gamma,
+                                         s.picture_saturation);
     if (neutral) ImGui::BeginDisabled();
     if (Button("Picture as made")) {
         Store(s.picture_brightness, G::PictureBrightnessNeutral, true);
         Store(s.picture_contrast, G::PictureContrastNeutral, true);
         Store(s.picture_gamma, G::PictureGammaNeutral, true);
+        Store(s.picture_saturation, G::PictureSaturationNeutral, true);
     }
     if (neutral) ImGui::EndDisabled();
-    Help("Brightness 0, contrast 100% and gamma 2.20: the picture exactly as the game draws it.");
+    Help("Brightness 0, contrast 100%, saturation 100% and gamma 2.20: the picture exactly as the game draws it.");
 }
 
 const char* UpscalerLabel(int upscaler) {
@@ -469,7 +482,39 @@ std::string OverlayText() {
     sample.frame_ms = frame_ms_avg;
     sample.upscaler = UpscalerLabel(s.upscaler);
     sample.game_fps = s.frame_generation != 0 ? s.fg_game_fps.load() : 0.0f;
+    const SpartanFrameStats::Summary recent = SpartanFrameStats::Recent();
+    sample.low1_fps = recent.low1_fps;
+    sample.low01_fps = recent.low01_fps;
+    sample.cpu_name = SpartanSystemInfo::Get().cpu;
     return P::Format(sample, items, s.overlay_layout == 0);
+}
+
+// What the System section and the report show: the start's reading (the output size is the game's
+// picture, as in last_run.log's header; the window is the Display row) with the live upscaler.
+SpartanSystemInfo::Info LiveSystemInfo() {
+    SpartanSystemInfo::Info info = SpartanSystemInfo::Get();
+    const char* upscaler = UpscalerLabel(SpartanSettings::Get().upscaler);
+    info.upscaler = *upscaler ? upscaler : "off";
+    return info;
+}
+
+// Window thread (SDL's clipboard): hardware, settings and the end of last_run.log, no user name.
+void CopyReport() {
+    std::string log;
+    const char* dir = std::getenv("SPARTAN_GPU_USER_DIR");
+    if (FILE* file = std::fopen((std::string(dir && dir[0] ? dir : "user") + "/last_run.log").c_str(), "rb")) {
+        std::fseek(file, 0, SEEK_END);
+        const long size = std::ftell(file);
+        const long start = std::max(0L, size - 16384L);
+        std::fseek(file, start, SEEK_SET);
+        log.resize(size_t(size - start));
+        log.resize(std::fread(log.data(), 1, log.size(), file));
+        std::fclose(file);
+    }
+    const std::string report = SpartanSystemInfo::Report(LiveSystemInfo(), SpartanSystemInfo::SettingsLine(), log, 60,
+                                                         SpartanSystemInfo::UserName());
+    ShowNotice(Tr(SDL_SetClipboardText(report.c_str()) ? "Report copied: paste it in your issue."
+                                                       : "The report could not be copied."));
 }
 
 constexpr const char* Unsupported = "Unavailable: game version or code signature mismatch.";
@@ -525,6 +570,8 @@ void GameTab() {
     if (BeginRows("##controller")) {
         SliderRow("Vibration", s.vibration, 0, 100, "%d%%",
                   "Strength of the controller's vibration. 0% turns it off.");
+        SliderRow("Light bar brightness", s.light_bar_brightness, 0, 100, "%d%%",
+                  "Brightness of the controller's light bar (DualShock 4 and DualSense). 0% turns it off.");
         static const char* const confirm_styles[] = {"Cross confirms, Circle cancels", "Circle confirms, Cross cancels"};
         ChoiceRow("Menu confirm button", s.menu_confirm_swap, confirm_styles, nullptr, 2,
                   "Which controller button confirms choices in save/load lists and confirmation dialogs.");
@@ -624,6 +671,9 @@ void GameTab() {
 
     Separator("HUD");
     if (BeginRows("##hud")) {
+        CheckRow("Hide HUD (F7)", s.hud_hidden,
+                 "Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a "
+                 "menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.");
         ImGui::BeginDisabled(!s.actor_watch_supported.load());
         CheckRow("Enemy health bar", s.enemy_health_bar,
                  s.actor_watch_supported.load() ? "A bar at the top for the last enemy hit." : Unsupported);
@@ -922,6 +972,18 @@ void ImageTab() {
                   "Sharper floors and walls seen at an angle. Little cost on most GPUs.");
         ImGui::EndTable();
     }
+    Separator("Camera");
+    if (BeginRows("##camera")) {
+        SliderRow("Field of view", s.fov_scale, G::FovScaleMin, G::FovScaleMax, "%d%%",
+                  "Widens or narrows the world's view at any render size, on the next frame. The HUD keeps its size. 100% is the game's own.");
+        ImGui::EndTable();
+    }
+    Separator("HUD (applied on restart)");
+    if (BeginRows("##hud")) {
+        SliderRow("HUD scale", s.hud_scale, G::HudScaleMin, G::HudScaleMax, "%d%%",
+                  "Size of the combat HUD and the button prompts, kept in the screen's corners. 100% is the game's own.");
+        ImGui::EndTable();
+    }
     DisabledText("F12 saves a screenshot to the user\\screenshots folder.");
     Separator("Information");
     if (BeginRows("##image_info")) {
@@ -999,7 +1061,8 @@ void PerformanceTab() {
             "1280 × 960 · 4:3", "1440 × 1080 · 4:3 (beta)", "1920 × 1440 · 4:3",
             "2048 × 1536 · 4:3 (beta)", "2560 × 1920 · 4:3 (beta)", "5120 × 2160 · 21:9",
             "2880 × 1800 · 16:10 (beta)", "5120 × 2880 · 16:9 (beta)", "11520 × 2160 · 48:9 (beta)",
-            "8K · 7680 × 4320 · 16:9 (beta)"};
+            "8K · 7680 × 4320 · 16:9 (beta)",
+            "1080 × 1920 · 9:16 (beta)", "1200 × 1920 · 5:8 (beta)", "1080 × 1440 · 3:4 (beta)"};
         static_assert(std::size(builtin_labels) == G::Resolutions.size());
         const std::vector<std::string> resolution_names = G::ResolutionNames();
         std::vector<const char*> resolution_labels;
@@ -1028,8 +1091,9 @@ void OverlayTab() {
     if (ImGui::BeginTable("##overlay_items", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableNextColumn();
         static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (name and use)", "CPU (game)",
-                                            "RAM (game / total)", "VRAM (used / available)"};
-        for (unsigned item = 0; item < 7; ++item) {
+                                            "RAM (game / total)", "VRAM (used / available)", "1% and 0.1% lows",
+                                            "CPU name"};
+        for (unsigned item = 0; item < 9; ++item) {
             const unsigned bit = 1u << item;
             bool on = (s.overlay_items & bit) != 0;
             if (ImGui::Checkbox(Tr(names[item]), &on)) {
@@ -1074,6 +1138,18 @@ void OverlayTab() {
         InfoRow("Shader cache", text);
         ImGui::EndTable();
     }
+    Separator("System");
+    if (BeginRows("##system")) {
+        for (const auto& [label, value] : SpartanSystemInfo::Rows(LiveSystemInfo(), Tr)) {
+            InfoRow(label, value.c_str());
+        }
+        ImGui::EndTable();
+    }
+    if (Button("Copy report")) {
+        report_wanted = true;
+    }
+    Help("Hardware, settings and the end of last_run.log, ready to paste in an issue. Your Windows user name is "
+         "left out.");
     // What the game's code lets the port reach in this game version (a version or region the hooks
     // do not recognise has fewer): not whether a feature is on, which each tab sets.
     Separator("Supported features");
@@ -1324,7 +1400,7 @@ void HealthDisplay() {
         }
         seen[i] = {slot[i].seq, now};
     }
-    if (!s.enemy_health_bar || !recent(1) || !SpartanActors::Valid(slot[1].health, slot[1].max_health)) {
+    if (!s.enemy_health_bar || s.HudHidden() || !recent(1) || !SpartanActors::Valid(slot[1].health, slot[1].max_health)) {
         return;
     }
     const float since = ms(now - seen[1].at);
@@ -3027,6 +3103,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count, 
     if (initialized) {
         return;
     }
+    SpartanSystemInfo::Collect(instance, hdr10_white_nits > 0.0f, UpscalerLabel(SpartanSettings::Get().upscaler));
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -3087,6 +3164,9 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count, 
 }
 
 void UpdateTextInput(SDL_Window* window) {
+    if (report_wanted.exchange(false)) {
+        CopyReport();
+    }
     bool want = false;
     {
         std::scoped_lock lock{imgui_mutex};
@@ -3217,6 +3297,14 @@ bool HandleEvent(const SDL_Event& event) {
             }
             return true;
         }
+        // Hold F9: Up widens the field of view 5%, Down narrows it, live (3.3.0 part 3).
+        if ((event.key.key == SDLK_UP || event.key.key == SDLK_DOWN) && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F9]) {
+            if (down) {
+                const int fov = SpartanSettings::StepFov(event.key.key == SDLK_UP ? 1 : -1);
+                ShowNotice(std::string(Tr("Field of view")) + ": " + std::to_string(fov) + "%");
+            }
+            return true;
+        }
         // Hold F10 and press 1 to 8: switches that cheat (#320). F10 and those keys never reach the game.
         if (event.key.key == SDLK_F10) {
             return true;
@@ -3240,6 +3328,16 @@ bool HandleEvent(const SDL_Event& event) {
         if (down && !event.key.repeat && capture_key && event.key.key == SDLK_F11) {
             Vulkan::FrameCapture::Request();
             return true;
+        }
+        if (event.key.key == SDLK_F7) {
+            if (down && !event.key.repeat && !is_open && !text_entry_active) {
+                auto& hud = SpartanSettings::Get().hud_hidden;
+                const bool hidden = !hud.load();
+                hud = hidden;
+                ShowNotice(Tr(hidden ? "HUD hidden (F7)" : "HUD shown"), 2000);
+                SpartanSettings::Save(); // the menu is closed here: nothing else would write it
+            }
+            return true; // F7 never reaches the game
         }
         if (down && !event.key.repeat && event.key.key == SDLK_F8 && !is_open && !text_entry_active && trophy_ready) {
             SetTrophyView(true); // the trophy list
@@ -3521,6 +3619,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (ms > 0.0f && ms < 1000.0f) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
     }
+    SpartanFrameStats::Note(ms);
     ConfirmRestart();
     if (!Visible()) {
         return;

@@ -1,4 +1,4 @@
-//! A folder setting (mockup `.folder`): its name, the path in an editable one-line field (the
+//! A folder setting (mockup `.folder`): its name (a text, or a text with its detail), the path in an editable one-line field (the
 //! Python's Entry, ruling R89), `Browse…` and `Open`. A long path scrolls inside the field. Typing
 //! sends the same message as a folder the dialog chose. `Open` opens the folder it is given (the
 //! setting, or the data folder's default for an empty one), made first when missing.
@@ -25,7 +25,7 @@ pub fn input_id(key: &str) -> Id {
 pub fn folder<'a>(
     rtl: bool,
     key: &str,
-    label: &str,
+    name: Element<'a, Message>,
     value: &str,
     empty_hint: &str,
     open: Option<PathBuf>,
@@ -48,17 +48,10 @@ pub fn folder<'a>(
     // Right to left the line is mirrored: the buttons first, the name against the right edge.
     let line = if rtl {
         // The text keeps its own alignment: an explicit one hides Arabic text in iced 0.14.
-        let name = container(text(label.to_string()))
-            .width(NAME_WIDTH)
-            .align_x(Right);
+        let name = container(name).width(NAME_WIDTH).align_x(Right);
         layout![open, browse, field, name]
     } else {
-        layout![
-            text(label.to_string()).width(NAME_WIDTH),
-            field,
-            browse,
-            open
-        ]
+        layout![container(name).width(NAME_WIDTH), field, browse, open]
     };
     container(line.spacing(GAP).align_y(Center))
         .padding([4, 0])
