@@ -800,7 +800,7 @@ fn a_copy_that_fails_midway_leaves_nothing_half_done() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&save, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&save, std::fs::Permissions::from_mode(0o000)).unwrap();
     }
     assert!(copy_old_saves(&port, &data).is_err());
     #[cfg(windows)]
@@ -863,7 +863,7 @@ impl Unlistable {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
         }
         Unlistable(dir.to_path_buf())
     }
