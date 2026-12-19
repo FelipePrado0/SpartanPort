@@ -741,7 +741,9 @@ Este projeto é um fork do port para Windows de Supermedo, que parte do original
   (branch `eltutz`). A renderização do jogo neste port depende das correções dele: a regravação
   de blends da GNM, o estado de profundidade e stencil e as correções de imagens que
   compartilham memória. cuesta4 também é coautor dos patches de resolução, correção de texturas,
-  120 FPS e pular vídeos (abaixo). Para jogar este jogo no shadPS4, este é o build indicado.
+  120 FPS e pular vídeos (abaixo). Para jogar este jogo no shadPS4, este é o build indicado. O
+  layout do HUD nas bordas em telas largas é adaptado do
+  [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked) de cuesta4.
 - **Equipe do shadPS4**: o núcleo de vídeo do [shadPS4](https://github.com/shadps4-emu/shadPS4),
   que faz toda a tradução de GPU e shaders para Vulkan neste port.
 - **[WilkPrintes](https://github.com/WilkPrintes)**: criou o design e o

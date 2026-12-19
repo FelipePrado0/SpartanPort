@@ -749,7 +749,8 @@ deadinside28:
   (rama `eltutz`). El renderizado del juego en este port depende de sus correcciones: la reescritura
   del blend GNM, el estado de depth/stencil y el aliasing de imágenes. cuesta4 también es coautor de
   los parches de resolución, corrección de texturas, 120 FPS y saltar videos (abajo). Si jugás en
-  shadPS4, esta es la build a usar para este juego.
+  shadPS4, esta es la build a usar para este juego. El layout del HUD en los bordes en pantallas
+  anchas está adaptado de su [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked).
 - **Equipo de shadPS4**: el video core de [shadPS4](https://github.com/shadps4-emu/shadPS4), que
   hace toda la traducción de GPU y shaders a Vulkan en este port.
 - **[WilkPrintes](https://github.com/WilkPrintes)**: diseñó y construyó el
