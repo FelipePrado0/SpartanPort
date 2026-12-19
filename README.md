@@ -733,7 +733,8 @@ This project is a fork of Supermedo's Windows port, which builds on deadinside28
   (branch `eltutz`). The game's rendering in this port depends on its fixes: the GNM blend
   rewrite, depth/stencil state and image aliasing. cuesta4 is also a co-author of the
   resolution, texture fix, 120 FPS and skip videos patches (below). If you play on shadPS4,
-  this is the build to use for this game.
+  this is the build to use for this game. The ultrawide HUD edge layout is adapted from cuesta4's
+  [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked).
 - **shadPS4 team**: the [shadPS4](https://github.com/shadps4-emu/shadPS4) video core, which does
   all the GPU and shader translation to Vulkan in this port.
 - **[WilkPrintes](https://github.com/WilkPrintes)**: designed and built the

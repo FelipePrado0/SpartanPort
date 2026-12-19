@@ -69,7 +69,8 @@ What you get:
   centred), and the pause, options and Power Up backgrounds and the HUD's fades reach the sides. The
   launcher moves them in its copy of `R_UI.WAD`, by record name and original value
   (`launcher-rust/src/runner/hud_layout.rs`; the Log says `HUD layout: 79/79 anchors, ...`); a WAD where
-  anything does not match is left as the game's. The menus themselves stay 16:9 in the middle (the top and
+  anything does not match is left as the game's. The layout is adapted from cuesta4's
+  [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked) (`src/patches/display_hooks.cpp`). The menus themselves stay 16:9 in the middle (the top and
   bottom at 16:10).
 - At 32:9 the field of view is multiplied by 2 horizontally. It is rectilinear, so objects at the very
   edges look stretched, as in any game with a very wide field of view.

@@ -9,6 +9,10 @@
 //! screen-sized quads (fades, pause and Power Up darkening) widen to the frame. Everything is found by
 //! its record or mesh name plus its original value, so another version of the game, or an already
 //! patched copy, is left alone and counted.
+//!
+//! The edge layout (anchors, their original values, the paired prompts' joints, the screen quads and
+//! the edge flashes) is adapted from cuesta4's GOW3rehooked, `src/patches/display_hooks.cpp`
+//! (https://github.com/cuesta4/GOW3rehooked), GPL-2.0-or-later.
 
 /// The HUD's half width at 16:9, in its camera's units.
 const HALF_WIDTH: f32 = 16.0;
