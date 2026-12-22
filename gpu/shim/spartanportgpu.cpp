@@ -403,7 +403,7 @@ extern "C" unsigned spartanportgpu_dualsense_features(int* speaker_gain) {
 }
 
 extern "C" void spartanportgpu_movie_picture(void) {
-    Vulkan::MovieBars::Cutscenes().NotePicture(Vulkan::MovieBars::NowMs());
+    Vulkan::MovieBars::Cutscenes().NoteDecoded(Vulkan::MovieBars::NowMs());
 }
 
 extern "C" int spartanportgpu_mouse_prompt_distance(void) {

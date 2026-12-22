@@ -74,7 +74,7 @@ Changing any of these is a value the passes read; nothing is recompiled, so no s
    not apply with Native HDR.
 
 5. **The prerendered videos** (`hdr_video.comp`, `SceneTargets::VideoFrame`). The game converts each video
-   frame from YUV to a 1920x1080 RGBA8 image (program `c4ac8e54`) and stretches it over the scene with a
+   frame from YUV to a 1920x1080 RGBA8 image (program `c4ac8e54`, `018bd0c8b46e8e4a` in the 1.02 update) and stretches it over the scene with a
    general textured-quad shader. The rasterizer tags the conversion's target; when a video option is on,
    a draw that samples a tagged image samples this pass's output instead: the frame filtered to the size
    the quad draws into (Lanczos-2 clamped to the nearest 2x2 texels, or FSR 1 EASU, both on the encoded

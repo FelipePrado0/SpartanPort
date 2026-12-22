@@ -877,7 +877,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb ||
         display_encoded; // spartanport: native HDR's float targets hold sRGB-encoded values
     // spartanport: black bars around a cutscene when the render resolution is not 16:9 (movie_bars.h).
-    pp_settings.picture = MovieBars::Cutscenes().Bars(image_size.width, image_size.height,
+    pp_settings.picture = MovieBars::Cutscenes().Flip(image_size.width, image_size.height,
                                                       MovieBars::NowMs());
     // spartanport: the player's brightness, contrast, gamma and saturation, read once for the real and the
     // generated frame. Neutral values skip the adjustment in the shader.

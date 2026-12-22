@@ -54,9 +54,14 @@ inline constexpr uint64_t GradeLutProgram = 0xa8c2265fd27a6203ull;
 inline constexpr uint64_t FrameCopyProgram = 0x6d2dc8a47f6d9c23ull;
 /// The prerendered videos: the game's YUV to RGB conversion (its target is the video frame, a 1920x1080
 /// RGBA8 image that a general textured-quad shader then stretches over the scene).
-inline constexpr uint64_t VideoConvertProgram = 0x00000000c4ac8e54ull;
+/// The same code has another hash in the game's update (1.02): every program of the eboot has.
+[[nodiscard]] constexpr bool IsVideoConvert(uint64_t pgm_hash) {
+    return pgm_hash == 0x00000000c4ac8e54ull || pgm_hash == 0x018bd0c8b46e8e4aull;
+}
 /// The rasterizer tags the conversion's target; a draw that samples a tagged image shows the video.
 void TagVideoFrame(uint64_t address);
+/// Another program draws into the image: it no longer holds the video.
+void UntagVideoFrame(uint64_t address);
 [[nodiscard]] bool IsVideoFrame(uint64_t address);
 
 /// The program whose resources the rasterizer binds on this thread (fragment or compute), for the float

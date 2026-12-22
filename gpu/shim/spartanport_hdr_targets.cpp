@@ -142,7 +142,19 @@ void TagVideoFrame(uint64_t address) {
     }
     const uint32_t slot = video_next.fetch_add(1, std::memory_order_relaxed) % video_frames.size();
     video_frames[slot].store(address, std::memory_order_relaxed);
-    std::printf("HDR: video frame image %#llx\n", static_cast<unsigned long long>(address));
+    char line[64];
+    std::snprintf(line, sizeof(line), "HDR: video frame image %#llx", static_cast<unsigned long long>(address));
+    LogOnce(address, line, 0);
+}
+
+void UntagVideoFrame(uint64_t address) {
+    if (!IsVideoFrame(address)) {
+        return;
+    }
+    for (auto& slot : video_frames) {
+        uint64_t tagged = address;
+        slot.compare_exchange_strong(tagged, 0, std::memory_order_relaxed);
+    }
 }
 
 bool IsVideoFrame(uint64_t address) {

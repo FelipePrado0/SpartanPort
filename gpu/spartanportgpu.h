@@ -89,8 +89,8 @@ void spartanportgpu_hud_blocked(int blocked);
 /* The cap has been held 20 s: logged once, with the kinds still counting (a hook that also runs
  * outside prompts would keep the game at 60). */
 void spartanportgpu_engine_fps_cap_held(unsigned kinds);
-/* The video decoder handed the game a picture: a cutscene is on screen (the presenter draws
- * black bars outside its 16:9 picture when the render resolution is not 16:9). */
+/* The video decoder handed the game a picture: a cutscene is on screen or about to be (the presenter
+ * draws black bars outside its 16:9 picture when the render resolution is not 16:9, movie_bars.h). */
 void spartanportgpu_movie_picture(void);
 /* Mouse movement in px that counts as one step of a stick prompt, set in the menu. */
 int spartanportgpu_mouse_prompt_distance(void);

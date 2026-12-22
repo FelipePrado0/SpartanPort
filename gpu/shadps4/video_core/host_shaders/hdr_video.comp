@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // spartanport: the prerendered videos (docs/HDR.md, SceneTargets::VideoFrame). The game decodes a video
-// frame, converts it to a 1920x1080 RGBA8 image (program c4ac8e54) and stretches that image over the
+// frame, converts it to a 1920x1080 RGBA8 image (SpartanHdr::IsVideoConvert) and stretches that image over the
 // scene with a general textured-quad shader. When a video option is on, that quad samples this pass's
 // output instead of the frame:
 //   upscaling 0: the frame at its own size, as the game's bilinear stretch would read it;

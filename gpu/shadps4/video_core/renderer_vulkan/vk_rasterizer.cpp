@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <xxhash.h>
+#include "video_core/renderer_vulkan/movie_bars.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "spartanport_depth_of_field.h"
 #include "spartanport_hdr_targets.h"
@@ -2450,8 +2451,10 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         const auto& target = texture_cache.GetImage(cb_descs[0].first);
         // A depth-only pipeline has no fragment stage (null).
         const auto* ps_video = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
-        if (ps_video && ps_video->pgm_hash == SpartanHdr::VideoConvertProgram) {
+        if (ps_video && SpartanHdr::IsVideoConvert(ps_video->pgm_hash)) {
             SpartanHdr::TagVideoFrame(target.info.guest_address);
+        } else if (ps_video) {
+            SpartanHdr::UntagVideoFrame(target.info.guest_address);
         }
         video_target_size = vk::Extent2D{target.info.size.width, target.info.size.height};
     }
@@ -3477,7 +3480,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             // scene target this draw renders into is read from a snapshot of its proxy.
             // spartanport: the prerendered video frame, filtered and expanded as the video options say.
             if (video_target_size.width && !is_storage && !binding.is_target && !binding.force_general &&
-                SpartanHdr::IsVideoFrame(image.info.guest_address)) {
+                image.usage.render_target && SpartanHdr::IsVideoFrame(image.info.guest_address)) {
+                MovieBars::Cutscenes().NoteDrawn(); // black bars around it (movie_bars.h)
+                set_ok = false; // a memoized set would not come here again
                 const auto& hs = SpartanSettings::Get().hdr_values;
                 SceneTargets::VideoPassSettings video{};
                 video.upscaling = u32(std::lround(hs[SpartanHdrSettings::VideoUpscaling]));
@@ -3490,7 +3495,6 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                         scene_targets->VideoFrame(image_id, desc.view_info, video_target_size, video)) {
                     image.usage.texture = 1u;
                     image_infos.emplace_back(VK_NULL_HANDLE, frame->view, frame->layout);
-                    set_ok = false; // made anew for each draw: never memoized
                     continue;
                 }
             }
