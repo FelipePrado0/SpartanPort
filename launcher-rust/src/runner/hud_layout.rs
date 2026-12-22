@@ -6,7 +6,11 @@
 //! its size, but its pieces stay in the 16:9 middle. Here each edge piece (meters, weapon icons, orb,
 //! god and hit counters, tutorial box, the side and paired button prompts and the lights that shade
 //! them) moves away from the centre by 16 (k - 1), keeping its 16:9 distance from the edge, and the
-//! screen-sized quads (fades, pause and Power Up darkening) widen to the frame. Everything is found by
+//! screen-sized quads (fades, pause and Power Up darkening) widen to the frame. Sizes taller than 16:9
+//! (16:10, 4:3) keep the 2D cameras' width, so their view reaches past the HUD at the top and
+//! bottom, ky = (16/9) / aspect times as high: there the screen quads and the side prompts' edge
+//! flashes stretch up and down by ky, and the pieces near the top or bottom move out by 9 (ky - 1),
+//! keeping their 16:9 distance from that edge. Everything is found by
 //! its record or mesh name plus its original value, so another version of the game, or an already
 //! patched copy, is left alone and counted.
 //!
@@ -33,6 +37,8 @@ const NEAR_EDGE_Y: f32 = 3.0;
 pub struct Layout {
     /// How much wider than 16:9 the picture is (1 at 16:9 and narrower).
     k: f32,
+    /// How much taller than 16:9 the picture is (1 at 16:9 and wider).
+    ky: f32,
     /// HUD scale, percent.
     percent: u32,
     /// The HUD stays in the 16:9 middle (`hud_centered`); the screen-wide fades still widen.
@@ -51,16 +57,17 @@ fn scale_of(percent: u32) -> f32 {
 
 impl Layout {
     /// The layout of a `width` x `height` picture with the HUD at `percent` (clamped to 50 to 150);
-    /// 16:9 and narrower keep the game's layout, as do sizes within 1% of 16:9 (the even render sizes
-    /// of the upscalers), unless the scale changes.
+    /// 16:9 keeps the game's layout, as do sizes within 1% of 16:9 (the even render sizes of the
+    /// upscalers), unless the scale changes. Taller sizes only stretch the screen quads.
     pub fn new(width: u32, height: u32, percent: u32) -> Self {
-        let k = if height == 0 {
+        let k = if width == 0 || height == 0 {
             1.0
         } else {
             (width as f32 / height as f32) / (16.0 / 9.0)
         };
         Self {
             k: if k > 1.01 { k } else { 1.0 },
+            ky: if k < 1.0 / 1.01 { 1.0 / k } else { 1.0 },
             percent: percent.clamp(SCALE_MIN, SCALE_MAX),
             centred: false,
         }
@@ -70,13 +77,14 @@ impl Layout {
     pub fn neutral() -> Self {
         Self {
             k: 1.0,
+            ky: 1.0,
             percent: SCALE_NEUTRAL,
             centred: false,
         }
     }
 
     pub fn is_neutral(&self) -> bool {
-        self.k == 1.0 && self.percent == SCALE_NEUTRAL
+        self.k == 1.0 && self.ky == 1.0 && self.percent == SCALE_NEUTRAL
     }
 
     fn scale(&self) -> f32 {
@@ -111,9 +119,22 @@ impl Layout {
         }
     }
 
-    /// How far the pieces near the top and bottom move out, in the camera's units.
+    /// How far the pieces near the top and bottom move out, in the camera's units: to a taller
+    /// frame's edges (unless centred, which keeps the HUD in the 16:9 middle) and by the HUD scale.
     pub fn dy(&self) -> f32 {
-        HALF_HEIGHT / self.scale() - HALF_HEIGHT
+        let ky = if self.centred { 1.0 } else { self.ky };
+        HALF_HEIGHT * ky / self.scale() - HALF_HEIGHT
+    }
+
+    /// How much the side prompts' edge flashes, authored 18 high, grow to reach the top and bottom
+    /// of the combat HUD camera's view in a frame taller than 16:9: its ky, over the HUD scale.
+    /// 1 at 16:9 and wider, where they stay as the game has them.
+    fn flash_y(&self) -> f32 {
+        if self.ky == 1.0 {
+            1.0
+        } else {
+            self.ky / self.scale()
+        }
     }
 
     /// The width bits of the combat HUD's camera, marked for F7.
@@ -121,20 +142,32 @@ impl Layout {
         combat_mark(self.percent)
     }
 
-    /// Wider than 16:9: the title screen's copy of `SHELL.WAD` is needed.
+    /// Wider or taller than 16:9: the title screen's copy of `SHELL.WAD` is needed.
     pub fn wide(&self) -> bool {
-        self.k != 1.0
+        self.k != 1.0 || self.ky != 1.0
     }
 
     /// What the title screen's copy records: only the picture's shape moves it.
     pub fn title_key(&self) -> String {
-        format!("title k {:.4}", self.k)
+        if self.ky != 1.0 {
+            format!("title ky {:.4}", self.ky)
+        } else {
+            format!("title k {:.4}", self.k)
+        }
     }
 
     /// What the copy's stamp records, so a new size or scale rebuilds it.
     pub fn key(&self) -> String {
         let centred = if self.centred { " centred" } else { "" };
-        format!("hud k {:.4} scale {}%{centred}", self.k, self.percent)
+        let taller = if self.ky != 1.0 {
+            format!(" ky {:.4}", self.ky)
+        } else {
+            String::new()
+        };
+        format!(
+            "hud k {:.4}{taller} scale {}%{centred}",
+            self.k, self.percent
+        )
     }
 }
 
@@ -339,14 +372,14 @@ struct Quad {
 #[derive(Clone, Copy, PartialEq)]
 enum QuadKind {
     /// The combat HUD camera's: both axes checked; fitted to that camera's whole view (wider past
-    /// 16:9, and with the HUD scale both ways).
+    /// 16:9, taller below it, and with the HUD scale both ways).
     Fade,
-    /// Both axes checked; widened about its centre.
+    /// Both axes checked; widened (or made taller) about its centre.
     Backdrop,
     /// x checked only; widened with its texture repeating further when tiled.
     Strip { tiled: bool },
     /// The Power Up popup's darkening, in a 3D view: its corners are `half_width`/`half_height` x
-    /// bits and y bits pairs (left, right, bottom, top); widened about its centre.
+    /// bits and y bits pairs (left, right, bottom, top); widened (or made taller) about its centre.
     View {
         left: u32,
         right: u32,
@@ -463,9 +496,13 @@ const QUADS: [Quad; 11] = [
 /// x = +-16.2 at z = -0.2 in their meshes: their outer vertices follow the edges.
 const FLASH_X: u32 = 0x4181_999a;
 const FLASH_Z: u32 = 0xbe4c_cc00;
+/// The side edge flashes (gopb_squarebg, gopb_circlebg, their records at y = 0) span y = +-9 at the
+/// same z: their top and bottom vertices follow the top and bottom of the view.
+const SIDE_FLASH_Y: u32 = 0x4110_0000;
 
 /// Centred prompts near the top or bottom edge: record name and its y (record + 0xa0, float bits).
-/// Only a HUD scale moves them, up or down by their sign, keeping their distance from that edge.
+/// Only a HUD scale or a frame taller than 16:9 moves them, up or down by their sign, keeping their
+/// distance from that edge.
 const CENTRED: [(&str, u32); 37] = [
     ("gopb_trianglebg", 0x40ec_0000),
     ("gopb_trianglebtn", 0x40ec_0000),
@@ -600,7 +637,7 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
             .map(|record| record + offset)
             .find(|&f| get(data, f) == Some(original))
     };
-    // A piece near the top or bottom edge keeps its distance from it (HUD scale).
+    // A piece near the top or bottom edge keeps its distance from it (HUD scale, taller frame).
     let lift = |data: &mut [u8], y_at: usize| {
         let y = f32::from_bits(get(data, y_at).unwrap_or(0));
         if y.abs() >= NEAR_EDGE_Y {
@@ -669,14 +706,21 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
         }
     }
     report.quads.0 = fit_quads(data, &QUADS, &found, layout);
+    let flash_y = layout.flash_y();
     let mut i = 0;
     while i + 12 <= data.len() {
-        if get(data, i).is_some_and(|x| x & 0x7fff_ffff == FLASH_X)
-            && get(data, i + 8) == Some(FLASH_Z)
-        {
-            let x = f32::from_bits(get(data, i).unwrap_or(0));
-            set(data, i, x + x.signum() * flash_dx);
-            report.flash_vertices += 1;
+        if get(data, i + 8) == Some(FLASH_Z) {
+            if get(data, i).is_some_and(|x| x & 0x7fff_ffff == FLASH_X) {
+                let x = f32::from_bits(get(data, i).unwrap_or(0));
+                set(data, i, x + x.signum() * flash_dx);
+                report.flash_vertices += 1;
+            } else if flash_y != 1.0
+                && get(data, i + 4).is_some_and(|y| y & 0x7fff_ffff == SIDE_FLASH_Y)
+            {
+                let y = f32::from_bits(get(data, i + 4).unwrap_or(0));
+                set(data, i + 4, y * flash_y);
+                report.flash_vertices += 1;
+            }
         }
         i += 4;
     }
@@ -688,9 +732,11 @@ pub const TITLE_WAD: &str = "EXEC/WAD/PS4_LE/SHELL.WAD";
 
 /// The title screen's screen-sized quads in `SHELL.WAD`, 32.08 by 18.05 (a little past the 2D
 /// camera's 32 by 18): the darkening over the 3D scene (`UIForegroundAG`, textured), the fade to
-/// black (`UIBlackFrameAG`) and the costume menu's backdrop. They widen to the frame like the pause
-/// menu's; the HUD scale never reaches the title.
-const TITLE_QUADS: [Quad; 3] = [
+/// black (`UIBlackFrameAG`) and the costume menu's backdrop; and the lightning flashes over the scene
+/// (`UILightningAG`, an additive and a subtractive quad 17.25 by 9.70 that its joint `zjlightning`
+/// scales by 1.86 to the same size, about the screen's centre). They widen to the frame like the
+/// pause menu's; the HUD scale never reaches the title.
+const TITLE_QUADS: [Quad; 4] = [
     Quad {
         mesh: "MG_3a17dc07_0",
         centre: 400.0,
@@ -715,10 +761,21 @@ const TITLE_QUADS: [Quad; 3] = [
         depth: bits(-1.0),
         kind: QuadKind::Backdrop,
     },
+    Quad {
+        mesh: "MG_559eb56e_0",
+        centre: 0.0,
+        half_width: 0x4109_fe02,
+        half_height: 0x409b_3dc2,
+        depth: bits(0.0),
+        kind: QuadKind::Backdrop,
+    },
 ];
 
-/// Widens the title screen's darkening and fades of `data` (a whole `SHELL.WAD`) past 16:9:
-/// (quads found, expected); nothing changes at 16:9 and narrower.
+/// How many screen quads the title screen has.
+pub const TITLE_QUAD_COUNT: usize = TITLE_QUADS.len();
+
+/// Fits the title screen's darkening and fades of `data` (a whole `SHELL.WAD`) to a frame wider or
+/// taller than 16:9: (quads found, expected); nothing changes at 16:9.
 pub fn apply_title(data: &mut [u8], layout: &Layout) -> (usize, usize) {
     if !layout.wide() {
         return (0, TITLE_QUADS.len());
@@ -798,10 +855,16 @@ fn fit(data: &mut [u8], at: usize, quad: &Quad, layout: &Layout) -> bool {
         QuadKind::View { left, right, .. } => (f32::from_bits(left) + f32::from_bits(right)) / 2.0,
         _ => quad.centre,
     };
+    let middle = match quad.kind {
+        QuadKind::View { bottom, top, .. } => (f32::from_bits(bottom) + f32::from_bits(top)) / 2.0,
+        _ => 0.0,
+    };
     // The combat HUD's camera follows the HUD scale both ways; the pause and 3D ones only the frame.
+    // Strips are bands across the screen: only their width follows it.
     let (k, ky) = match quad.kind {
-        QuadKind::Fade => (layout.combat_x(), 1.0 / layout.scale()),
-        _ => (layout.k, 1.0),
+        QuadKind::Fade => (layout.combat_x(), layout.ky / layout.scale()),
+        QuadKind::Strip { .. } => (layout.k, 1.0),
+        _ => (layout.k, layout.ky),
     };
     if let QuadKind::Strip { tiled: true } = quad.kind {
         let uv = at + 4 * VERTEX;
@@ -824,7 +887,7 @@ fn fit(data: &mut [u8], at: usize, quad: &Quad, layout: &Layout) -> bool {
         set(data, at + i * VERTEX, centre + (x - centre) * k);
         if ky != 1.0 {
             let y = f32::from_bits(get(data, at + i * VERTEX + 4).unwrap_or(0));
-            set(data, at + i * VERTEX + 4, y * ky);
+            set(data, at + i * VERTEX + 4, middle + (y - middle) * ky);
         }
     }
     true
@@ -861,17 +924,37 @@ mod tests {
         out
     }
 
+    /// The title's lightning quad, in its joint's space.
+    fn lightning() -> [(f32, f32, f32); 4] {
+        let (w, h) = (f32::from_bits(0x4109_fe02), f32::from_bits(0x409b_3dc2));
+        [(-w, -h, 0.0), (w, h, 0.0), (w, -h, 0.0), (-w, h, 0.0)]
+    }
+
     fn x_at(data: &[u8], name: &str, offset: usize) -> f32 {
         let at = find_names(data, &[name])[name][0];
         f32::from_bits(get(data, at + offset).unwrap())
     }
 
     #[test]
-    fn only_sizes_wider_than_16_9_move_the_hud() {
+    fn sizes_other_than_16_9_move_the_hud_to_their_edges() {
         assert!(Layout::new(1920, 1080, 100).is_neutral());
-        assert!(Layout::new(1904, 1072, 100).is_neutral()); // an upscaler's even 16:9
-        assert!(Layout::new(1280, 960, 100).is_neutral());
-        assert!(Layout::new(1080, 1920, 100).is_neutral());
+        // An upscaler's even 16:9, and the built-in 1360x768.
+        assert!(Layout::new(1904, 1072, 100).is_neutral());
+        assert!(Layout::new(1360, 768, 100).is_neutral());
+        // Taller sizes: nothing moves sideways; the pieces near the top and bottom move out to the
+        // taller view's edges, unless the HUD is kept in the 16:9 middle.
+        for (w, h, dy) in [
+            (1280, 800, 1.0),
+            (1280, 960, 3.0),
+            (1080, 1920, 9.0 * 256.0 / 81.0 - 9.0),
+        ] {
+            let layout = Layout::new(w, h, 100);
+            assert!(!layout.is_neutral() && layout.wide());
+            assert!(layout.dx() == 0.0 && layout.anchor_dx() == 0.0);
+            assert!((layout.dy() - dy).abs() < 1e-4, "{w}x{h}: {}", layout.dy());
+            assert_eq!(layout.centred(true).dy(), 0.0);
+        }
+        assert!((Layout::new(1280, 800, 50).dy() - 11.0).abs() < 1e-4);
         assert!((Layout::new(2560, 1080, 100).dx() - 16.0 / 3.0).abs() < 1e-4);
         assert!((Layout::new(3440, 1440, 100).dx() - (9.0 * 3440.0 / 1440.0 - 16.0)).abs() < 1e-4);
         assert!((Layout::new(5120, 1440, 100).dx() - 16.0).abs() < 1e-4);
@@ -988,6 +1071,96 @@ mod tests {
     }
 
     #[test]
+    fn screen_quads_grow_taller_below_16_9_and_strips_keep_their_height() {
+        let full = [
+            (-16.0, 9.0, 0.0),
+            (16.0, -9.0, 0.0),
+            (16.0, 9.0, 0.0),
+            (-16.0, -9.0, 0.0),
+        ];
+        let view = [
+            (
+                f32::from_bits(0xc3e1_2a0f),
+                f32::from_bits(0x3f1e_9a04),
+                0.0,
+            ),
+            (
+                f32::from_bits(0xc3e0_0b57),
+                f32::from_bits(0x3f1e_9a04),
+                0.0,
+            ),
+            (
+                f32::from_bits(0xc3e1_2a0f),
+                f32::from_bits(0x3ff0_94b0),
+                0.0,
+            ),
+            (
+                f32::from_bits(0xc3e0_0b57),
+                f32::from_bits(0x3ff0_94b0),
+                0.0,
+            ),
+        ];
+        let strip_hw = f32::from_bits(0x4181_9e22);
+        let strip = [
+            (-strip_hw, 2.0, 0.0),
+            (strip_hw, 2.0, 0.0),
+            (-strip_hw, 3.0, 0.0),
+            (strip_hw, 3.0, 0.0),
+        ];
+        let mut data = [
+            quad_mesh("MG_20743d53_0", full),
+            quad_mesh("MG_f99c80cd_0", full.map(|(x, y, _)| (x, y, 0.8))),
+            quad_mesh("MG_eb9f9e4c_0", view),
+            quad_mesh("MG_ebdc91c_0", strip),
+            quad_mesh("MG_12345678_0", full), // another mesh: stays
+        ]
+        .concat();
+        let layout = Layout::new(1280, 800, 100);
+        let ky = 1.0 / ((1280.0f32 / 800.0) / (16.0 / 9.0));
+        apply(&mut data, &layout);
+        let at = |mesh: usize, vertex: usize, axis: usize| {
+            f32::from_bits(get(&data, mesh * 0xe0 + 0x40 + vertex * VERTEX + axis * 4).unwrap())
+        };
+        // The HUD fade and the pause darkening reach the top and bottom; their width stays.
+        assert_eq!(at(0, 0, 0), -16.0);
+        assert!((at(0, 0, 1) - 9.0 * ky).abs() < 1e-4, "{}", at(0, 0, 1));
+        assert!((at(1, 1, 1) + 9.0 * ky).abs() < 1e-4);
+        assert_eq!(at(1, 1, 0), 16.0);
+        // The Power Up view grows about its own middle.
+        let (bottom, top) = (f32::from_bits(0x3f1e_9a04), f32::from_bits(0x3ff0_94b0));
+        let middle = (bottom + top) / 2.0;
+        assert!((at(2, 0, 1) - (middle + (bottom - middle) * ky)).abs() < 1e-4);
+        assert!((at(2, 2, 1) - (middle + (top - middle) * ky)).abs() < 1e-4);
+        assert_eq!(at(2, 0, 0), f32::from_bits(0xc3e1_2a0f));
+        // A strip keeps its band; another mesh is left alone.
+        assert_eq!((at(3, 0, 1), at(3, 2, 1)), (2.0, 3.0));
+        assert_eq!(at(4, 0, 1), 9.0);
+        assert_eq!(layout.key(), "hud k 1.0000 ky 1.1111 scale 100%");
+    }
+
+    #[test]
+    fn title_quads_grow_taller_below_16_9() {
+        let hw = f32::from_bits(0x4180_5530);
+        let hh = f32::from_bits(0x4110_5fd6);
+        let mut data = quad_mesh(
+            "MG_5484eb42_0",
+            [
+                (-hw, -hh, -1.0),
+                (hw, hh, -1.0),
+                (hw, -hh, -1.0),
+                (-hw, hh, -1.0),
+            ],
+        );
+        let layout = Layout::new(1280, 800, 100);
+        assert_eq!(apply_title(&mut data, &layout), (1, 4));
+        let ky = 1.0 / ((1280.0f32 / 800.0) / (16.0 / 9.0));
+        assert_eq!(f32::from_bits(get(&data, 0x40).unwrap()), -hw);
+        let y = f32::from_bits(get(&data, 0x40 + 4).unwrap());
+        assert!((y + hh * ky).abs() < 1e-4, "{y}");
+        assert_eq!(layout.title_key(), "title ky 1.1111");
+    }
+
+    #[test]
     fn title_quads_widen_to_the_frame_only_past_16_9() {
         let hw = f32::from_bits(0x4180_5530);
         let hh = f32::from_bits(0x4110_5fd6);
@@ -1003,24 +1176,26 @@ mod tests {
             quad_mesh("MG_3a17dc07_0", at(400.0, -89.5)),
             quad_mesh("MG_dad1382c_0", at(400.0, -88.0)),
             quad_mesh("MG_5484eb42_0", at(0.0, -1.0)),
+            quad_mesh("MG_559eb56e_0", lightning()),
             quad_mesh("MG_12345678_0", at(0.0, -1.0)), // another mesh: stays
         ]
         .concat();
         let before = data.clone();
         assert_eq!(
             apply_title(&mut data, &Layout::new(1920, 1080, 150)),
-            (0, 3)
+            (0, 4)
         );
         assert_eq!(data, before);
         let layout = Layout::new(3440, 1440, 50);
         assert!(layout.wide() && !Layout::new(1920, 1080, 150).wide());
-        assert_eq!(apply_title(&mut data, &layout), (3, 3));
+        assert_eq!(apply_title(&mut data, &layout), (4, 4));
         let k = (3440.0f32 / 1440.0) / (16.0 / 9.0);
         let x = |mesh: usize| f32::from_bits(get(&data, mesh * 0xe0 + 0x40).unwrap());
         assert!((x(0) - (400.0 - hw * k)).abs() < 1e-3, "{}", x(0));
         assert!((x(1) - (400.0 - hw * k)).abs() < 1e-3);
         assert_eq!(x(2), -hw * k); // the HUD scale never reaches the title
-        assert_eq!(x(3), -hw);
+        assert_eq!(x(3), -f32::from_bits(0x4109_fe02) * k);
+        assert_eq!(x(4), -hw);
         assert_eq!(f32::from_bits(get(&data, 0x40 + 4).unwrap()), -hh);
         // Never widened twice.
         assert_eq!(apply_title(&mut data, &layout).0, 0);
@@ -1046,6 +1221,85 @@ mod tests {
             -f32::from_bits(0x4181_999a) - dx
         );
         assert_eq!(report.flash_vertices, 2);
+    }
+
+    #[test]
+    fn side_edge_flashes_reach_the_top_and_bottom_of_a_taller_view() {
+        // A side flash's corners (y = +-9), a top flash's outer vertex and a vertex at another z.
+        let vertices = [
+            (0xc01b_3333u32, 0x4110_0000u32, FLASH_Z),
+            (0x4051_6873, 0xc110_0000, FLASH_Z),
+            (0x4181_999a, 0x3ffc_cccd, FLASH_Z),
+            (0xc01b_3333, 0x4110_0000, 0),
+        ];
+        let mut data = Vec::new();
+        for (x, y, z) in vertices {
+            for v in [x, y, z, 0, 0x7fff_7fff] {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let original = data.clone();
+        let y = |data: &[u8], i: usize| f32::from_bits(get(data, i * VERTEX + 4).unwrap());
+        // 16:9 and wider: the side flashes already reach the top and bottom.
+        let report = apply(&mut data, &Layout::new(3440, 1440, 100));
+        assert_eq!(report.flash_vertices, 1);
+        assert_eq!(y(&data, 0), 9.0);
+        data.clone_from(&original);
+        let report = apply(&mut data, &Layout::new(1280, 800, 100));
+        assert_eq!(report.flash_vertices, 3);
+        assert!((y(&data, 0) - 10.0).abs() < 1e-4, "{}", y(&data, 0));
+        assert!((y(&data, 1) + 10.0).abs() < 1e-4);
+        assert_eq!(get(&data, 2 * VERTEX + 4), Some(0x3ffc_cccd)); // the top flash: its prompt moves
+        assert_eq!(get(&data, 2 * VERTEX), Some(0x4181_999a)); // nothing to widen at 16:10
+        assert_eq!(y(&data, 3), 9.0);
+        // With a HUD scale, to the scaled camera's view.
+        data.clone_from(&original);
+        apply(&mut data, &Layout::new(1280, 800, 125));
+        assert!((y(&data, 0) - 8.0).abs() < 1e-4, "{}", y(&data, 0));
+        // At 16:9 and wider a HUD scale leaves their height as it is.
+        for (w, h) in [(1920, 1080), (3440, 1440)] {
+            data.clone_from(&original);
+            apply(&mut data, &Layout::new(w, h, 125));
+            assert_eq!((y(&data, 0), y(&data, 1)), (9.0, -9.0));
+        }
+    }
+
+    #[test]
+    fn at_16_10_the_pieces_near_the_top_and_bottom_keep_their_distance_from_them() {
+        let mut data = [
+            record(
+                "goblhealthmeter",
+                &[(0x9c, 0xc132_a29c), (0xa0, 7.025f32.to_bits())],
+            ),
+            record(
+                "gohitcounter",
+                &[(0x9c, 0x4148_0000), (0xa0, 1.0f32.to_bits())],
+            ),
+            record(
+                "gopb_trianglebg",
+                &[(0x9c, 0xbad7_0002), (0xa0, 0x40ec_0000)],
+            ),
+            record("gopb_xbg", &[(0x9c, 0), (0xa0, 0xc0e8_0000)]),
+            record("gopb_squarebg", &[(0x9c, 0xc15a_0000), (0xa0, 0)]),
+        ]
+        .concat();
+        let report = apply(&mut data, &Layout::new(1280, 800, 100));
+        assert_eq!(report.anchors.0, 5);
+        // Up by one unit (the view is 20 high), sideways not at all.
+        assert_eq!(
+            x_at(&data, "goblhealthmeter", 0x9c),
+            f32::from_bits(0xc132_a29c)
+        );
+        assert!((x_at(&data, "goblhealthmeter", 0xa0) - 8.025).abs() < 1e-4);
+        assert!((x_at(&data, "gopb_trianglebg", 0xa0) - 8.375).abs() < 1e-4);
+        assert!((x_at(&data, "gopb_xbg", 0xa0) + 8.25).abs() < 1e-4);
+        // Near the middle: stays.
+        assert_eq!(x_at(&data, "gohitcounter", 0xa0), 1.0);
+        assert_eq!(
+            x_at(&data, "gopb_squarebg", 0x9c),
+            f32::from_bits(0xc15a_0000)
+        );
+        assert_eq!(x_at(&data, "gopb_squarebg", 0xa0), 0.0);
     }
 
     #[test]
