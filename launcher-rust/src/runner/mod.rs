@@ -1158,11 +1158,11 @@ pub fn switch_text_mounts(
 }
 
 /// Of the title screen's copy: a change rebuilds it.
-const TITLE_VERSION: u32 = 1;
+const TITLE_VERSION: u32 = 2;
 
-/// Step 13: the title screen's darkening and fades across a picture wider than 16:9, on a copy of
+/// Step 13: the title screen's darkening and fades across a picture that is not 16:9, on a copy of
 /// `SHELL.WAD` in `out/title` kept while the game's file and the picture's shape stay the same. At
-/// 16:9 and narrower, or when the copy fails, the game keeps its own file.
+/// 16:9, or when the copy fails, the game keeps its own file.
 pub fn title_mounts(
     game: &Path,
     out: &Path,
@@ -1208,7 +1208,8 @@ pub fn title_mounts(
     match made() {
         Ok(found) => {
             log(format!(
-                "Title screen: {found}/3 screen quads widened ({})",
+                "Title screen: {found}/{} screen quads widened ({})",
+                hud_layout::TITLE_QUAD_COUNT,
                 layout.title_key()
             ));
             if found == 0 {
@@ -1760,7 +1761,7 @@ mod tests {
         );
         assert_eq!(
             log,
-            ["Title screen: 1/3 screen quads widened (title k 1.3438)"]
+            ["Title screen: 1/4 screen quads widened (title k 1.3438)"]
         );
         let mut expected = original.clone();
         assert_eq!(hud_layout::apply_title(&mut expected, &wide).0, 1);

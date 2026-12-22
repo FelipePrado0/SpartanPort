@@ -976,7 +976,42 @@ fn real_hud_layout_finds_every_piece_and_the_pause_menu_still_patches() {
 }
 
 #[test]
-fn real_title_darkening_widens_its_three_quads() {
+fn real_darkening_and_fades_reach_the_top_and_bottom_at_16_10() {
+    use spartanport_launcher::runner::hud_layout::{apply, apply_title, Layout, TITLE_WAD};
+    let (Some(m), Some(game)) = (menu(), dump()) else {
+        return;
+    };
+    let layout = Layout::new(1280, 800, 100);
+    let mut data = m.original.clone();
+    let report = apply(&mut data, &layout);
+    assert!(report.complete(), "{report:?}");
+    // The top and bottom flashes' 12 and the side flashes' 16 (8 at y = +-9 on each side).
+    assert_eq!(report.flash_vertices, 28);
+    assert_ne!(data, m.original);
+    // The meters' frame keeps its 16:9 distance from the top: up one unit (the view is 20 high).
+    let at = find(&data, b"goblmainmeter\0").unwrap();
+    let y = f32::from_le_bytes(data[at + 0xa0..at + 0xa4].try_into().unwrap());
+    let before = f32::from_le_bytes(m.original[at + 0xa0..at + 0xa4].try_into().unwrap());
+    assert!((y - before - 1.0).abs() < 1e-4, "{before} -> {y}");
+    // Already patched copies stay as they are, whatever the HUD scale or place.
+    for (percent, centred) in [(100, false), (100, true), (125, false), (75, true)] {
+        let layout = Layout::new(1280, 800, percent).centred(centred);
+        let mut once = m.original.clone();
+        assert!(apply(&mut once, &layout).complete());
+        let mut twice = once.clone();
+        apply(&mut twice, &layout);
+        assert!(twice == once, "{percent}% centred {centred}: moved twice");
+    }
+    pause_menu::patch(&data, Some("en"), &|_| None).unwrap();
+    let mut title = fs::read(game.join(TITLE_WAD)).unwrap();
+    assert_eq!(apply_title(&mut title, &layout), (4, 4));
+    let once = title.clone();
+    apply_title(&mut title, &layout);
+    assert!(title == once, "the title screen's quads grew twice");
+}
+
+#[test]
+fn real_title_darkening_and_lightning_widen_their_four_quads() {
     use spartanport_launcher::runner::hud_layout::{apply_title, Layout, TITLE_WAD};
     let Some(game) = dump() else {
         return;
@@ -984,7 +1019,7 @@ fn real_title_darkening_widens_its_three_quads() {
     let mut data = fs::read(game.join(TITLE_WAD)).unwrap();
     assert_eq!(
         apply_title(&mut data, &Layout::new(3440, 1440, 100)),
-        (3, 3)
+        (4, 4)
     );
 }
 

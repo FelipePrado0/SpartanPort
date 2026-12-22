@@ -39,7 +39,7 @@ They come from the game, which is built for 16:9, and are already known; they wi
 
 - **Start menu**: its darkened background covers only the middle 16:9 area, so the sides stay lighter, and
   Kratos is half covered by the fade. The pause, options and Power Up backgrounds reach the sides.
-- **Portrait and other sizes taller than 16:9**: the HUD keeps its 16:9 layout in the middle.
+- **Sizes taller than 16:9**: the menus themselves keep their 16:9 layout in the middle.
 - The sides can **flash black for a moment** in the transition from a camera sequence back to gameplay.
 - **Startup logo screens** are stretched to the whole screen.
 - **Pre-rendered videos** (cutscenes, intros) keep their native 16:9 size, with black bars at the sides.
@@ -78,7 +78,11 @@ What you get:
 ## 16:10 (taller than 16:9)
 
 The camera keeps the horizontal view, so on a taller screen the picture simply shows more at the top and
-bottom, without distortion. The 16:10 entries therefore only set the resolution and the aspect ratio
+bottom, without distortion. The 2D cameras keep their width too and see `ky = (16/9) / (width/height)` times as
+high, so the launcher stretches the fades and the pause, Power Up and title screen backgrounds up and down by
+`ky`, and moves the HUD pieces and prompts near the top or bottom out to the taller edges
+(`launcher-rust/src/runner/hud_layout.rs`; a centred HUD stays in the 16:9 middle, its fades still reach the
+edges). The 16:10 entries therefore only set the resolution and the aspect ratio
 (`k = 1`: no field of view change, no caves). 4:3: the game letterboxes its picture to 16:9 when the second aspect float is exactly 4/3 (function at `0x56fc60`), so the 4:3 entries write that float one unit above (`tools/make_ultrawide_patch.py`, `aspect_floats`).
 
 ## What it changes (wider than 16:9)
@@ -178,7 +182,9 @@ visão vertical é a mesma do 16:9.
 marcadas como "(beta)" até uma segunda tela ou placa confirmar: os tamanhos confirmados por jogadores no jogo não têm a marca, então 2560x1080, 1440x1080, 2048x1536 e 2560x1920 ainda têm; se algo parecer errado na sua, conte numa issue (a
 resolução, a placa de vídeo e o que aparece cortado, esticado ou faltando nas bordas). Os tamanhos 16:10
 (1920x1200 e 2560x1600): como a câmera mantém o campo horizontal, uma imagem mais alta só mostra mais em cima e
-embaixo, então essas entradas mudam apenas a resolução e o aspect ratio.
+embaixo, então essas entradas mudam apenas a resolução e o aspect ratio. O launcher estica os fades e os fundos da
+pausa, do Power Up e da tela de título até as bordas de cima e de baixo e leva até elas as peças do HUD e os
+prompts (o HUD centralizado fica no meio 16:9).
 
 **Como usar:** escolha um tamanho em **Resolução de renderização** (launcher, páginas **Início** e
 **Desempenho**) ou no menu do jogo (Insert ou R3+L2 → Performance → Render resolution). Cada opção mostra a
@@ -195,7 +201,7 @@ fundo escurecido de um menu não chega aos lados (nem em cima e embaixo no 16:10
 objetos nas bordas extremas parecem esticados.
 
 **Limitações conhecidas (fora do 16:9),** que vêm do próprio jogo, feito para 16:9; já são conhecidas e serão
-corrigidas em breve: o fundo escurecido dos menus cobre só a área 16:9 do meio (os lados ficam mais claros); os
-prompts de QTE e parte do HUD ficam no layout 16:9; as laterais podem piscar em preto por um instante na transição
+corrigidas em breve: o fundo escurecido do menu inicial cobre só a área 16:9 do meio (os lados ficam mais claros);
+nos tamanhos mais altos que 16:9, os menus em si ficam no layout 16:9 do meio; as laterais podem piscar em preto por um instante na transição
 de uma sequência de câmera para o gameplay; as telas de logo da abertura ficam esticadas; e os vídeos
 pré-renderizados mantêm o tamanho 16:9 com barras pretas.
