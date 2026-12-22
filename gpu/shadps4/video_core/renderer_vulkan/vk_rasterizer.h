@@ -303,6 +303,7 @@ private:
         const Shader::Info* stage = nullptr;
         u64 generation = ~0ull;
         u64 scene_generation = 0; ///< SceneTargets::Generation of the proxy views
+        u64 video_generation = 0; ///< SpartanHdr::VideoFrameGeneration: a video frame is never memoized
         u32 count = 0;
         static constexpr u32 MaxImages = 16; ///< larger sets are not memoized
         std::array<u64, MaxImages> hashes{};

@@ -129,6 +129,7 @@ void LogOnce(uint64_t key, const char* what, uint64_t pgm_hash) {
 namespace {
 std::array<std::atomic<uint64_t>, 16> video_frames{};
 std::atomic<uint32_t> video_next{0};
+std::atomic<uint64_t> video_generation{0};
 std::mutex video_mutex;
 } // namespace
 
@@ -142,6 +143,7 @@ void TagVideoFrame(uint64_t address) {
     }
     const uint32_t slot = video_next.fetch_add(1, std::memory_order_relaxed) % video_frames.size();
     video_frames[slot].store(address, std::memory_order_relaxed);
+    video_generation.fetch_add(1, std::memory_order_release);
     char line[64];
     std::snprintf(line, sizeof(line), "HDR: video frame image %#llx", static_cast<unsigned long long>(address));
     LogOnce(address, line, 0);
@@ -155,6 +157,11 @@ void UntagVideoFrame(uint64_t address) {
         uint64_t tagged = address;
         slot.compare_exchange_strong(tagged, 0, std::memory_order_relaxed);
     }
+    video_generation.fetch_add(1, std::memory_order_release);
+}
+
+uint64_t VideoFrameGeneration() {
+    return video_generation.load(std::memory_order_acquire);
 }
 
 bool IsVideoFrame(uint64_t address) {

@@ -2375,7 +2375,9 @@ bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
         }
         if (image->binding.needs_rebind || !texture_cache.IsUpToDate(image_id) ||
             scene_targets->Tracks(image->image_uid) ||
-            (upscaler->Enabled() && upscaler->RedirectsSampled(image_id))) {
+            (upscaler->Enabled() && upscaler->RedirectsSampled(image_id)) ||
+            // spartanport: the video options filter the video frame, which records commands.
+            (image->usage.render_target && SpartanHdr::IsVideoFrame(image->info.guest_address))) {
             return false;
         }
     }
@@ -2446,8 +2448,10 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     }
     // spartanport: the prerendered videos (docs/HDR.md): the YUV conversion's target is the video frame;
     // a draw that samples it shows the video, at the size of the image it draws into.
+    // A draw without color target 0 leaves an earlier draw's in cb_descs.
     video_target_size = vk::Extent2D{};
-    if (!pipeline->IsCompute() && cb_descs[0].first) {
+    if (!pipeline->IsCompute() && cb_descs[0].first &&
+        (static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().mrt_mask & 1u)) {
         const auto& target = texture_cache.GetImage(cb_descs[0].first);
         // A depth-only pipeline has no fragment stage (null).
         const auto* ps_video = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
@@ -3303,6 +3307,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     // with the generation after that kept replaying the earlier answer (the found_id memo already
     // records only when the generation did not move).
     const u64 set_generation = texture_cache.RegistryGeneration();
+    const u64 video_generation = SpartanHdr::VideoFrameGeneration();
     // SampleSceneProxies: bindings that may read a reduced scene proxy instead of the native
     // image (normalized sampling only; see Shader::ImageResource::needs_native).
     boost::container::small_vector<bool, 16> binding_proxy_ok;
@@ -3572,6 +3577,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         // Remember the set: the same T#s resolve the same way while no image is (un)registered.
         set_slot->generation = set_generation;
         set_slot->scene_generation = scene_targets->Generation();
+        set_slot->video_generation = video_generation;
         set_slot->count = static_cast<u32>(stage.images.size());
         std::copy_n(resolved.begin(), set_slot->count, set_slot->entries.begin());
     } else if (set_slot) {
@@ -3673,6 +3679,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
     const bool match = set.key == key && set.stage == &stage && set.count == count &&
                        set.generation == generation &&
                        set.scene_generation == scene_targets->Generation() &&
+                       set.video_generation == SpartanHdr::VideoFrameGeneration() &&
                        std::equal(set.hashes.begin(), set.hashes.begin() + count,
                                   prepared->image_hashes);
     if (!match) {

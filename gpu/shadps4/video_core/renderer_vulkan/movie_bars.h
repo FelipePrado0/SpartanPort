@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -49,10 +50,15 @@ public:
     // Flips without that draw before the cutscene counts as over.
     static constexpr uint32_t HoldFlips = 1;
     // A cutscene whose draw is not recognised (another build of the game) keeps the decoder's bars:
-    // until this long after a picture (they come 30 a second), once more were decoded without the
-    // draw than the game can hold back (it has 24 buffers).
+    // until this long after a picture (they come 30 a second), once more of its own were decoded
+    // without the draw than the game can hold back (it has 24 buffers).
     static constexpr int64_t HoldMs = 250;
     static constexpr uint32_t DecodedAhead = 32;
+
+    /// The game created a decoder, as it does for each cutscene (any thread).
+    void NoteStart() {
+        started.store(decoded.load(std::memory_order_relaxed), std::memory_order_release);
+    }
 
     /// The decoder handed the game a picture (any thread).
     void NoteDecoded(int64_t now_ms) {
@@ -67,20 +73,30 @@ public:
 
     /// Once per flip, after the frame's draws (presenter).
     Rect Flip(uint32_t width, uint32_t height, int64_t now_ms) {
+        const uint32_t start = started.load(std::memory_order_acquire); // before `decoded`: never past it
         const uint32_t pictures = decoded.load(std::memory_order_relaxed);
         if (drawn.exchange(false, std::memory_order_relaxed)) {
+            ++draws;
+            gaps += flips_since_draw;
             flips_since_draw = 0;
             pictures_at_draw = pictures;
         } else if (flips_since_draw <= HoldFlips) {
             ++flips_since_draw;
         }
         const bool by_draw = flips_since_draw <= HoldFlips;
-        const bool by_decoder = pictures - pictures_at_draw > DecodedAhead &&
+        const bool by_decoder = pictures - std::max(pictures_at_draw, start) > DecodedAhead &&
                                 now_ms - decoded_ms.load(std::memory_order_relaxed) <= HoldMs;
         if (showing != (by_draw || by_decoder)) {
             showing = !showing;
-            std::printf("Cutscene: %s (%u pictures decoded%s)\n", showing ? "on screen" : "over", pictures,
-                        by_decoder ? ", its draw is not recognised" : "");
+            if (showing) {
+                draws = by_draw;
+                gaps = 0;
+                std::printf("Cutscene: on screen (%u pictures decoded%s)\n", pictures,
+                            by_decoder ? ", its draw is not recognised" : "");
+            } else {
+                std::printf("Cutscene: over (%u pictures decoded, drawn in %u frames, missing in %u between them)\n",
+                            pictures, draws, gaps);
+            }
         }
         return showing ? Picture(width, height) : Whole;
     }
@@ -88,11 +104,13 @@ public:
 private:
     std::atomic<int64_t> decoded_ms{0};
     std::atomic<uint32_t> decoded{0};
+    std::atomic<uint32_t> started{0}; ///< `decoded` when the decoder was created
     std::atomic<bool> drawn{false};
     // The presenter's.
     bool showing = false;
     uint32_t flips_since_draw = HoldFlips + 1; ///< up to HoldFlips + 1: none lately
     uint32_t pictures_at_draw = 0;
+    uint32_t draws = 0, gaps = 0; ///< of the cutscene on the screen, for the log
 };
 
 inline int64_t NowMs() {

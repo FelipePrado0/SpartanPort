@@ -99,17 +99,38 @@ int main() {
         assert(wide(c.Flip(5120, 1440, now)));
         assert(wide(c.Flip(5120, 1440, now + 250)));
         assert(whole(c.Flip(5120, 1440, now + 251)));
+        // Paused (its decoder waits), then on: the bars are back with the next picture.
+        now += 60'000;
+        assert(whole(c.Flip(5120, 1440, now)));
+        c.NoteDecoded(now);
+        assert(wide(c.Flip(5120, 1440, now)));
+        assert(whole(c.Flip(5120, 1440, now += 1'000)));
+        // The next one gets its own decoder: its buffers fill over the scene before it, without bars.
+        c.NoteStart();
+        for (uint32_t i = 0; i < MovieBars::Cutscene::DecodedAhead; ++i) {
+            c.NoteDecoded(now);
+            assert(whole(c.Flip(5120, 1440, now)));
+        }
+        c.NoteDecoded(now);
+        assert(wide(c.Flip(5120, 1440, now)));
     }
     // The video's YUV conversion, in the game's 1.00 and 1.02 executables.
     static_assert(SpartanHdr::IsVideoConvert(0x00000000c4ac8e54ull));
     static_assert(SpartanHdr::IsVideoConvert(0x018bd0c8b46e8e4aull));
     static_assert(!SpartanHdr::IsVideoConvert(0) && !SpartanHdr::IsVideoConvert(SpartanHdr::FrameCopyProgram));
     // Its image holds the video until another program draws there.
+    const uint64_t untagged = SpartanHdr::VideoFrameGeneration();
     SpartanHdr::TagVideoFrame(0x1000);
+    const uint64_t tagged = SpartanHdr::VideoFrameGeneration();
+    assert(tagged != untagged); // what was resolved for the image before is stale
+    SpartanHdr::TagVideoFrame(0x1000);
+    assert(SpartanHdr::VideoFrameGeneration() == tagged); // each frame of the video again: nothing new
     SpartanHdr::TagVideoFrame(0x2000);
     SpartanHdr::UntagVideoFrame(0x3000);
     assert(SpartanHdr::IsVideoFrame(0x1000) && SpartanHdr::IsVideoFrame(0x2000));
+    const uint64_t both = SpartanHdr::VideoFrameGeneration();
     SpartanHdr::UntagVideoFrame(0x1000);
+    assert(SpartanHdr::VideoFrameGeneration() != both);
     assert(!SpartanHdr::IsVideoFrame(0x1000) && SpartanHdr::IsVideoFrame(0x2000));
     SpartanHdr::TagVideoFrame(0x1000);
     assert(SpartanHdr::IsVideoFrame(0x1000) && !SpartanHdr::IsVideoFrame(0));

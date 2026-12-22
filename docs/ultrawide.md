@@ -64,8 +64,10 @@ What you get:
   rest of the screen (at 16:9 there is no rest), so the last game frame used to stay in the bars. In the
   frames that draw the cutscene, the presenter now draws everything outside that picture black
   (`video_core/renderer_vulkan/movie_bars.h`; render sizes within 1% of 16:9 are left alone). The video
-  decoder does not decide it: the game decodes ahead, before the cutscene starts and until about two
-  seconds before it ends. The Log says `Cutscene: on screen` and `Cutscene: over`.
+  decoder does not tell when: the game decodes ahead, before the cutscene starts and until about two
+  seconds before it ends. It decides only when the draw is not recognised (another build of the game):
+  the bars then last while it hands out pictures, after the ones it can hold back. The Log says
+  `Cutscene: on screen` (with `its draw is not recognised` in that case) and `Cutscene: over`.
 - **The HUD sits at the screen's edges.** Meters, weapon icons, orb, god and hit counters, the tutorial box
   and the side and paired QTE prompts keep their 16:9 distance from the edges (centred prompts stay
   centred), and the pause, options and Power Up backgrounds and the HUD's fades reach the sides. The

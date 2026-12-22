@@ -86,6 +86,7 @@ static ABI int32_t videodec_create(const ConfigInfo *config, const ResourceInfo 
         free(d); return ERR_API_FAIL;
     }
     out->this_size=sizeof(*out); out->handle=d; out->version=1;
+    spartanportgpu_movie_start();
     return 0;
 }
 

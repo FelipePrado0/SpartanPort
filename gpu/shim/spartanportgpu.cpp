@@ -402,6 +402,10 @@ extern "C" unsigned spartanportgpu_dualsense_features(int* speaker_gain) {
            (v.dualsense_qte ? 16u : 0u) | (v.dualsense_speaker ? 32u : 0u);
 }
 
+extern "C" void spartanportgpu_movie_start(void) {
+    Vulkan::MovieBars::Cutscenes().NoteStart();
+}
+
 extern "C" void spartanportgpu_movie_picture(void) {
     Vulkan::MovieBars::Cutscenes().NoteDecoded(Vulkan::MovieBars::NowMs());
 }

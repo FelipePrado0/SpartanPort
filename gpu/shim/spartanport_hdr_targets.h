@@ -63,6 +63,8 @@ void TagVideoFrame(uint64_t address);
 /// Another program draws into the image: it no longer holds the video.
 void UntagVideoFrame(uint64_t address);
 [[nodiscard]] bool IsVideoFrame(uint64_t address);
+/// Changes with every tag set or removed: what was resolved for an image before no longer holds.
+[[nodiscard]] uint64_t VideoFrameGeneration();
 
 /// The program whose resources the rasterizer binds on this thread (fragment or compute), for the float
 /// targets' diagnostics: which pass made a float target go back to 8 bits.

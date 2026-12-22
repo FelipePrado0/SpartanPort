@@ -7,7 +7,8 @@
 
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid) { (void)table; (void)count; (void)nid; return 0; }
 /* Each picture handed to the game tells the presenter a cutscene is on screen (its bars). */
-static int reported;
+static int started, reported;
+void spartanportgpu_movie_start(void) { ++started; }
 void spartanportgpu_movie_picture(void) { ++reported; }
 
 static unsigned char frame_buffer[1<<16];
@@ -39,6 +40,7 @@ int main(int argc, char **argv) {
 
     Ctrl ctrl={0};
     assert(videodec_create(&config,&resource,&ctrl)==0 && ctrl.handle && ctrl.this_size==sizeof(Ctrl));
+    assert(started==1 && !reported); /* one decoder, one cutscene */
     FrameBuffer buffer={sizeof(FrameBuffer),frame_buffer,sizeof(frame_buffer)};
     PictureInfo picture; memset(&picture,0,sizeof(picture)); picture.this_size=sizeof(picture);
 
