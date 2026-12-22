@@ -993,9 +993,21 @@ fn real_darkening_and_fades_reach_the_top_and_bottom_at_16_10() {
     let y = f32::from_le_bytes(data[at + 0xa0..at + 0xa4].try_into().unwrap());
     let before = f32::from_le_bytes(m.original[at + 0xa0..at + 0xa4].try_into().unwrap());
     assert!((y - before - 1.0).abs() < 1e-4, "{before} -> {y}");
+    // Already patched copies stay as they are, whatever the HUD scale or place.
+    for (percent, centred) in [(100, false), (100, true), (125, false), (75, true)] {
+        let layout = Layout::new(1280, 800, percent).centred(centred);
+        let mut once = m.original.clone();
+        assert!(apply(&mut once, &layout).complete());
+        let mut twice = once.clone();
+        apply(&mut twice, &layout);
+        assert!(twice == once, "{percent}% centred {centred}: moved twice");
+    }
     pause_menu::patch(&data, Some("en"), &|_| None).unwrap();
     let mut title = fs::read(game.join(TITLE_WAD)).unwrap();
     assert_eq!(apply_title(&mut title, &layout), (4, 4));
+    let once = title.clone();
+    apply_title(&mut title, &layout);
+    assert!(title == once, "the title screen's quads grew twice");
 }
 
 #[test]

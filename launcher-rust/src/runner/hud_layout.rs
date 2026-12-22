@@ -637,6 +637,15 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
             .map(|record| record + offset)
             .find(|&f| get(data, f) == Some(original))
     };
+    // In a taller frame the edge pieces only move up or down, so in a patched copy they still hold
+    // their original x: the centred prompts, moved by the same `dy`, tell it from the game's file.
+    let mut centred = CENTRED.iter().filter(|(n, _)| !at(n).is_empty()).peekable();
+    if dy != 0.0
+        && centred.peek().is_some()
+        && centred.all(|&(n, y)| field(data, n, 0xa0, y).is_none())
+    {
+        return report;
+    }
     // A piece near the top or bottom edge keeps its distance from it (HUD scale, taller frame).
     let lift = |data: &mut [u8], y_at: usize| {
         let y = f32::from_bits(get(data, y_at).unwrap_or(0));
@@ -1300,6 +1309,10 @@ mod tests {
             f32::from_bits(0xc15a_0000)
         );
         assert_eq!(x_at(&data, "gopb_squarebg", 0xa0), 0.0);
+        // A second run finds a patched copy: nothing moves twice.
+        let mut again = data.clone();
+        assert_eq!(apply(&mut again, &Layout::new(1280, 800, 100)).anchors.0, 0);
+        assert_eq!(again, data);
     }
 
     #[test]

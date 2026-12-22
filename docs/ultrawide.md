@@ -201,7 +201,7 @@ fundo escurecido de um menu não chega aos lados (nem em cima e embaixo no 16:10
 objetos nas bordas extremas parecem esticados.
 
 **Limitações conhecidas (fora do 16:9),** que vêm do próprio jogo, feito para 16:9; já são conhecidas e serão
-corrigidas em breve: o fundo escurecido dos menus cobre só a área 16:9 do meio (os lados ficam mais claros); os
-prompts de QTE e parte do HUD ficam no layout 16:9; as laterais podem piscar em preto por um instante na transição
+corrigidas em breve: o fundo escurecido do menu inicial cobre só a área 16:9 do meio (os lados ficam mais claros);
+nos tamanhos mais altos que 16:9, os menus em si ficam no layout 16:9 do meio; as laterais podem piscar em preto por um instante na transição
 de uma sequência de câmera para o gameplay; as telas de logo da abertura ficam esticadas; e os vídeos
 pré-renderizados mantêm o tamanho 16:9 com barras pretas.
