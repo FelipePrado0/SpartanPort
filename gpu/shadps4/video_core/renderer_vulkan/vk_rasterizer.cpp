@@ -1146,19 +1146,25 @@ void Rasterizer::ResolveBlock(Rasterizer& r, std::span<const std::pair<const u8*
     stage_regs = nullptr;
 }
 
-bool Rasterizer::BlockEligible() const {
+bool Rasterizer::BlockEligible(const GraphicsPipeline* pipeline) const {
     const auto& regs = pipe_regs;
     const bool display =
         regs.color_buffers[0] && FrameCapture::IsDisplayBuffer(regs.color_buffers[0].Address());
+    // The draws that set or remove a video tag (BindResources) run in guest order: blocks resolved in
+    // parallel would change the tags in any order.
+    const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    const bool video =
+        (ps && SpartanHdr::IsVideoConvert(ps->pgm_hash)) ||
+        (regs.color_buffers[0] && SpartanHdr::IsVideoFrame(regs.color_buffers[0].Address()));
     // The upscaler's per-draw hooks run under the resolve lock, in lock order: fine while TAA
     // and FSR are off (nothing temporal reads them), not when they run.
-    const bool eligible = !display && !upscaler->Running() && !FrameCapture::Active() &&
+    const bool eligible = !display && !video && !upscaler->Running() && !FrameCapture::Active() &&
                           !GpuProfiler::Get() && !bind_helper.Available();
     static bool reported = false;
     if (!eligible && !std::exchange(reported, true)) {
-        std::printf("Parallel blocks: first draw kept out (display %d, upscaler %d, motion %d, "
+        std::printf("Parallel blocks: first draw kept out (display %d, video %d, upscaler %d, motion %d, "
                     "capture %d, profiler %d, texture helper %d)\n",
-                    display, upscaler->Running(), camera_motion->Enabled(), FrameCapture::Active(),
+                    display, video, upscaler->Running(), camera_motion->Enabled(), FrameCapture::Active(),
                     GpuProfiler::Get() != nullptr, bind_helper.Available());
     }
     return eligible;
@@ -1274,7 +1280,8 @@ bool Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
         ParsePacket(self, data);
         Shader::Info::num_ud_snapshots = 0;
         self.num_ring_stages = 0;
-        if (self.BlockEligible()) {
+        if (self.BlockEligible(static_cast<const GraphicsPipeline*>(
+                reinterpret_cast<const DrawPacket*>(data)->pipeline))) {
             self.block_packets.emplace_back(data, size);
             stage_profile.draws += profile;
             StageLap(SpartanStageProfile::Packet);
