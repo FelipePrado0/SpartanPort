@@ -61,9 +61,13 @@ What you get:
 - **Cutscenes keep their borders.** They are pre-rendered 16:9 videos, so they play with black bars at
   the sides (above and below at 16:10). Stretching them to fill the screen would distort the picture, and
   they cannot be re-rendered. The game draws a cutscene in a 16:9 picture in the middle and never clears the
-  rest of the screen (at 16:9 there is no rest), so the last game frame used to stay in the bars. While the
-  video decoder hands out pictures, the presenter now draws everything outside that picture black
-  (`video_core/renderer_vulkan/movie_bars.h`; render sizes within 1% of 16:9 are left alone).
+  rest of the screen (at 16:9 there is no rest), so the last game frame used to stay in the bars. In the
+  frames that draw the cutscene, the presenter now draws everything outside that picture black
+  (`video_core/renderer_vulkan/movie_bars.h`; render sizes within 1% of 16:9 are left alone). The video
+  decoder does not tell when: the game decodes ahead, before the cutscene starts and until about two
+  seconds before it ends. It decides only when the draw is not recognised (another build of the game):
+  the bars then last while it hands out pictures, after the ones it can hold back. The Log says
+  `Cutscene: on screen` (with `its draw is not recognised` in that case) and `Cutscene: over`.
 - **The HUD sits at the screen's edges.** Meters, weapon icons, orb, god and hit counters, the tutorial box
   and the side and paired QTE prompts keep their 16:9 distance from the edges (centred prompts stay
   centred), and the pause, options and Power Up backgrounds and the HUD's fades reach the sides. The
@@ -189,8 +193,8 @@ pasta `Ultrawide` na pasta de mods; o zip é extraído sozinho ao abrir o launch
 
 **As cutscenes continuam com bordas:** são vídeos 16:9 pré-renderizados, então tocam com barras pretas dos
 lados (em cima e embaixo no 16:10); esticá-los deformaria a imagem. O jogo desenha a cutscene num quadro 16:9
-no meio e nunca limpa o resto da tela, então o último frame do jogo ficava nas barras; enquanto o decodificador
-de vídeo entrega quadros, o presenter agora pinta de preto tudo fora desse quadro. **Os menus são 16:9:** o
+no meio e nunca limpa o resto da tela, então o último frame do jogo ficava nas barras; nos frames que desenham
+a cutscene, o presenter agora pinta de preto tudo fora desse quadro. **Os menus são 16:9:** o
 fundo escurecido de um menu não chega aos lados (nem em cima e embaixo no 16:10). No 32:9 o campo de visão horizontal fica multiplicado por 2, e
 objetos nas bordas extremas parecem esticados.
 

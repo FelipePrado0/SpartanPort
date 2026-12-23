@@ -303,6 +303,7 @@ private:
         const Shader::Info* stage = nullptr;
         u64 generation = ~0ull;
         u64 scene_generation = 0; ///< SceneTargets::Generation of the proxy views
+        u64 video_generation = 0; ///< SpartanHdr::VideoFrameGeneration: a video frame is never memoized
         u32 count = 0;
         static constexpr u32 MaxImages = 16; ///< larger sets are not memoized
         std::array<u64, MaxImages> hashes{};
@@ -596,8 +597,9 @@ private:
     static void ResolveBlock(Rasterizer& r, std::span<const std::pair<const u8*, u32>> packets,
                              RecordStream& stream, BlockBarriers& barriers);
     /// Whether a held draw may go to a block (P2 limits: no upscaler, motion vectors, frame
-    /// capture, GPU profiler or texture helper; not a display buffer draw).
-    [[nodiscard]] bool BlockEligible() const;
+    /// capture, GPU profiler or texture helper; not a display buffer draw, nor one that changes a
+    /// video tag).
+    [[nodiscard]] bool BlockEligible(const GraphicsPipeline* pipeline) const;
     /// Stage B: the ring bindings of the stages of the packet being recorded.
     struct RingStage {
         const Shader::Info* info;
