@@ -11,7 +11,8 @@
   },
   "start": {
     "program": ["SpartanPort.exe", "spartanport-x86_64.AppImage"],
-    "args": ["--play", "--update-dir", "{install}/update"]
+    "args": ["--play", "--update-dir", "{install}/update"],
+    "opens": "game"
   },
   "prepare": {
     "program": ["SpartanPort.exe", "spartanport-x86_64.AppImage"],
@@ -199,5 +200,23 @@
   "actions": [
     { "id": "saves", "label": "Saves and logs", "help": "Your saves, shader cache and the last log.", "open": "saves" },
     { "id": "cache", "label": "Shader cache", "help": "Shaders the game has built. Clearing it makes the next start compile them again.", "clear": "saves/cache" }
-  ]
+  ],
+  "system": {
+    "windows": { "version": "10.0.18362", "graphics": { "vulkan": "1.3" } },
+    "linux": { "glibc": "2.39", "graphics": { "vulkan": "1.3" } },
+    "minimum": {
+      "os": "Windows 10 (1903 or newer) or Windows 11, 64-bit. On Linux, glibc 2.39 or newer",
+      "cpu": "4 cores with AVX, Haswell or newer (i5-4570, Ryzen 3 1200)",
+      "gpu": "GTX 1050 Ti 4 GB / RX 570 4 GB",
+      "ram": "8 GB + 16 GB page file",
+      "vram": "4 GB"
+    },
+    "recommended": {
+      "cpu": "6 cores / 12 threads: Ryzen 5 3600, i5-10400 or Xeon E5 v3/v4",
+      "gpu": "GTX 1660 Super / RX 580 8 GB",
+      "ram": "16 GB",
+      "vram": "6 GB or 8 GB"
+    },
+    "notes": "These tiers are estimates from community reports and the test system. They are not measured on every card and do not guarantee performance.\nA graphics driver with Vulkan 1.3, kept up to date.\nAn SSD for the game and the shader cache."
+  }
 }
