@@ -23,7 +23,7 @@
 [English](https://github.com/FelipePrado0/SpartanPort/blob/main/README.md) | [Português (Brasil)](https://github.com/FelipePrado0/SpartanPort/blob/main/README.pt-BR.md) | **Español**
 
 **SpartanPort** es un port no oficial para PC de **God of War III Remastered** (PlayStation 4) para Windows 10/11
-y Linux (AppImage).
+y Linux.
 
 > **No se incluyen archivos del juego.** Necesitás un dump de tu propia PS4 (probados: CUSA01623 y
 > CUSA01715, versiones 01.00 y 01.02).
@@ -40,7 +40,7 @@ y Linux (AppImage).
 
 - [Requisitos del sistema](#requisitos-del-sistema)
 - [Descargar y jugar](#descargar-y-jugar)
-- [Linux (AppImage)](#linux-appimage)
+- [Linux](#linux)
 - [Qué funciona](#qué-funciona)
 - [Configuración](#configuración)
   - [Upscaling](#upscaling)
@@ -92,7 +92,7 @@ En 4K el límite es la placa de video, por eso la mejora es menor.
 **También se necesita**
 
 - Windows 10 (1903 o posterior) o Windows 11, 64 bits. En Linux, glibc 2.39 o posterior (ver
-  [Linux](#linux-appimage)).
+  [Linux](#linux)).
 - Driver de video con Vulkan 1.3, actualizado.
 - CPU con AVX. Las CPU sin MOVBE, BMI1 o LZCNT (Ivy Bridge y anteriores, incluido Xeon E5 v2, y
   AMD FX) funcionan con instrucciones emuladas cuyo rendimiento todavía no se midió. Preferí
@@ -167,7 +167,7 @@ texturas.
 - **Launcher → Check for updates** descarga e instala una versión nueva. Tus partidas y ajustes se
   conservan.
 
-## Linux (AppImage)
+## Linux
 
 La build de Linux ejecuta el mismo runtime nativo y el mismo launcher. Fue probada en Arch Linux con
 una Radeon RX 7800 XT (RADV) en una sesión Wayland.
@@ -187,8 +187,8 @@ Fedora 42, Arch y openSUSE Tumbleweed; esto no comprueba gameplay en todas las G
    ```
 3. Seguí **Initial setup** para elegir la carpeta del juego y después presioná **PLAY**.
 
-El AppImage se actualiza solo: **Launcher → Check for updates** (o el aviso al iniciar, si
-activás **Check for updates when the launcher opens**) descarga el AppImage nuevo del release, verifica su SHA-256 y reemplaza el archivo. Necesita una
+La versión para Linux se actualiza sola: **Launcher → Check for updates** (o el aviso al iniciar, si
+activás **Check for updates when the launcher opens**) descarga la versión nueva del release, verifica su SHA-256 y reemplaza el archivo. Necesita una
 carpeta con permiso de escritura; si no, abre la página de releases.
 
 - **Archivos:** ver [dónde están los archivos](#configuración).
@@ -200,12 +200,12 @@ carpeta con permiso de escritura; si no, abre la página de releases.
   Steam, con el ícono, las cápsulas vertical y horizontal, el fondo de la biblioteca y el logo hechos
   a partir de las imágenes del dump. Cerrá Steam primero (reescribe sus accesos directos al salir).
   El botón también está en el launcher de Windows (aún no probado ahí).
-- **Steam Deck / SteamOS (Gaming Mode):** si Steam intenta ejecutar el AppImage con Proton, abrí
+- **Steam Deck / SteamOS (Gaming Mode):** si Steam intenta ejecutar SpartanPort con Proton, abrí
   **Propiedades → Compatibilidad** del acceso directo y seleccioná **Steam Linux Runtime** en lugar de Proton.
-  El AppImage es una aplicación nativa de Linux. Si no inicia con **Steam Linux Runtime**, seleccioná
+  SpartanPort es una aplicación nativa de Linux. Si no inicia con **Steam Linux Runtime**, seleccioná
   **Predeterminado** ahí para usar las bibliotecas del sistema.
-- **Entrada de menú:** el AppImage escribe `~/.local/share/applications/spartanport.desktop` al iniciar,
-  para que el launcher y la ventana del juego muestren su ícono en el dock; **Launcher → Linux** lo
+- **Entrada de menú:** el launcher escribe `~/.local/share/applications/spartanport.desktop` al iniciar,
+  para que él y la ventana del juego muestren su ícono en el dock; **Launcher → Linux** lo
   desactiva y elimina la entrada. Cuando otra herramienta (Gear Lever, AppImageLauncher…) ya creó una
   entrada que inicia el mismo archivo, no crea la suya y elimina la propia, sin duplicados.
 
@@ -233,7 +233,7 @@ carpeta con permiso de escritura; si no, abre la página de releases.
 | Barras de vida y números de daño | Funciona | Graphics o F1 → Game (desactivados) | Enemigos, jefes, daño del combo |
 | Renderizador nativo | Experimental | Performance → GPU data (activado) | El juego dibujado por nuestro propio renderizador; [Cómo funciona](#cómo-funciona) |
 | Mods | Funciona | `.zip` en la carpeta `mods` | [docs/MODS.es.md](docs/MODS.es.md) |
-| Linux | Funciona | `spartanport-x86_64.AppImage` | glibc 2.39 o posterior; [Linux](#linux-appimage) |
+| Linux | Funciona | [Página de Releases](https://github.com/FelipePrado0/SpartanPort/releases/latest) | glibc 2.39 o posterior; [Linux](#linux) |
 
 **Pestañas del menú dentro del juego**
 
@@ -549,10 +549,10 @@ desempaquetados; los segmentos SELF cifrados o comprimidos necesitan un dump bie
 
 ### Linux
 
-- **`GLIBC_2.xx not found`:** el AppImage necesita glibc 2.39 o posterior. Actualizá la distribución
+- **`GLIBC_2.xx not found`:** la versión para Linux necesita glibc 2.39 o posterior. Actualizá la distribución
   o [compilá desde el código fuente](#linux-ubuntu-2404).
-- **Steam abre el AppImage con Proton:** seleccioná **Steam Linux Runtime** en la compatibilidad del
-  acceso directo (ver [Linux](#linux-appimage)).
+- **Steam abre SpartanPort con Proton:** seleccioná **Steam Linux Runtime** en la compatibilidad del
+  acceso directo (ver [Linux](#linux)).
 
 ## Reportar un bug
 
@@ -634,7 +634,7 @@ cd launcher-rust
 cargo run --release
 ```
 
-Para generar un AppImage después de compilar:
+Para generar el paquete para Linux después de compilar:
 
 ```bash
 bash packaging/linux/build.sh
