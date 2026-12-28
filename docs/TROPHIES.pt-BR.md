@@ -26,10 +26,10 @@ Teclas da página **Troféus**: Cima/Baixo, W/S, PageUp/PageDown, Home/End, roda
 direcional rolam; Esquerda/Direita, A/D ou direcional Esquerda/Direita trocam o filtro de estado;
 Quadrado ou G, o filtro de classe; Triângulo ou Tab trocam a ordem; L1/R1 ou Q/E vão para a página
 **Notificações**; F8, Esc, Backspace, Enter, Bola/X ou R3+R2 fecham a janela.
-A página **Notificações** é usada como o menu do Insert (direcional ou setas, X ou Enter, o mouse);
+A página **Notificações** é usada como o menu do F1 (direcional ou setas, X ou Enter, o mouse);
 L1/R1 ou Q/E voltam para a lista; F8, Esc ou R3+R2 fecham. Com a janela aberta o jogo não recebe
-comandos (como no menu do Insert), e o jogo fica parado até ela fechar, como com o menu do
-Insert: Jogo > **Pausar o jogo** (ligado por padrão) desliga isso. O R3 apertado com o R2 ou o L2
+comandos (como no menu do F1), e o jogo fica parado até ela fechar, como com o menu do
+F1: Menu > **Manter o jogo rodando** (desligado por padrão) desliga isso. O R3 apertado com o R2 ou o L2
 não chega ao jogo, então abrir a janela ou o menu não usa o item nem a magia.
 
 A platina (id 0) é desbloqueada junto com o último dos outros troféus, como no PlayStation.
@@ -90,18 +90,17 @@ arquivo quebrado ou ausente é ignorado e registrado no log; o jogo nunca para p
 
 O launcher grava `user/trophy_texts.txt` toda vez que abre o jogo, no idioma do launcher, e o mesmo
 em todos os idiomas em `user/trophy_texts/<idioma>.txt`. O jogo lê o primeiro ao abrir.
-**Idioma**, no topo da aba **Jogo** do menu do Insert e da página **Notificações** da janela de
+**Idioma**, no topo da aba **Jogo** do menu do F1 e da página **Notificações** da janela de
 troféus, troca na hora o menu, a janela de troféus e os nomes dos troféus, lendo o segundo; a
 escolha fica em `spartanport.ini` (`ui_language`), e **Igual ao launcher** volta a seguir o launcher.
 
 O menu e a janela de troféus são desenhados em inglês, português, espanhol, francês, alemão,
-italiano, polonês, turco, indonésio, russo e chinês (o chinês com uma fonte CJK instalada, veja o
-README). Árabe, japonês e coreano os deixam em inglês, porque a fonte do overlay não desenha essas
-escritas; os nomes dos troféus continuam vindo nesses idiomas no launcher.
+italiano, polonês, turco, indonésio, russo, tcheco, japonês, coreano e chinês (os três últimos com uma
+fonte instalada, veja o README). O árabe os deixa em inglês; os nomes dos troféus continuam vindo em
+árabe no launcher.
 
 Idiomas: inglês, russo, árabe, espanhol, português, francês, alemão, italiano, polonês, turco,
-chinês, japonês e coreano (`launcher-rust/assets/i18n.json`, gerado a partir do
-`launcher/spartanport_trophies.py` pelo `tools/launcher_i18n.py`). Os nomes e descrições são os do
+chinês, japonês e coreano (`launcher-rust/assets/i18n.json`). Os nomes e descrições são os do
 próprio jogo, como a lista de troféus do PS4 os mostra em cada idioma, então dá para procurar um
 troféu pelo nome que o jogo dá a ele: inglês, português (Brasil), espanhol (a lista da América
 Latina), francês, alemão, italiano, polonês, turco, russo, japonês e coreano. **Árabe e chinês
@@ -202,8 +201,7 @@ Isto não é aconselhamento jurídico; é como o port mantém o próprio reposit
 - `gpu/tools/overlay_preview.cpp` (`overlay-preview`): desenha o menu, a janela de troféus e as
   notificações fora do jogo, com troféus inventados, e a lista de saves do jogo, com saves
   inventados, para trabalhar na aparência sem o jogo.
-- `launcher-rust/assets/i18n.json`: os textos e rótulos em todos os idiomas, gerados a partir do
-  `launcher/spartanport_trophies.py` e do `launcher/spartanport_lang.py` pelo `tools/launcher_i18n.py`.
+- `launcher-rust/assets/i18n.json`: os textos e rótulos em todos os idiomas.
 - `launcher-rust/src/core/trophies.rs`: o leitor do `.trp` e do `trophies.dat`, e a parcela de
   jogadores (a mesma tabela do jogo).
 - `launcher-rust/src/core/env.rs`: `write_trophy_texts`, os arquivos que o jogo lê.
@@ -223,4 +221,4 @@ Isto não é aconselhamento jurídico; é como o port mantém o próprio reposit
   vêm embutidos no launcher.
 - Não há sincronização de troféus com a PSN nem perfil online. A raridade é um retrato fixo e não muda
   enquanto você joga.
-- R3+R2 pode ser apertado sem querer em combate; o menu do Insert usa R3+L2 pelo mesmo motivo.
+- R3+R2 pode ser apertado sem querer em combate; o menu do F1 usa R3+L2 pelo mesmo motivo.

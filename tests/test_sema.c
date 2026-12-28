@@ -11,6 +11,8 @@ void runtime_restart(void) { abort(); }
 #include <string.h>
 #include <time.h>
 #include <limits.h>
+#include "../gpu/shim/spartanport_native_queue.h"
+SpartanNativeQueue spartanport_native_queue; /* libspartanportgpu reads it; the probe defines it */
 typedef int32_t (ABI *Create)(uint32_t *,const char *,uint32_t,int32_t,int32_t,const void *);
 typedef int32_t (ABI *CountOp)(uint32_t,int32_t);
 typedef int32_t (ABI *Wait)(uint32_t,int32_t,uint32_t *);

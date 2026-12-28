@@ -175,6 +175,17 @@ struct DynamicState {
     float line_width{};
     bool feedback_loop_enabled{};
 
+    /// spartanport: the graphics pipeline a native material draw left bound in this command
+    /// buffer (SPARTAN_NATIVE_KEEP_PIPELINE=1), or null when another one may be bound. It lives
+    /// here because whatever makes this state unknown (a new command buffer, a block stream, a
+    /// host pass with its own pipeline) makes the bound pipeline unknown too; the draws that
+    /// bind their own pipeline into the open pass clear it themselves.
+    vk::Pipeline bound_pipeline{};
+
+    /// spartanport: committed by Rasterizer::UpdateDynamicState from the registers and inputs it
+    /// remembers, with nothing changed since: the same ones again leave nothing to emit.
+    bool settled{};
+
     /// Commits the dynamic state to the provided command buffer (a null one only clears the
     /// flags that committing clears).
     void Commit(const Instance& instance, const vk::CommandBuffer& cmdbuf);
@@ -398,6 +409,8 @@ struct DynamicState {
         dirty_state.color_write_masks = true;
         dirty_state.line_width = true;
         dirty_state.feedback_loop_enabled = true;
+        bound_pipeline = nullptr;
+        settled = false;
     }
 
     void SetViewports(const Viewports& viewports_) {
@@ -658,7 +671,6 @@ public:
         for (CommandBase* command = first; command;) {
             CommandBase* const next = command->next;
             command->Execute(cmdbuf);
-            command->~CommandBase();
             command = next;
         }
         first = last = nullptr;
@@ -690,7 +702,7 @@ private:
     }
 
     struct CommandBase {
-        virtual ~CommandBase() = default;
+        /// Runs the command and destroys it: one indirect call per command, not two.
         virtual void Execute(vk::CommandBuffer cmdbuf) = 0;
         CommandBase* next{};
     };
@@ -700,6 +712,7 @@ private:
         explicit TypedCommand(const Func& func_) : func{func_} {}
         void Execute(vk::CommandBuffer cmdbuf) override {
             func(cmdbuf);
+            this->~TypedCommand();
         }
         Func func;
     };
@@ -931,6 +944,7 @@ public:
             // The rest of the block goes on directly from where its stream left the pass.
             is_rendering = stream->is_rendering;
             render_state = stream->render_state;
+            ++rendering_id;
             dynamic_state = stream->dynamic_state;
             stream_breaks.fetch_add(1, std::memory_order_relaxed);
         }
@@ -996,6 +1010,15 @@ public:
     [[nodiscard]] bool IsRenderingWith(const RenderState& state) const {
         return block_stream ? block_stream->is_rendering && block_stream->render_state == state
                             : is_rendering && render_state == state;
+    }
+
+    /// The open pass, outside block streams: a number no earlier or later pass has.
+    [[nodiscard]] u64 RenderingId() const {
+        return rendering_id;
+    }
+    /// Pass `id` is still open: IsRenderingWith its state, without comparing the ~300 bytes.
+    [[nodiscard]] bool IsRenderingPass(u64 id) const {
+        return !block_stream && is_rendering && rendering_id == id;
     }
 
     /// Whether BeginRendering(state) would start a new render pass.
@@ -1081,6 +1104,7 @@ private:
     std::mutex priority_pending_ops_mutex;
     std::condition_variable_any priority_pending_ops_cv;
     std::jthread priority_pending_ops_thread;
+    u64 rendering_id = 0; ///< see RenderingId
     RenderState render_state;
     bool is_rendering = false;
     // spartanport: threaded recording

@@ -27,6 +27,29 @@ inline bool UsableFont(const std::filesystem::path& path) {
             std::string_view(signature, 4) == "OTTO" || std::string_view(signature, 4) == "ttcf");
 }
 
+// The launcher's text face, read installed: it asks for Open Sans and falls back to Segoe UI on
+// Windows (iced, cosmic-text). Empty when neither is installed: the overlay keeps DejaVu Sans.
+inline std::filesystem::path FindLauncherFont() {
+#ifdef _WIN32
+    wchar_t directory[MAX_PATH]{};
+    const UINT size = GetWindowsDirectoryW(directory, MAX_PATH);
+    if (size && size < MAX_PATH) {
+        for (const wchar_t* name : {L"OpenSans-Regular.ttf", L"segoeui.ttf"}) {
+            auto path = std::filesystem::path(directory) / L"Fonts" / name;
+            if (UsableFont(path)) return path;
+        }
+    }
+#else
+    for (const char* name : {"/usr/share/fonts/truetype/open-sans/OpenSans-Regular.ttf",
+                             "/usr/share/fonts/open-sans/OpenSans-Regular.ttf",
+                             "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
+                             "/usr/share/fonts/opentype/open-sans/OpenSans-Regular.ttf"}) {
+        if (UsableFont(name)) return name;
+    }
+#endif
+    return {};
+}
+
 // Read installed fonts only. No Microsoft or third-party font is bundled/copied by the port.
 inline ChineseFontFile FindChineseFont() {
 #ifdef _WIN32

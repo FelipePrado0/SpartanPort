@@ -13,6 +13,7 @@
 #include <semaphore>
 #include <span>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 #include <queue>
 
@@ -31,6 +32,13 @@ namespace Libraries::VideoOut {
 struct VideoOutPort;
 }
 
+namespace AmdGpu {
+struct PM4CmdEventWriteEop;
+struct Liverpool;
+}
+namespace Native {
+void RetireSubmissions(AmdGpu::Liverpool& gpu);
+}
 namespace AmdGpu {
 
 union PM4Header;
@@ -84,6 +92,17 @@ struct Liverpool {
     void NotePendingWrite(const struct PM4CmdWriteData& write_data, u32 num_bytes);
     /// spartanport: running checksum of graphics-register packets (see ApplyGraphicsRegisterPacket).
     u64 gfx_reg_checksum{};
+    /// spartanport: identifies the registers at the start of the current submission. With an equal
+    /// `gfx_reg_checksum`, which starts over with each submission, the registers are equal.
+    u64 gfx_state{};
+    static u64 NextState(u64 state, u64 reg_checksum) {
+        const u32 words[] = {u32(reg_checksum), u32(reg_checksum >> 32)};
+        return HashRegisterPacket(state, words, 2);
+    }
+    /// spartanport: moves on wherever guest memory a draw reads may change under the graphics queue:
+    /// a new submission, a wait, or a packet that writes memory. Between two draws of one epoch
+    /// nothing orders a write, so both read the same bytes. GPU command thread only.
+    u64 memory_epoch{1};
     /// Top-level graphics submissions, numbered for the draw preparation workers.
     static constexpr u64 NoSeq = ~0ull;
     u64 gfx_submit_seq{};
@@ -91,6 +110,36 @@ struct Liverpool {
     /// `dirty` (draw-preparation scanner) records the register blocks written.
     static void ApplyGraphicsRegisterPacket(Regs& regs, const PM4Header* header, u64& checksum,
                                             RegDirty* dirty = nullptr);
+    /// spartanport: SPARTAN_ENGINE_DRAW_CHECK=apply (stage 2 of the phase 4 and 5b spec,
+    /// prototype): inside an engine mesh range the register packets are held back and each draw
+    /// takes its registers from the engine record. One walk per packet walker (the GPU thread, the
+    /// draw-preparation scanner and workers), so they all reach the same registers and checksum.
+    struct EngineRecordWalk {
+        bool in_mesh = false;
+        bool recorded = false; ///< a record was applied since the last draw
+        bool in_rect = false;  ///< a rectangle record opened the range, its draw closes it
+        std::vector<const PM4Header*> tail;
+        u64 applied = 0, held = 0, unrecorded = 0, open_ends = 0;
+        u32 skip = 0; ///< the last record's dword distance to its draw (0: none); the reader clears it
+        u64 skipped = 0, skip_refused = 0, skip_unsafe = 0, dumps = 0;
+        std::unordered_map<u32, u64>* audit = nullptr; ///< registers the record leaves different
+    };
+    static void ApplyGraphicsPacket(EngineRecordWalk& walk, Regs& regs, const PM4Header* header,
+                                    u64& checksum, RegDirty* dirty = nullptr);
+    /// The end of a submission ends an open range too (the engine can submit mid-range).
+    /// spartanport: what a packet asks of the GPU thread, for PacketSteps.
+    enum class PacketUse {
+        Registers, ///< nothing beyond ApplyGraphicsPacket
+        Carry,     ///< handled, without a look at the registers
+        Act,       ///< handled, with the registers up to date
+        Decode,    ///< writes registers in a way a list of steps cannot hold
+    };
+    static PacketUse UseOf(const PM4Header* header);
+    /// spartanport: words from an engine record to its draw when the packets between them can be
+    /// jumped over, else 0. `left`: the buffer from the record on.
+    static u32 RecordJump(std::span<const u32> left, u32 skip);
+    static void EndGraphicsWalk(EngineRecordWalk& walk, Regs& regs, u64& checksum,
+                                RegDirty* dirty = nullptr);
 
 public:
     explicit Liverpool();
@@ -99,13 +148,7 @@ public:
     void SubmitGfx(std::span<const u32> dcb, std::span<const u32> ccb);
     void SubmitAsc(u32 gnm_vqid, std::span<const u32> acb);
 
-    void SubmitDone() noexcept {
-        std::scoped_lock lk{submit_mutex};
-        mapped_queues[GfxQueueId].ccb_buffer_offset = 0;
-        mapped_queues[GfxQueueId].dcb_buffer_offset = 0;
-        submit_done = true;
-        submit_cv.notify_one();
-    }
+    void SubmitDone() noexcept;
 
     void WaitGpuIdle() noexcept {
         std::unique_lock lk{submit_mutex};
@@ -133,6 +176,16 @@ public:
         return idle_generation.load(std::memory_order_acquire);
     }
 
+    /// spartanport: frames the guest ended (sceGnmSubmitDone), and those of them recorded whole.
+    std::atomic<u64> frames_done{};
+    std::atomic<u64> frames_closed{};
+
+    /// spartanport: submissions the GPU thread has decoded, their draws maybe still being recorded:
+    /// the next frame may be queued (the guest still waits for the idle before it goes on).
+    u64 DecodedGeneration() const {
+        return decoded_generation.load(std::memory_order_acquire);
+    }
+
     void SetVoPort(Libraries::VideoOut::VideoOutPort* port) {
         vo_port = port;
     }
@@ -150,17 +203,26 @@ public:
                 command_queue.emplace([&sem, &func] {
                     func();
                     sem.release();
-                });
+                }, false);
                 ++num_commands;
                 submit_cv.notify_one();
             }
             sem.acquire();
         } else {
             std::scoped_lock lk{submit_mutex};
-            command_queue.emplace(std::move(func));
+            command_queue.emplace(std::move(func), false);
             ++num_commands;
             submit_cv.notify_one();
         }
+    }
+
+    /// spartanport: a command that touches nothing but the draw pipe (Rasterizer::RunInOrder): the
+    /// GPU thread does not wait for the draw recording thread before it.
+    void SendOrderedCommand(auto&& func) {
+        std::scoped_lock lk{submit_mutex};
+        command_queue.emplace(std::move(func), true);
+        ++num_commands;
+        submit_cv.notify_one();
     }
 
     void ReserveCopyBufferSpace() {
@@ -197,6 +259,7 @@ public:
 #endif
 
 private:
+    friend void Native::RetireSubmissions(Liverpool& gpu);
     struct Task {
         struct promise_type {
             auto get_return_object() {
@@ -231,7 +294,8 @@ private:
 
     using CmdBuffer = std::pair<std::span<const u32>, std::span<const u32>>;
     CmdBuffer CopyCmdBuffers(std::span<const u32> dcb, std::span<const u32> ccb);
-    Task ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb, u64 seq = NoSeq);
+    Task ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb, u64 seq = NoSeq,
+                         std::shared_ptr<void> prep = {});
     Task ProcessCeUpdate(std::span<const u32> ccb);
     template <bool is_indirect = false>
     Task ProcessCompute(std::span<const u32> acb, u32 vqid);
@@ -254,6 +318,17 @@ private:
     VAddr indirect_args_addr{};
     u32 num_counter_pairs{};
     u64 pixel_counter{};
+    /// The occlusion dumps an engine record stands for, as its EventWrite packets would write them.
+    u32 WriteRecordDumps(const u32* record);
+    /// An occlusion dump (EventWrite PixelPipeStatDump): a growing fake pixel count per pair.
+    void DumpOcclusionCounters(u64* results) {
+        static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
+        static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
+        for (u32 i = 0; i < num_counter_pairs; ++i, results += 2) {
+            *results = pixel_counter | OcclusionCounterValidMask;
+        }
+        pixel_counter += OcclusionCounterStep;
+    }
 
     struct ConstantEngine {
         void Reset() {
@@ -285,11 +360,13 @@ private:
     // spartanport: distinguish submitted work from the generation covered by the idle interrupt.
     std::atomic<u64> submissions_total{};
     std::atomic<u64> idle_generation{};
+    std::atomic<u64> decoded_generation{};
     std::atomic<u32> num_commands{};
     std::atomic<bool> submit_done{};
     std::mutex submit_mutex;
     std::condition_variable_any submit_cv;
-    std::queue<Common::UniqueFunction<void>> command_queue{};
+    /// The command, and whether it only hands work to the draw pipe (SendOrderedCommand).
+    std::queue<std::pair<Common::UniqueFunction<void>, bool>> command_queue{};
     std::thread::id gpu_id;
 #if defined(__linux__) || defined(_WIN32)
     u32 gpu_tid{};
@@ -298,3 +375,12 @@ private:
 };
 
 } // namespace AmdGpu
+
+// spartanport: fence writes of end-of-pipe/-shader events (renderer/native_sync.cpp).
+namespace Native {
+void SignalEop(const AmdGpu::PM4CmdEventWriteEop& eop);
+void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data);
+void RunEventWriteEos(Vulkan::Rasterizer& rasterizer, const u8* data);
+// End of a batch of submissions: flush, labels written, then GPU idle (sceGnmSubmitDone).
+void RetireSubmissions(AmdGpu::Liverpool& gpu);
+} // namespace Native

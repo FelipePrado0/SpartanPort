@@ -3,15 +3,13 @@
   <img src="docs/images/spartanport-logo.png" alt="SpartanPort" width="600">
 </p>
 
-# SpartanPort
-
 <div align="center">
   <a href="https://trendshift.io/repositories/299469?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-299469" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/299469/daily?language=C%2B%2B" alt="FelipePrado0%2FSpartanPort | Trendshift" width="250" height="55"/></a>
+  <a href="https://recomplauncher.com/game/spartanport"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" alt="Get it on RecompLauncher" height="55"></picture></a>
 </div>
 
 <p align="center">
   <a href="https://discord.gg/WYvr634563"><img src="https://img.shields.io/badge/DISCORD_OFICIAL-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Unite al Discord oficial de SpartanPort" height="40"></a>
-  <a href="https://spartanport.com/es"><img src="https://img.shields.io/badge/SITIO_WEB-8B0000?style=for-the-badge&amp;logoColor=white" alt="Sitio web de SpartanPort" height="40"></a>
 </p>
 
 <p align="center">
@@ -25,67 +23,45 @@
 [English](https://github.com/FelipePrado0/SpartanPort/blob/main/README.md) | [Português (Brasil)](https://github.com/FelipePrado0/SpartanPort/blob/main/README.pt-BR.md) | **Español**
 
 **SpartanPort** es un port no oficial para PC de **God of War III Remastered** (PlayStation 4) para Windows 10/11
-y Linux (AppImage experimental).
+y Linux (AppImage).
 
 > **No se incluyen archivos del juego.** Necesitás un dump de tu propia PS4 (probados: CUSA01623 y
 > CUSA01715, versiones 01.00 y 01.02).
 > Este proyecto no está afiliado a Sony Interactive Entertainment ni a Santa Monica Studio, ni cuenta con su respaldo.
 > God of War es una marca registrada de Sony Interactive Entertainment.
 
+<p align="center"><i>"Zeus! Your son has returned! I bring the destruction of Olympus!"</i></p>
+
 <p align="center">
-  <img src="docs/images/releases/3.0.0/launcher-home.jpg" alt="Página de inicio del launcher de SpartanPort" width="720">
+  <img src="docs/images/releases/3.4.0/launcher-home.jpg" alt="Página de inicio del launcher de SpartanPort" width="720">
 </p>
-
-<details>
-<summary><b>Actualizar desde gow3_pc (versiones anteriores a la 2.8.0)</b></summary>
-
-Las versiones anteriores a la 2.8.0 no se migran: descargá la 2.8.0 de la
-[página de releases](https://github.com/FelipePrado0/SpartanPort/releases) e instalala desde cero.
-Para conservar tus partidas y ajustes en Windows, copiá estos elementos de la carpeta vieja a la
-nueva, si existen: `user/`, `mods/`, `spartanport.ini`, `settings.json`, `mods.json`,
-`mods_presets.json`, `patches.json` y `gamecontrollerdb.txt`. Desde la 2.5.0 o anterior, copiá
-`gow3.ini` como `spartanport.ini` y sacá el `settings.json` de `%APPDATA%\gow3-launcher`.
-
-En Linux, reemplazá el AppImage (ahora `spartanport-x86_64.AppImage`: actualizá las opciones de
-lanzamiento de Steam que usan el nombre viejo del archivo). Desde la 2.5.0 o anterior, copiá
-también `~/.local/share/gow3` a `~/.local/share/spartanport` (sin `user/cache` ni `out/`),
-renombrá ahí el `gow3.ini` a `spartanport.ini` y copiá `~/.config/gow3-launcher/settings.json` al
-lado.
-
-Si actualizaste la 2.6.0 o la 2.7.0 desde el propio launcher, borrá `God of War III.exe` y
-`_internal/` de su carpeta, y el viejo acceso directo `God of War III` del escritorio: todavía
-abren el launcher viejo.
-
-</details>
 
 ## Índice
 
-- [SpartanPort](#spartanport)
-  - [Índice](#índice)
-  - [Requisitos del sistema](#requisitos-del-sistema)
-  - [Descargar y jugar](#descargar-y-jugar)
-  - [Linux (AppImage, experimental)](#linux-appimage-experimental)
-  - [Qué funciona](#qué-funciona)
-  - [Configuración](#configuración)
-    - [Upscaling](#upscaling)
-    - [Idioma del menú](#idioma-del-menú)
-    - [Sin el launcher](#sin-el-launcher)
-  - [Controles](#controles)
-  - [Importar partidas de shadPS4](#importar-partidas-de-shadps4)
-  - [Overlays de terceros (Windows)](#overlays-de-terceros-windows)
-  - [Solución de problemas](#solución-de-problemas)
-  - [Reportar un bug](#reportar-un-bug)
-  - [Compilar desde el código fuente](#compilar-desde-el-código-fuente)
-    - [Windows](#windows)
-    - [Linux (Ubuntu 24.04)](#linux-ubuntu-2404)
-    - [Launcher en Rust](#launcher-en-rust)
-    - [Linux (Arch Linux)](#linux-arch-linux)
-  - [Tests](#tests)
-  - [Cómo contribuir](#cómo-contribuir)
-  - [Cómo funciona](#cómo-funciona)
-  - [Créditos](#créditos)
-  - [Colaboradores](#colaboradores)
-  - [Licencia](#licencia)
+- [Requisitos del sistema](#requisitos-del-sistema)
+- [Descargar y jugar](#descargar-y-jugar)
+- [Linux (AppImage)](#linux-appimage)
+- [Qué funciona](#qué-funciona)
+- [Configuración](#configuración)
+  - [Upscaling](#upscaling)
+  - [Idioma del menú](#idioma-del-menú)
+  - [Sin el launcher](#sin-el-launcher)
+- [Controles](#controles)
+- [Importar partidas de shadPS4](#importar-partidas-de-shadps4)
+- [Overlays de terceros (Windows)](#overlays-de-terceros-windows)
+- [Solución de problemas](#solución-de-problemas)
+- [Reportar un bug](#reportar-un-bug)
+- [Compilar desde el código fuente](#compilar-desde-el-código-fuente)
+  - [Windows](#windows)
+  - [Linux (Ubuntu 24.04)](#linux-ubuntu-2404)
+  - [Launcher en Rust](#launcher-en-rust)
+  - [Linux (Arch Linux)](#linux-arch-linux)
+- [Tests](#tests)
+- [Cómo contribuir](#cómo-contribuir)
+- [Cómo funciona](#cómo-funciona)
+- [Créditos](#créditos)
+- [Colaboradores](#colaboradores)
+- [Licencia](#licencia)
 
 ## Requisitos del sistema
 
@@ -102,33 +78,42 @@ abren el launcher viejo.
 Estos niveles son estimaciones basadas en reportes de la comunidad y en el equipo de pruebas. No
 se midieron en todas las placas y no garantizan el rendimiento.
 
-**Resultado de referencia:** una AMD Radeon RX 6700 XT, Ryzen 5 5600X y 32 GB promediaron 144 FPS
-(55 a 240) en 1080p nativo con el motor en 240 FPS. El juego se jugó de principio a fin en ese
-equipo.
+**Resultado de referencia (3.4.0):** un Ryzen 5 5600X con una Radeon RX 6700 XT y 32 GB, FPS sin
+límite, cámara quieta, sin upscaler y sin generación de fotogramas. Promedio de 32 lugares del juego:
+
+| Resolución | 3.3.0 | 3.4.0 |
+|---|---|---|
+| 480p | 201 FPS | 458 FPS |
+| 1080p | 203 FPS | 400 FPS |
+| 4K | 156 FPS | 177 FPS |
+
+En 4K el límite es la placa de video, por eso la mejora es menor.
 
 **También se necesita**
 
 - Windows 10 (1903 o posterior) o Windows 11, 64 bits. En Linux, glibc 2.39 o posterior (ver
-  [Linux](#linux-appimage-experimental)).
+  [Linux](#linux-appimage)).
 - Driver de video con Vulkan 1.3, actualizado.
 - CPU con AVX. Las CPU sin MOVBE, BMI1 o LZCNT (Ivy Bridge y anteriores, incluido Xeon E5 v2, y
   AMD FX) funcionan con instrucciones emuladas cuyo rendimiento todavía no se midió. Preferí
   Haswell (Xeon E5 v3) o posterior.
 - Archivo de paginación en C: de 16384 MB inicial y 24576 MB máximo si el juego se cierra con
   `error 1450` (ver [Solución de problemas](#solución-de-problemas)).
-- SSD para el juego y la caché de shaders. Los shaders se compilan mientras jugás y se cargan
-  desde el disco en las siguientes ejecuciones.
+- SSD para el juego y la caché de shaders. El primer inicio prepara los shaders y los guarda en el
+  disco; los pocos que falten se compilan mientras jugás.
 - Tu copia del juego: CUSA01623 o CUSA01715, versión 01.00 o 01.02.
 
 **Requisitos de funciones**
 
-- FSR 4: AMD Radeon RX 6000 o posterior e Intel Arc (ver [Upscaling](#upscaling)).
-- Generación de fotogramas: requiere un upscaler seleccionado.
+- FSR 4: AMD Radeon RX 6000 o posterior e Intel Arc. FSR 4.1 y XeSS: solo en Windows (ver
+  [Upscaling](#upscaling)).
+- Generación de fotogramas: cualquier placa.
 
 **Soporte limitado**
 
-- AMD Polaris (RX 400 y RX 500, incluida la RX 580): se investiga un cierre intermitente de
-  `SurfaceFormat` ([#1181](https://github.com/FelipePrado0/SpartanPort/issues/1181)).
+- AMD Polaris (RX 400 y RX 500, incluida la RX 580): se reportó un cierre intermitente de
+  `SurfaceFormat` ([#1181](https://github.com/FelipePrado0/SpartanPort/issues/1181)). Ya salió una
+  corrección, pero nadie la confirmó todavía en esas placas.
 - Gráficos integrados Intel: se investigan cierres y errores de renderizado.
 - Las placas con menos de 4 GB de VRAM pueden cerrarse con `ErrorOutOfDeviceMemory`. Bajá la
   resolución de render.
@@ -147,28 +132,31 @@ juego (la carpeta con `eboot.bin`, `sce_module` y `sce_sys`).
 3. Abrí **`SpartanPort.exe`**. Si Windows muestra "Windows protegió su PC", hacé clic en
    **Más información** y después en **Ejecutar de todas formas**: el programa no está firmado
    digitalmente.
-4. Hacé clic en **Choose the game folder**. Te lleva a la página **Game**. Junto a **Game folder**,
-   hacé clic en **Browse…** y elegí la carpeta que contiene `eboot.bin`.
-5. De vuelta en **Home**, aparecen la portada y "CUSA01623 · version 01.02". Ajustá **Quick
-   settings** si querés: modo de pantalla, límite de cuadros, resolución de render y tasa de
-   cuadros del motor.
-6. Hacé clic en **Save** para guardar los cambios pendientes y después en **PLAY**. El primer
-   inicio prepara la imagen del juego; la compilación de shaders también puede afectar el
-   inicio y el rendimiento en las próximas partidas.
+4. En el primer inicio, **Initial setup** te guía en tres pasos. En **Folders**, hacé clic en
+   **Browse…** junto a **Game folder** y elegí la carpeta que contiene `eboot.bin`. **Graphics card** y
+   **Video** (modo de pantalla, resolución de render y FPS) pueden quedar como están.
+5. Hacé clic en **Finish**. **Home** pasa a mostrar tu juego, por ejemplo "CUSA01623 · v01.02".
+6. Hacé clic en **PLAY**. El primer inicio tarda más: prepara el juego y sus shaders. **Esc**, o
+   **Círculo** en el control, omite los shaders, que entonces se compilan mientras jugás.
 
-Los parches y correcciones vienen incluidos y se aplican automáticamente: la corrección de
-texturas, saltar videos con X y 120 FPS están activados por defecto. Cambiá la resolución y la tasa
-de cuadros en **Home** o **Performance**.
-La corrección de pantalla negra al iniciar siempre se solicita, incluso con una selección
-antigua de parches guardada; cada parche se aplica solo donde coincide su firma. Un parche de
-resolución reemplaza la corrección de texturas.
+Podés cambiar todo después: la carpeta del juego en **Game**, la resolución y los FPS en
+**Performance**, la imagen en **Graphics**. Hacé clic en **Save** después de un cambio.
+
+El launcher se abre en inglés, y este texto usa los nombres en inglés. Para cambiar el idioma, usá
+**Launcher → Launcher language**.
+
+Los parches y correcciones vienen incluidos y se aplican solos: la corrección de texturas, saltar
+videos con X, la corrección de las paredes que atrapan a Kratos con FPS altos y el motor a 120 FPS
+están activados por defecto. La corrección de la pantalla negra al iniciar siempre se solicita. Un
+parche se aplica solo donde coincide su firma, y un parche de resolución reemplaza la corrección de
+texturas.
 
 **Mientras jugás**
 
-- **Insert** en el teclado, o **R3 + L2** en el control, abre el menú del port: trucos,
-  multiplicadores, imagen, rendimiento y el overlay de rendimiento.
-- Los shaders guardados se cargan en segundo plano. Una pequeña nota "Loading shader cache" en la
-  esquina muestra el progreso.
+- **F1** en el teclado, o **R3 + L2** en el control, abre el menú del port: imagen, rendimiento,
+  controles, sonido y trucos. Hasta la 3.3.0 la tecla era Insert.
+- **F9** con **Derecha** o **Izquierda**, o **R3** mantenido con **R1** o **L1**, sube o baja los FPS
+  del motor de a 5.
 
 **La próxima vez**
 
@@ -176,10 +164,10 @@ resolución reemplaza la corrección de texturas.
   un acceso directo en el escritorio o agregarlo a Steam con **Agregar un juego que no es de Steam**.
 - Tus partidas, la caché de shaders y el log están en la carpeta `user`, junto a
   `SpartanPort.exe`. Conservá esa carpeta cuando actualices.
-- **Advanced → Check for updates** descarga e instala una versión nueva. Tus partidas y ajustes se
+- **Launcher → Check for updates** descarga e instala una versión nueva. Tus partidas y ajustes se
   conservan.
 
-## Linux (AppImage, experimental)
+## Linux (AppImage)
 
 La build de Linux ejecuta el mismo runtime nativo y el mismo launcher. Fue probada en Arch Linux con
 una Radeon RX 7800 XT (RADV) en una sesión Wayland.
@@ -197,18 +185,18 @@ Fedora 42, Arch y openSUSE Tumbleweed; esto no comprueba gameplay en todas las G
    chmod +x spartanport-x86_64.AppImage
    ./spartanport-x86_64.AppImage
    ```
-3. Elegí la carpeta del juego, guardá los ajustes y presioná **PLAY**.
+3. Seguí **Initial setup** para elegir la carpeta del juego y después presioná **PLAY**.
 
-El AppImage se actualiza solo: **Advanced → Check for updates** (o el aviso al abrir el launcher)
-descarga el AppImage nuevo del release, verifica su SHA-256 y reemplaza el archivo. Necesita una
+El AppImage se actualiza solo: **Launcher → Check for updates** (o el aviso al iniciar, si
+activás **Check for updates when the launcher opens**) descarga el AppImage nuevo del release, verifica su SHA-256 y reemplaza el archivo. Necesita una
 carpeta con permiso de escritura; si no, abre la página de releases.
 
 - **Archivos:** ver [dónde están los archivos](#configuración).
 - **Carpeta de actualización:** si la actualización se volcó por separado del juego, elegila en
   **Game → Update folder**. Se superpone a la carpeta del juego sin modificar ninguna de las dos.
-- **Advanced → Linux:** sistema de ventanas (automático, Wayland o X11), GameMode y MangoHud. Solo se
+- **Launcher → Linux:** sistema de ventanas (automático, Wayland o X11), GameMode y MangoHud. Solo se
   pueden activar las herramientas instaladas en el sistema.
-- **Steam:** **Advanced → Add to Steam** agrega "SpartanPort" como juego que no es de
+- **Steam:** **Launcher → Add to Steam** agrega "SpartanPort" como juego que no es de
   Steam, con el ícono, las cápsulas vertical y horizontal, el fondo de la biblioteca y el logo hechos
   a partir de las imágenes del dump. Cerrá Steam primero (reescribe sus accesos directos al salir).
   El botón también está en el launcher de Windows (aún no probado ahí).
@@ -217,7 +205,7 @@ carpeta con permiso de escritura; si no, abre la página de releases.
   El AppImage es una aplicación nativa de Linux. Si no inicia con **Steam Linux Runtime**, seleccioná
   **Predeterminado** ahí para usar las bibliotecas del sistema.
 - **Entrada de menú:** el AppImage escribe `~/.local/share/applications/spartanport.desktop` al iniciar,
-  para que el launcher y la ventana del juego muestren su ícono en el dock; **Advanced → Linux** lo
+  para que el launcher y la ventana del juego muestren su ícono en el dock; **Launcher → Linux** lo
   desactiva y elimina la entrada. Cuando otra herramienta (Gear Lever, AppImageLauncher…) ya creó una
   entrada que inicia el mismo archivo, no crea la suya y elimina la propia, sin duplicados.
 
@@ -227,35 +215,45 @@ carpeta con permiso de escritura; si no, abre la página de releases.
 |---|---|---|---|
 | Gameplay, menús, cinemáticas | Funciona | Siempre | Videos H.264 |
 | Audio | Funciona | Siempre | Música, voces y efectos (ATRAC9, MP3) |
-| Control y teclado | Funciona | Game → Controls | SDL3, ambos al mismo tiempo, remapeables |
-| Partidas y autoguardado | Funciona | Siempre | Lista de partidas en pantalla, como en la PS4 |
-| Copias y restauración de partidas | Funciona | Game → Save backups | Una copia antes de cada inicio |
-| Parches de resolución y FPS | Funciona | Home / Performance | 480p a 4K; motor a 100, 120, 144 o 240 FPS |
-| Ultrawide | Beta | Render resolution | 21:9, 32:9 y 16:10; [docs/ultrawide.md](docs/ultrawide.md) |
-| Upscaling (FSR 3.1, FSR 4, TAA) | Funciona | Graphics → Upscaling (desactivado) | FSR 4: RX 6000 o posterior y Arc; [Upscaling](#upscaling) |
-| Generación de fotogramas (FSR 2x) | Experimental | Graphics → Upscaling (desactivada) | Requiere un upscaler |
-| Compilación de shaders en segundo plano | Funciona | Performance → Shaders (activada) | Puede haber tirones la primera vez |
-| Menú dentro del juego | Funciona | Insert / R3+L2 | Pestañas abajo |
-| Overlay de rendimiento | Funciona | Graphics → Overlay o Insert → Overlay (desactivado) | FPS, tiempo de cuadro, GPU, CPU, RAM, VRAM |
+| Control y teclado | Funciona | Página Controls | SDL3, ambos al mismo tiempo, remapeables |
+| Partidas y autoguardado | Funciona | Siempre | Lista de partidas en pantalla, con una foto de cada lugar y espacio para 512 partidas |
+| Copias y restauración de partidas | Funciona | Game → Save backups | Una copia al iniciar cuando las partidas cambiaron |
+| Parches de resolución y FPS | Funciona | Performance | 480p a 8K; motor de 30 a 240 FPS (120 por defecto) o sin límite (desactivado) |
+| Ultrawide | Beta | Render resolution | 21:9, 32:9, 48:9, 16:10, 4:3 y pantallas verticales; [docs/ultrawide.md](docs/ultrawide.md) |
+| Upscaling (FSR 3.1, FSR 4, FSR 4.1, TAA, XeSS) | Funciona | Graphics → Upscaling (desactivado) | Qué puede usar cada placa: [Upscaling](#upscaling) |
+| Generación de fotogramas (FSR 2x, 3x, 4x) | Funciona | Graphics → Upscaling (desactivada) | Cualquier placa, con o sin upscaler, en todas las resoluciones |
+| Compilación de shaders en segundo plano | Funciona | Performance → Shaders (activada) | El primer inicio prepara los shaders; todavía puede haber un tirón la primera vez |
+| Menú dentro del juego | Funciona | F1 / R3+L2 | Pestañas abajo |
+| Overlay de rendimiento | Funciona | Graphics → Overlay o F1 → Performance (activado) | FPS, tiempo de cuadro, GPU, CPU, RAM, VRAM, renderizador en uso |
 | Trofeos | Funciona | F8 / R3+R2 | Cuatro temas de notificación; [docs/TROPHIES.es.md](docs/TROPHIES.es.md) |
 | Íconos de botones en el juego | Funciona | Controls (desactivado) | Xbox, Nintendo o teclado; [docs/CONTROLS.es.md](docs/CONTROLS.es.md) |
-| Cámara libre | Experimental | Controls (desactivada), G / R3 en el juego | [docs/CONTROLS.es.md](docs/CONTROLS.es.md#cámara-libre-experimental) |
+| Cámara libre | Funciona | Cheats (desactivada), G / L3 en el juego | [docs/CONTROLS.es.md](docs/CONTROLS.es.md#cámara-libre) |
+| Cámara Over The Shoulder, fijado de objetivo | Funciona | Cheats (cámara desactivada, fijado activado), G / L3 y T / R3 en el juego | [docs/CONTROLS.es.md](docs/CONTROLS.es.md#cámara-over-the-shoulder) |
+| New Game+ | Funciona | Una dificultad ya terminada | Con todas las armas y mejoras, desde cero, o una partida nueva normal |
+| Barras de vida y números de daño | Funciona | Graphics o F1 → Game (desactivados) | Enemigos, jefes, daño del combo |
+| Renderizador nativo | Experimental | Performance → GPU data (activado) | El juego dibujado por nuestro propio renderizador; [Cómo funciona](#cómo-funciona) |
 | Mods | Funciona | `.zip` en la carpeta `mods` | [docs/MODS.es.md](docs/MODS.es.md) |
-| Linux | Experimental | `spartanport-x86_64.AppImage` | glibc 2.39 o posterior; [Linux](#linux-appimage-experimental) |
+| Linux | Funciona | `spartanport-x86_64.AppImage` | glibc 2.39 o posterior; [Linux](#linux-appimage) |
 
 **Pestañas del menú dentro del juego**
 
-- **Game:** trucos (vida, magia, medidor de objeto y Furia de Esparta infinitos, máximo de orbes
-  rojos, QTE automático), multiplicadores de 0,1x a 100x para orbes y daño, y una barra de vida de
-  enemigos.
-- **Image:** modo de pantalla, VSync y nitidez RCAS.
-- **Performance:** límite de cuadros, cuadros en cola y compilación de shaders en segundo plano; la
-  resolución de render, la tasa de cuadros del motor y las opciones de lectura de la GPU se aplican
-  con "Apply and restart".
-- **Overlay:** los elementos mostrados, tamaño de fuente, esquina, opacidad del fondo y diseño. Los
-  números son el uso del propio juego, no el de todo el sistema.
+- **Display:** modo de pantalla, VSync, monitor, relación de aspecto, brillo y colores, y HDR.
+- **Graphics:** antialiasing, nitidez, upscaler, generación de fotogramas, efectos, sombras, texturas,
+  campo de visión y el tamaño y el lugar del HUD.
+- **Performance:** límite de FPS, FPS del motor, resolución de render y opciones de datos de la GPU, y
+  el overlay de rendimiento. Sus números son el uso del propio juego, no el de todo el sistema.
+- **Game:** idioma del menú, barras de vida de los enemigos y de los jefes, números de daño y ocultar
+  el HUD.
+- **Controls:** íconos de botones, vibración, barra de luz, mouse, las cámaras libre y Over The
+  Shoulder y el fijado de objetivo.
+- **Audio:** volumen y parlantes.
+- **Cheats:** vida, magia, medidor de objeto y Furia de Esparta infinitos, máximo de orbes rojos, QTE
+  automático y multiplicadores de 0,1x a 100x para orbes y daño.
+- **Menu:** mantener el juego en marcha detrás del menú, la opacidad y el tamaño del menú, e
+  información de tu sistema.
 
-El menú sigue el idioma del launcher (ver [Idioma del menú](#idioma-del-menú)).
+La mayoría de las opciones cambia al instante. El menú marca las que necesitan **Apply and restart**.
+Sigue el idioma del launcher (ver [Idioma del menú](#idioma-del-menú)).
 
 ## Configuración
 
@@ -272,8 +270,15 @@ El menú sigue el idioma del launcher (ver [Idioma del menú](#idioma-del-menú)
 La carpeta del port es la que tiene `SpartanPort.exe`; `user\` está al lado. Con una **Saves
 folder** personalizada, las partidas y el log van ahí.
 
+Iniciado desde RecompLauncher, todo esto está en la carpeta `recompdata` del juego, en Windows y en
+Linux (`SPARTAN_DATA_DIR` sigue teniendo prioridad cuando está definida). Mientras `recompdata` no
+tiene partidas, las de antes (`user\savedata` y los trofeos) se copian ahí una sola vez, con
+`settings.json` y `spartanport.ini` cuando `recompdata` no tiene los suyos; la carpeta vieja queda como
+está. En Linux, una copia de seguridad vieja de RecompLauncher se restaura a mano: copiá su carpeta
+`savedata` a `recompdata/user/`.
+
 **Escala de la interfaz:** elegí **Auto (fits the screen)** (el valor por defecto), **1x** o
-**1.5x** en **Advanced → Launcher** y hacé clic en **Save**. Los textos, controles y el diseño
+**1.5x** en la página **Launcher** y hacé clic en **Save**. Los textos, controles y el diseño
 cambian de tamaño juntos, sin cambiar la resolución del juego. Auto sigue la escala del escritorio
 que informa el sistema de ventanas, reducida cuando hace falta para que la ventana de 1280 × 800
 entre en el 90 % del monitor, y nunca por debajo de 1x. 1x y 1.5x son tamaños fijos en píxeles de
@@ -284,6 +289,10 @@ pantalla.
 | Opción | Valores | Por defecto | Cuándo cambiarla |
 |---|---|---|---|
 | Graphics card | Automatic, o una de tus placas | Automatic | El juego corre en la placa integrada: elegí la dedicada |
+| Native renderer | On, Off | On | Sombras u objetos incorrectos o que faltan: Off, que vuelve al renderizador más lento de la 3.3.0. Necesita Two-stage GPU pipeline |
+| Game reads GPU data without waiting | On, Off | On | Iluminación u objetos incorrectos: Off (cuesta muchos FPS) |
+| Fast screen effects | On, Off | On | Un desenfoque, distorsión o efecto de color aparece estirado o corrido: Off |
+| Two-stage GPU pipeline | Auto, On, Off | Auto | El juego está inestable: Off (también desactiva el renderizador nativo) |
 | Stream buffer memory | System RAM (cached), System RAM (uncached), GPU memory | System RAM (cached) | GPU memory restaura el comportamiento anterior a esta opción; la RAM del sistema puede subir los FPS en notebooks con NVIDIA |
 | Game multisampling | Automatic, Off, On | Automatic | Líneas negras en la iluminación: Off. Para mantener el multimuestreo igual: On |
 | Deferred GPU readbacks | On, Off | On | Texturas o sombras incorrectas: Off (puede causar tirones) |
@@ -297,35 +306,39 @@ muestra lo que se aplicó.
 
 ### Upscaling
 
-Elegí el upscaler y el preset de calidad en **Gráficos → Upscaling**, en el menú **Pantalla** del
-juego o en el menú **Insert** (**Image**). El valor por defecto es Desactivado. El preset renderiza
-una fracción de la resolución de render y el upscaler reconstruye la resolución completa; cada
-preset muestra la resolución en que renderiza. Los cambios se aplican al reiniciar (**Aplicar y
-reiniciar** en el juego).
+Elegí el upscaler y el preset de calidad en **Graphics → Upscaling** en el launcher, en el menú **F1**
+(**Graphics**) o en el menú **Pantalla** del propio juego. El valor por defecto es Off. El preset
+renderiza una fracción de la resolución de render y el upscaler reconstruye la resolución completa;
+cada preset muestra la resolución en que renderiza. Los cambios se aplican al reiniciar (**Apply and
+restart** en el juego).
 
 | Upscaler | Placas de video | Sistemas | Notas |
 |---|---|---|---|
 | FSR 3.1 | Cualquier placa | Windows, Linux | Se usa en lugar de FSR 4.1 donde no está disponible |
+| FSR 3.1 (native HUD and text) | Cualquier placa | Windows, Linux | FSR 3.1 con el HUD y los textos dibujados en la resolución completa. Mantiene el juego en 1920x1080 e ignora el preset |
 | FSR 4 | AMD Radeon RX 6000 o posterior, Intel Arc | Windows, Linux | El modelo abierto de FSR 4, incluido |
-| FSR 4.1 | AMD Radeon RX 7000 y RX 9000 (todavía no confirmado) | Windows | Necesita el runtime Vulkan del driver de AMD (`amdvkffx64.dll`, Adrenalin 26.10.1 o posterior). La RX 6000 lo tiene solo para DirectX 12 y usa FSR 3.1; el menú indica el motivo (**Insert → Image**) |
+| FSR 4.1 | AMD Radeon RX 7000 y RX 9000 (todavía no confirmado) | Windows | Necesita el runtime Vulkan del driver de AMD (`amdvkffx64.dll`, Adrenalin 26.10.1 o posterior). La RX 6000 lo tiene solo para DirectX 12 y usa FSR 3.1; el menú indica el motivo (**F1 → Graphics**) |
 | TAA | Cualquier placa | Windows, Linux | Antialiasing a la resolución completa, sin upscaling |
+| XeSS | Placas cuyo driver tiene las funciones de Vulkan que necesita | Windows | El antialiasing de Intel a la resolución completa, sin upscaling. Su biblioteca viene con el port |
 
-La generación de fotogramas AMD FSR (2x) añade un fotograma generado entre los del juego. Activala
-en **Gráficos → Upscaling** o en los menús del juego, con un escalador seleccionado. Se aplica al
-instante; al desactivarla se mantiene el escalador.
+La generación de fotogramas AMD FSR añade uno, dos o tres fotogramas generados entre los del juego (2x, 3x, 4x). Activala
+en **Graphics → Upscaling** o en los menús del juego, con o sin upscaler. Funciona en cualquier placa y
+en todas las resoluciones, y cambia al instante, sin reiniciar.
 
 ### Idioma del menú
 
-El menú Insert / R3+L2 y la ventana de trofeos (F8 / R3+R2) usan el idioma del launcher
-(**Advanced → Launcher language**): inglés, portugués, español, francés, alemán, italiano, polaco,
-turco, indonesio, ruso y chino. **Idioma**, arriba de la pestaña **Juego** del menú (y de la página
-**Notificaciones** de la ventana de trofeos), los cambia al instante y queda guardado en
-`spartanport.ini` (`ui_language`); **Igual que el launcher** vuelve a seguir al launcher. Los nombres
+El menú F1 / R3+L2 y la ventana de trofeos (F8 / R3+R2) usan el idioma del launcher
+(**Launcher → Launcher language**): inglés, portugués, español, francés, alemán, italiano, polaco,
+turco, indonesio, ruso, checo, japonés, coreano y chino. **Language**, arriba de la pestaña **Game** del menú (y de la página
+**Notifications** de la ventana de trofeos), los cambia al instante y queda guardado en
+`spartanport.ini` (`ui_language`); **Same as the launcher** vuelve a seguir al launcher. Los nombres
 de los trofeos cambian con él (el launcher los escribe en todos los idiomas en `user/trophy_texts/`).
-Esto no cambia el idioma del texto ni de las voces del propio juego. Árabe, japonés y coreano dejan
-el menú en inglés: su fuente no los dibuja.
+Esto no cambia el idioma del texto ni de las voces del propio juego. En árabe, el menú queda en inglés.
 
-**Chino:** seleccioná **简体中文** en **Advanced → Launcher language**. Sin el launcher, usá
+**Japonés, coreano y chino** se dibujan con una fuente ya instalada en tu sistema, y ninguna fuente
+viene con el port. Sin ella, el menú queda en inglés y el log dice por qué.
+
+**Chino:** seleccioná **简体中文** en **Launcher → Launcher language**. Sin el launcher, usá
 `SPARTAN_UI_LANGUAGE=zh`. El launcher prefiere una fuente CJK instalada (Microsoft YaHei UI en
 Windows, Noto Sans CJK SC u otra familia CJK en los demás sistemas). El menú del juego combina una
 fuente china instalada con su fuente integrada: YaHei/SimHei en Windows, las ubicaciones comunes de
@@ -346,11 +359,14 @@ guardados tienen prioridad.
 | `SPARTAN_STREAM_MEMORY` | `cached`, `host`, `device` | Stream buffer memory |
 | `SPARTAN_NO_MSAA` | `1` (desactiva), `0` (activa) | Game multisampling |
 | `SPARTAN_DEFERRED_READBACK` | `1`, `0` | Deferred GPU readbacks |
+| `SPARTAN_NATIVE_RENDERER` | `1`, `0` | Renderizador nativo. Un inicio directo sin esta variable usa el renderizador antiguo |
 | `SPARTAN_UI_LANGUAGE` | Código de idioma, por ejemplo `zh` | Idioma del menú |
 | `SPARTAN_KEY_MAP` | `cross=Space\|K,square=Mouse Left` | Mapeo del teclado, con teclas alternativas después de `\|` |
 | `SPARTAN_SWITCH_ATTACKS` | `1` | Ataques de cambio con L1 |
 | `SPARTAN_FREE_CAMERA` | `1` | Cámara libre |
 | `SPARTAN_FREE_CAMERA_LIMITS` | `yaw,pitch` en grados | Cuánto gira la cámara libre |
+| `SPARTAN_SHOULDER_CAMERA` | `1` | Cámara Over The Shoulder |
+| `SPARTAN_TARGET_LOCK` | `1`, `0` | Fijado de objetivo |
 | `SPARTAN_GLYPH_STYLE` | `auto`, `xbox`, `nintendo`, `keyboard` | Íconos de botones en el juego |
 
 ## Controles
@@ -376,12 +392,13 @@ Valores por defecto; cambialos en la página **Controls** del launcher, sección
 | Tab | Options |
 | P | clic del touchpad izquierdo (modo foto) |
 | Esc | clic del touchpad derecho (menú de pausa) |
-| Insert | el menú del port (R3+L2 en el control) |
-| G | activa y desactiva la cámara libre (un toque de R3 en el control), cuando la cámara libre está activada |
+| F1 | el menú del port (R3+L2 en el control) |
+| G | activa y desactiva la cámara libre o la Over The Shoulder (un toque de L3 en el control), cuando una de ellas está activada |
+| T | fijado de objetivo de la cámara Over The Shoulder (un toque de R3 en el control) |
 
 Más en [docs/CONTROLS.es.md](docs/CONTROLS.es.md): giros del stick y puntería con el mouse, teclas
-alternativas, controles sin touchpad, controles USB genéricos, ataques de cambio, la cámara libre y
-los íconos de botones en el juego.
+alternativas, controles sin touchpad, controles USB genéricos, ataques de cambio, las cámaras
+libre y Over The Shoulder y los íconos de botones en el juego.
 
 ## Importar partidas de shadPS4
 
@@ -403,10 +420,8 @@ son del juego de PS3 y no funcionan. Usá el mismo ID de título (este ejemplo u
    información mostrada.
 6. Iniciá el port y elegí **Load Game**. También se pueden importar partidas completadas.
 
-El diálogo de partidas del port muestra como máximo **32 entradas**. Si el slot importado no aparece
-en una lista larga, probalo con una **Saves folder** separada que contenga solo ese slot en
-`savedata\1\CUSA01623\`, con su carpeta de metadatos vecina. Conservá las partidas originales y
-restaurá la configuración anterior de Saves folder después de probar.
+La pantalla de partidas muestra las **512 más nuevas** e indica cuántas más antiguas quedaron fuera;
+siguen en la carpeta.
 
 ### Copiar partidas en las dos direcciones con un script
 
@@ -452,7 +467,7 @@ problemas ya están corregidos ahí. Si el tuyo no está en la lista, mirá [Rep
 
 ### Mensajes de error
 
-Abrí **Advanced → Log**, o `user\last_run.log`, y buscá el mensaje cerca del final.
+Abrí **Support → Log**, o `user\last_run.log`, y buscá el mensaje cerca del final.
 
 | Mensaje en el log | Causa | Solución |
 |---|---|---|
@@ -460,7 +475,7 @@ Abrí **Advanced → Log**, o `user\last_run.log`, y buscá el mensaje cerca del
 | `prepare failed: expected PS4 SELF` | La carpeta elegida no es un dump preparado correctamente | Elegí la carpeta con `eboot.bin`. Si sigue fallando, extraé el PKG de nuevo o hacé un dump nuevo |
 | `cannot create ... guest memory (error 1450)` o `cannot commit ... guest memory` | Windows se quedó sin memoria virtual | Aumentá el archivo de paginación (pasos abajo) |
 | `ErrorOutOfDeviceMemory` (código 23) | La placa de video se quedó sin memoria, normalmente al cargar un área | Bajá la resolución de render y la **Calidad de texturas** (**Opciones → Gráficos** del juego); cerrá otros programas que usen la GPU |
-| `SurfaceFormat: Unknown data_format` | Cierre conocido en AMD Polaris (RX 400, RX 500) | Actualizá el driver de AMD y adjuntá tu log en [#1181](https://github.com/FelipePrado0/SpartanPort/issues/1181) |
+| `SurfaceFormat: Unknown data_format` | Cierre conocido en AMD Polaris (RX 400, RX 500) | Actualizá el port y el driver de AMD y bajá la **Calidad de texturas** o la resolución de render. Si sigue pasando, [reportalo](#reportar-un-bug) con tu log |
 | `Device lost` | Cierre del driver, más común en gráficos integrados Intel | Actualizá el driver de video y reportalo con tu log |
 
 **Archivo de paginación:** **Win + R** → `SystemPropertiesAdvanced` → configuración de
@@ -479,22 +494,25 @@ desempaquetados; los segmentos SELF cifrados o comprimidos necesitan un dump bie
   **Performance → Graphics card**. Si el log se corta temprano, extraé el juego de nuevo: una
   extracción defectuosa también lo causa. Borrar la caché de shaders no es una solución general y
   hace más lento el próximo inicio.
-- **La ventana se cierra sin mensaje:** leé las últimas líneas de **Advanced → Log** y reportalo
+- **La ventana se cierra sin mensaje:** leé las últimas líneas de **Support → Log** y reportalo
   con `user/last_run.log`.
 
 ### Gráficos
 
-- **Texturas de colores o corruptas después de un rato de juego:** la caché de texturas libera
-  memoria demasiado pronto ([#1059](https://github.com/FelipePrado0/SpartanPort/issues/1059)). Reiniciar el juego lo soluciona en el momento.
-  Bajá **Calidad de texturas** o la resolución de render. Desde la 3.1.0, la caché espera más en
-  placas con menos de 8 GB.
+- **Sombras u objetos incorrectos o que faltan:** desactivá **Performance → GPU data → Native renderer**
+  y volvé a abrir el juego. Si eso lo soluciona, [reportalo](#reportar-un-bug) con tu log y el lugar del
+  juego, para que se corrija el renderizador.
+- **Texturas de colores o corruptas después de un rato de juego**
+  ([#1059](https://github.com/FelipePrado0/SpartanPort/issues/1059)): actualizá primero, porque esto se
+  viene corrigiendo desde la 3.1.0. Si sigue pasando, reiniciar el juego lo soluciona en el momento;
+  bajá la **Calidad de texturas** o la resolución de render.
 - **Texturas amarillas, naranjas o blancas, o iluminación incorrecta:** desactivá **Performance →
   GPU data → Deferred GPU readbacks** y reiniciá. Puede causar tirones.
 - **Líneas negras en la iluminación:** poné **Performance → GPU data → Game multisampling** en **Off**.
 - **Falta el piso, Kratos cae a través del escenario o la pantalla de carga no termina:** seguidos
   en [#1133](https://github.com/FelipePrado0/SpartanPort/issues/1133) y [#1131](https://github.com/FelipePrado0/SpartanPort/issues/1131). Cargá el último checkpoint y adjuntá tu log en el issue.
-- **Tirones y efectos que faltan la primera vez que ves un área:** los shaders se compilan la
-  primera vez y salen de la caché en las siguientes. No borres la caché de shaders salvo que una
+- **Tirones y efectos que faltan la primera vez que ves un área:** un shader que no se
+  preparó en el primer inicio se compila la primera vez y sale de la caché en las siguientes. No borres la caché de shaders salvo que una
   corrección lo pida.
 - **El overlay (RTSS, Afterburner, ReShade) no aparece:** ver
   [Overlays de terceros](#overlays-de-terceros-windows).
@@ -502,7 +520,8 @@ desempaquetados; los segmentos SELF cifrados o comprimidos necesitan un dump bie
 
 ### Rendimiento
 
-- **FPS bajos con la CPU cerca del 100%:** bajá la resolución de render. Si los FPS no cambian, el
+- **FPS bajos con la CPU cerca del 100%:** revisá que **Performance → GPU data → Native renderer** esté
+  activado y después bajá la resolución de render. Si los FPS no cambian, el
   límite es la CPU: poné el motor en 60 FPS, cerrá programas en segundo plano y, en una notebook,
   conectala a la corriente y usá el modo de energía de máximo rendimiento. Las CPU con 4 hilos o
   menos son las más afectadas.
@@ -512,8 +531,10 @@ desempaquetados; los segmentos SELF cifrados o comprimidos necesitan un dump bie
 - **FPS bajos en una notebook con NVIDIA:** dejá **Performance → GPU data → Stream buffer memory**
   en **System RAM (cached, default)**.
 - **GPU débil:** las sombras son lo que más pesa. Desactivalas en **Opciones → Gráficos** del juego.
-- **La generación de fotogramas baja los FPS:** en investigación ([#1193](https://github.com/FelipePrado0/SpartanPort/issues/1193)). Desactivala
-  y reportalo con un log con ella activada y otro con ella desactivada.
+- **La generación de fotogramas baja los FPS:** ese trabajo lo hace la placa de video, así que una placa
+  que ya está al límite puede perder cuadros del juego. Los reportes se siguen en
+  [#1193](https://github.com/FelipePrado0/SpartanPort/issues/1193). Adjuntá un log con ella activada y
+  otro con ella desactivada.
 
 ### Idioma y controles
 
@@ -531,7 +552,7 @@ desempaquetados; los segmentos SELF cifrados o comprimidos necesitan un dump bie
 - **`GLIBC_2.xx not found`:** el AppImage necesita glibc 2.39 o posterior. Actualizá la distribución
   o [compilá desde el código fuente](#linux-ubuntu-2404).
 - **Steam abre el AppImage con Proton:** seleccioná **Steam Linux Runtime** en la compatibilidad del
-  acceso directo (ver [Linux](#linux-appimage-experimental)).
+  acceso directo (ver [Linux](#linux-appimage)).
 
 ## Reportar un bug
 
@@ -539,12 +560,16 @@ desempaquetados; los segmentos SELF cifrados o comprimidos necesitan un dump bie
    y probá de nuevo.
 2. Buscá en los [issues](https://github.com/FelipePrado0/SpartanPort/issues?q=is%3Aissue), abiertos y
    cerrados, tu mensaje de error, escena y placa de video.
-3. Abrí un [issue nuevo](https://github.com/FelipePrado0/SpartanPort/issues/new/choose) con el
-   formulario y adjuntá, justo después de cerrar el juego:
-   - `user/last_run.log` y `user/last_run.jsonl` (también en **Advanced → Log**). Con una **Saves
-     folder** personalizada, están en esa carpeta.
+3. En el launcher, usá **Support → Report a bug**. Guarda un zip con los logs y abre el formulario en
+   GitHub; adjuntá el zip ahí. Hacelo justo después de cerrar el juego.
+4. Indicá en el formulario:
    - La versión del port, la placa de video y el driver, la CPU, y el ID y la versión del juego.
-   - Una partida guardada de antes del problema, cuando pasa en un lugar puntual.
+   - La resolución de render, el upscaler y el renderizador en uso (nativo o emulado).
+   - En qué lugar del juego pasa. Una partida guardada de antes del problema ayuda mucho.
+
+Sin el launcher, abrí un [issue nuevo](https://github.com/FelipePrado0/SpartanPort/issues/new/choose) y
+adjuntá `user/last_run.log` y `user/last_run.jsonl`. Con una **Saves folder** personalizada, están en
+esa carpeta.
 
 Para ayuda rápida, preguntá en el [Discord](https://discord.gg/WYvr634563).
 
@@ -677,9 +702,9 @@ consola MSYS2 CLANG64 después de `source ./msys2-env.sh` y agregá `.exe` a los
 | Imports del sistema | `out/spartanport-probe out/boot-linked.bin --app0 "<carpeta del juego>" --check-imports` | Windows, Linux | Sí |
 
 - Los snapshots de las páginas en `launcher-rust/snapshots/` se comparan píxel a píxel solo en Windows.
-- El código Python es la referencia congelada de la que se portó el launcher en Rust; no se
-  empaqueta. `python -m unittest discover -s tests -p "test_launcher_parity_doc.py"` comprueba que
-  cada test del launcher en Python tiene su fila en `docs/specs/2026-10-21-rust-launcher-parity.md`,
+- El código Python es la referencia congelada de la que se portó el runner en Rust; no se
+  empaqueta. `python -m unittest discover -s tests -p "test_runner_parity_doc.py"` comprueba que
+  cada test del runner en Python tiene su fila en `docs/specs/2026-10-22-rust-runner-parity.md`,
   y `tools/runner_fixtures.py` genera los fixtures de los tests de paridad del runner en Rust.
 - `ui-language-test` comprueba que cada idioma del menú tenga todos los textos y conserve los
   argumentos de cada formato printf. `chinese-ui-test` omite sus verificaciones de caracteres, con un
@@ -704,13 +729,18 @@ SpartanPort lo mantienen dos personas en su tiempo libre, así que toda ayuda es
 
 La parte de la CPU es nativa: el ejecutable original del juego corre directamente en el procesador
 de la PC (la PS4 usa la misma arquitectura x86-64), y un runtime escrito para este juego reemplaza
-las bibliotecas del sistema de la PS4, sin emulación de CPU. Los gráficos se traducen: corren
-sobre el video core de [shadPS4](https://github.com/shadps4-emu/shadPS4), que convierte los
-comandos y shaders de la GPU de la PS4 a Vulkan, con las correcciones de renderizado del juego de
-la [rama `eltutz` de cuesta4](https://github.com/cuesta4/shadPS4/tree/eltutz). Ejecutar el
-código del juego directamente en la CPU es también como funciona shadPS4; lo que este proyecto
-cambia es la capa del sistema y el trabajo específico del juego (parches, caché de shaders en
-segundo plano, launcher y menú dentro del juego).
+las bibliotecas del sistema de la PS4, sin emulación de CPU. Ejecutar el código del juego
+directamente en la CPU es también como funciona [shadPS4](https://github.com/shadps4-emu/shadPS4).
+
+Desde la 3.4.0, el dibujado también es nativo. El renderizador propio de SpartanPort toma lo que el
+motor del juego quiere dibujar y lo envía directamente a Vulkan, en vez de armar antes los comandos de
+la GPU de la PS4 para después traducirlos. En las escenas que contamos, dibuja del 99 al 100% del juego.
+El port todavía usa partes del video core de shadPS4: la traducción de los shaders del juego y las
+cachés de texturas y de buffers, con las correcciones de renderizado del juego de la
+[rama `eltutz` de cuesta4](https://github.com/cuesta4/shadPS4/tree/eltutz). El video core también dibuja
+lo que el renderizador nativo todavía no hace, y el juego entero cuando el renderizador nativo está
+desactivado o no puede iniciar.
+
 Es un fork del [port para Windows de Supermedo](https://github.com/Supermedo/bloodborne_pc) de
 [bloodborne_pc de deadinside28](https://github.com/deadinside28/bloodborne_pc) (ver
 [Créditos](#créditos)).
@@ -725,12 +755,13 @@ Es un fork del [port para Windows de Supermedo](https://github.com/Supermedo/blo
 | Preparación | `launcher-rust/src/core`, `launcher-rust/src/runner` | Lee `eboot.bin`, aplica sus relocaciones y enlaza las `libc` y `libSceFios2` propias del juego en una sola imagen |
 | Loader | `src/probe.c` | Carga la imagen, instala los hooks validados (trucos, multiplicadores, barra de vida) e inicia el código original del juego |
 | Runtime | `src/runtime_*.c` | Reimplementa las funciones del sistema de la PS4: memoria, hilos, archivos, audio, video, control, partidas y servicios |
-| GPU | `gpu/shadps4/` | El video core de shadPS4, que traduce los comandos y shaders de la GPU de la PS4 a Vulkan, con las correcciones de cuesta4 para este juego (rama `eltutz`) y el trabajo de velocidad de este port (caché de shaders en segundo plano, lecturas diferidas) |
+| Renderizador nativo | `renderer/`, `src/native_mesh_hook.h`, `gpu/shim/` | Toma los dibujos del motor del juego y los envía a Vulkan |
+| Video core | `gpu/shadps4/` | El video core de shadPS4: traduce los shaders del juego, mantiene las cachés de texturas y de buffers y traduce los comandos de la GPU de la PS4 cuando el renderizador nativo está desactivado, con las correcciones de cuesta4 para este juego (rama `eltutz`) y el trabajo de velocidad de este port (caché de shaders en segundo plano, lecturas diferidas) |
 | Menú dentro del juego | `gpu/shim/spartanport_overlay.cpp` | El menú Dear ImGui y el overlay de rendimiento; ajustes en `gpu/shim/spartanport_settings.cpp` |
 | Parches | `patches/CUSA01623.xml`, `launcher-rust/src/core` | Se aplican en memoria al iniciar, sin modificar los archivos del juego |
 | Launcher | `launcher-rust/src/ui` | Ajustes, parches, mods, controles y el botón de jugar |
 
-El Python de `scripts/` y `launcher/` se conserva como la referencia congelada de la que se portó el código Rust; ya no se distribuye.
+El Python de `scripts/` se conserva como la referencia congelada de la que se portó el código Rust; ya no se distribuye.
 
 Más documentación: [mods](docs/MODS.es.md), [parches](docs/PATCHES.es.md),
 [controles](docs/CONTROLS.es.md), [mapa de cuadros e historial de investigación de escaladores](docs/upscaler.md)
@@ -746,17 +777,23 @@ deadinside28:
 - **Supermedo** (Mohammed Albarghouthi): [bloodborne_pc para Windows](https://github.com/Supermedo/bloodborne_pc),
   el fork del que proviene este proyecto.
 - **cuesta4**: [fork de shadPS4 enfocado en este juego](https://github.com/cuesta4/shadPS4/tree/eltutz)
-  (rama `eltutz`). El renderizado del juego en este port depende de sus correcciones: la reescritura
+  (rama `eltutz`). El renderizado del juego en este port se construyó sobre sus correcciones: la reescritura
   del blend GNM, el estado de depth/stencil y el aliasing de imágenes. cuesta4 también es coautor de
   los parches de resolución, corrección de texturas, 120 FPS y saltar videos (abajo). Si jugás en
   shadPS4, esta es la build a usar para este juego. El layout del HUD en los bordes en pantallas
   anchas está adaptado de su [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked).
-- **Equipo de shadPS4**: el video core de [shadPS4](https://github.com/shadps4-emu/shadPS4), que
-  hace toda la traducción de GPU y shaders a Vulkan en este port.
-- **[WilkPrintes](https://github.com/WilkPrintes)**: diseñó y construyó el
-  [sitio de SpartanPort](https://spartanport.com/es). Un agradecimiento especial por darle un hogar al proyecto.
+- **Equipo de shadPS4**: el video core de [shadPS4](https://github.com/shadps4-emu/shadPS4), la
+  base sobre la que se construyó este port. Todavía traduce los shaders del juego a Vulkan y mantiene las
+  cachés de texturas y de buffers, y dibuja el juego entero cuando el renderizador nativo está
+  desactivado.
+- **[WilkPrintes](https://github.com/WilkPrintes)**: diseñó y construyó el sitio web que
+  tuvo el proyecto. Un agradecimiento especial por haberle dado un hogar.
 - **IFreemz** (eFMann en GitHub): [shadPS4 Bloodborne DLSS & FSR](https://github.com/eFMann/shadPS4-Bloodborne-DLSS-FSR). La integración
   de los upscalers temporales en que se basan FSR 3.1 y FSR 4 de este port.
+- **Carlos Lopez Jr. (clshortfuse) y los colaboradores de RenoDX**: [RenoDX](https://github.com/clshortfuse/renodx)
+  (MIT). El mapeo de tonos, la gradación de color, la mejora de gradación y el AutoHDR de los videos del
+  HDR nativo son ports en GLSL de la biblioteca de shaders de RenoDX ([docs/HDR.md](docs/HDR.md);
+  licencia en `gpu/third_party/renodx/LICENSE`).
 
 Parches: kvicken y cuesta4 (resolución, corrección de texturas, 120 FPS y saltar videos, sobre los
 parches de PS3 de illusion0001), publicados para shadPS4 en

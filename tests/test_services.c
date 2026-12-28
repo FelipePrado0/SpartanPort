@@ -1,7 +1,10 @@
 /* System services contracts: dialogs (progress bars run until closed), PlayGo, trophies. */
 #undef NDEBUG /* the checks are asserts; release builds define NDEBUG */
 #include "../src/runtime_services.c"
+int spartanport_new_game_geared(void) { return 0; }
+#include "../src/atomic_file.h"
 #include <assert.h>
+#include <fcntl.h>
 #ifdef _WIN32
 #include <direct.h>
 #include <process.h>
@@ -48,19 +51,34 @@ int64_t runtime_file_read(int fd, void *buffer, uint64_t size) {
 }
 int64_t runtime_file_close(int fd) { assert(fd==42); ++preview_file_closes; return 0; }
 static int choice_next=-1;
-static int choice_count, choice_focus, choice_available=1;
+static int choice_count, choice_focus, choice_available=1, choice_begins;
+static int photos_taken;
+static char shown_photos[33][64];
 static int preview_calls;
 static uint64_t preview_size;
 static unsigned char preview_bytes[8];
-static char shown_title[3000], shown_items[33][3000];
+static char shown_title[3000], shown_items[33][3000], shown_names[600][32], shown_note[200];
 static unsigned char save_param[RUNTIME_SAVE_PARAM_SIZE];
 static int save_param_available;
-int spartanportgpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus) {
-    (void)images;
-    choice_count=count; choice_focus=focus; choice_next=-1;
+void spartanportgpu_save_photo_take(void) { ++photos_taken; }
+int runtime_savedata_photo(int32_t user, const char *dir, char *out, size_t size) {
+    (void)user; snprintf(out,size,"%s/photo.jpg",dir); return 0;
+}
+static int choice_shown(const char *title, int count, int focus) {
+    choice_count=count; choice_focus=focus; choice_next=-1; ++choice_begins;
     snprintf(shown_title,sizeof(shown_title),"%s",title);
-    for (int i=0;i<count && i<33;++i) snprintf(shown_items[i],sizeof(shown_items[i]),"%s",items[i]);
     return choice_available && count>0;
+}
+int spartanportgpu_choice_begin(const char *title, const char *const *names, int count, int focus,
+                                SpartanChoiceRow row, const char *note) {
+    assert(count<=600);
+    snprintf(shown_note,sizeof(shown_note),"%s",note);
+    for (int i=0;i<count;++i) snprintf(shown_names[i],32,"%s",names[i]);
+    for (int i=0;i<count && i<33;++i) {
+        char icon[720];
+        row(names[i],shown_items[i],sizeof(shown_items[i]),icon,sizeof(icon),shown_photos[i],sizeof(shown_photos[i]));
+    }
+    return choice_shown(title,count,focus);
 }
 int spartanportgpu_choice_poll(void) { return choice_next; }
 int spartanportgpu_choice_confirm(const char *title, const char *const *items, int count, int focus,
@@ -69,7 +87,8 @@ int spartanportgpu_choice_confirm(const char *title, const char *const *items, i
     ++preview_calls; preview_size=size;
     memset(preview_bytes,0,sizeof(preview_bytes));
     if (png && size) memcpy(preview_bytes,png,size<sizeof(preview_bytes) ? (size_t)size : sizeof(preview_bytes));
-    return spartanportgpu_choice_begin(title,items,NULL,count,focus);
+    for (int i=0;i<count;++i) snprintf(shown_items[i],sizeof(shown_items[i]),"%s",items[i]);
+    return choice_shown(title,count,focus);
 }
 int runtime_savedata_param(int32_t user, const char *dir, void *param) {
     (void)user; (void)dir;
@@ -89,8 +108,219 @@ int64_t runtime_savedata_mtime(int32_t user, const char *dir) {
     }
     return 0;
 }
+/* The saves on the disk: -1 leaves the names the game listed. */
+static int disk_saves=-1;
+int runtime_savedata_manuals(int32_t user, char (**names)[32]) {
+    (void)user;
+    if (disk_saves<0) return -1;
+    char (*list)[32]=malloc(((size_t)disk_saves+1)*sizeof(*list)); assert(list);
+    for (int i=0;i<disk_saves;++i) snprintf(list[i],32,"SD-%012d",(i*13)%disk_saves);
+    *names=list; return disk_saves;
+}
+
+/* The save screen with `count` manual saves on the disk, the game holding 31 of them at the most. */
+static void check_slots(int count, int saving) {
+    char names[34][32]={{0}}, chosen[32];
+    uint32_t listed=0, value;
+    for (int i=0;i<count && i<31;++i) snprintf(names[listed++],32,"SD-%012d",count-1-i);
+    if (!saving) strcpy(names[listed++],"AUTOSAVE"); /* the game takes it out of the list to save */
+    struct { const char *title; const unsigned char *icon; uint64_t size; } fresh={"New",NULL,0};
+    const void *fresh_ptr=saving ? &fresh : NULL;
+    const char *names_ptr=names[0];
+    unsigned char items[64]={0}, list[128]={0}, out[64]={0};
+    unsigned char *items_ptr=items; char *chosen_ptr=chosen;
+    memcpy(items+16,&names_ptr,8); memcpy(items+24,&listed,4); memcpy(items+32,&fresh_ptr,8);
+    list[52]=1; list[56]=saving ? 1 : 2; memcpy(list+72,&items_ptr,8); memcpy(out+16,&chosen_ptr,8);
+    disk_saves=count;
+    assert(save_open(list)==0 && save_status()==DIALOG_RUNNING);
+    const int shown=count<512 ? count : 512, first=saving && count<512;
+    assert(choice_count==shown+(saving ? first : 1));
+    assert(!first || !shown_names[0][0]);
+    assert(!strstr(shown_note,"limit")==!(saving && count>=512));
+    char hidden[32]; snprintf(hidden,sizeof(hidden),"not shown:\n%d",count-512);
+    assert(!strstr(shown_note,"not shown")==(count<=512) && (count<=512 || strstr(shown_note,hidden)));
+    int autosaves=0;
+    for (int i=0;i<choice_count;++i) {
+        autosaves+=!strcmp(shown_names[i],"AUTOSAVE");
+        assert(strcmp(shown_names[i],"USERDATA"));
+        for (int k=i+1;k<choice_count;++k) assert(strcmp(shown_names[i],shown_names[k]));
+    }
+    assert(autosaves==!saving);
+    /* The last row's name comes back as it is on the disk (after the question, to save). */
+    char last[32]; snprintf(last,sizeof(last),"%s",shown_names[choice_count-1]);
+    choice_next=choice_count-1;
+    if (saving && last[0]) { assert(save_status()==DIALOG_RUNNING); choice_next=0; }
+    assert(save_status()==DIALOG_FINISHED && save_result(out)==0 && !strcmp(chosen,last));
+    if (first) {
+        assert(save_open(list)==0);
+        choice_next=0;
+        assert(save_status()==DIALOG_FINISHED && save_result(out)==0 && !chosen[0]);
+        memcpy(&value,out+4,4); assert(value==0);
+    }
+    if (!choice_count) return;
+    assert(save_open(list)==0);
+    choice_next=-2;
+    assert(save_status()==DIALOG_FINISHED && save_result(out)==0 && !chosen[0]);
+    memcpy(&value,out+4,4); assert(value==SAVE_RESULT_CANCELED);
+    disk_saves=-1;
+}
+
+/* ---- trophies.dat: what the disk holds is never lost (temporary folder only) ---- */
+static char trophy_file[512], trophy_temp[520], trophy_damaged[520], trophy_link[520];
+static void put_file(const char *path, const void *data, size_t size) {
+    FILE *f=fopen(path,"wb"); assert(f && fwrite(data,1,size,f)==size && !fclose(f));
+}
+static size_t get_file(const char *path, void *data, size_t size) {
+    memset(data,0xEE,size);
+    FILE *f=fopen(path,"rb"); if (!f) return (size_t)-1;
+    size_t n=fread(data,1,size,f); fclose(f); return n;
+}
+static int holds(const char *path, const uint32_t want[4]) {
+    uint32_t got[5]; return get_file(path,got,sizeof(got))==16 && !memcmp(got,want,16);
+}
+static void restart_trophies(void) {
+    trophy_ready=0; memset(trophy_flags,0,sizeof(trophy_flags)); trophy_load_once();
+}
+/* Another program keeps the file: nobody can read it (share 0), or it is only being read. */
+#ifdef _WIN32
+static HANDLE file_holder;
+static void hold_file(DWORD share) { file_holder=CreateFileA(trophy_file,GENERIC_READ,share,NULL,OPEN_EXISTING,0,NULL); assert(file_holder!=INVALID_HANDLE_VALUE); }
+static void make_unreadable(void) { hold_file(0); }
+static void make_readable(void) { CloseHandle(file_holder); }
+#define hard_link(from,to) (!CreateHardLinkA(to,from,NULL))
+#define NULL_DEVICE "NUL"
+#else
+static void make_unreadable(void) { assert(!chmod(trophy_file,0)); }
+static void make_readable(void) { assert(!chmod(trophy_file,0644)); }
+#define hard_link(from,to) link(from,to)
+#define NULL_DEVICE "/dev/null"
+#endif
+static void test_trophy_file(const char *folder) {
+    const uint32_t old[4]={0x0000000Au,0x1u,0,0x80000000u};
+    snprintf(trophy_file,sizeof(trophy_file),"%s/trophies.dat",folder);
+    snprintf(trophy_temp,sizeof(trophy_temp),"%s.tmp",trophy_file);
+    snprintf(trophy_damaged,sizeof(trophy_damaged),"%s.damaged",trophy_file);
+    snprintf(trophy_link,sizeof(trophy_link),"%s.link",trophy_file);
+    unsigned char bytes[32];
+
+    /* The file is there but cannot be read: a new trophy must not replace the ones in it. */
+    put_file(trophy_file,old,sizeof(old));
+    make_unreadable();
+    restart_trophies();
+    make_readable();
+    /* It was a passing lock: the next trophy call reads it again and keeps old and new. */
+    assert(trophy_unlock(1,1,2,NULL)==0);
+    uint32_t want[4]; memcpy(want,old,sizeof(want)); want[0]|=1u<<2;
+    assert(holds(trophy_file,want));
+    assert(trophy_unlock(1,1,3,NULL)==TROPHY_ALREADY_UNLOCKED);
+
+    /* Still locked when the trophy comes: nothing is written, the trophy waits in memory. */
+    put_file(trophy_file,old,sizeof(old));
+    make_unreadable();
+    restart_trophies();
+    if (trophy_unread) { /* root reads anything */
+        assert(trophy_unlock(1,1,2,NULL)==0);
+        make_readable();
+        assert(holds(trophy_file,old));
+        make_unreadable();
+        assert(trophy_unlock(1,1,4,NULL)==0);
+        make_readable();
+        uint32_t flags[4], count;
+        assert(trophy_unlock_state(1,1,flags,&count)==0);
+        want[0]|=1u<<4;
+        assert(!memcmp(flags,want,16) && holds(trophy_file,want));
+    } else make_readable();
+
+    /* Cut short: the trophies it still has are kept, and so is the damaged file itself. */
+    put_file(trophy_file,old,5);
+    restart_trophies();
+    assert(get_file(trophy_file,bytes,sizeof(bytes))==5); /* reading changes nothing */
+    assert(trophy_unlock(1,1,2,NULL)==0);
+    const uint32_t cut[4]={old[0]|1u<<2,old[1],0,0};
+    assert(holds(trophy_file,cut));
+    assert(get_file(trophy_damaged,bytes,sizeof(bytes))==5 && !memcmp(bytes,old,5));
+    remove(trophy_damaged);
+    put_file(trophy_file,"",0); /* what a crash during the old in-place write left */
+    restart_trophies();
+    assert(trophy_unlock(1,1,2,NULL)==0);
+    const uint32_t only[4]={1u<<2,0,0,0};
+    assert(holds(trophy_file,only));
+    remove(trophy_damaged);
+
+    /* The new file replaces the old one whole: the old bytes are never touched. */
+    put_file(trophy_file,old,sizeof(old));
+    assert(!hard_link(trophy_file,trophy_link));
+    restart_trophies();
+    assert(trophy_unlock(1,1,2,NULL)==0);
+    want[0]=old[0]|1u<<2;
+    assert(holds(trophy_file,want) && holds(trophy_link,old));
+    remove(trophy_link);
+    assert(get_file(trophy_temp,bytes,sizeof(bytes))==(size_t)-1);
+
+    /* The temporary file cannot be made: the old file stays, and the next save has both trophies. */
+    put_file(trophy_file,old,sizeof(old));
+    test_mkdir(trophy_temp);
+    restart_trophies();
+    assert(trophy_unlock(1,1,2,NULL)==0);
+    assert(holds(trophy_file,old));
+    test_rmdir(trophy_temp);
+    assert(trophy_unlock(1,1,4,NULL)==0);
+    want[0]=old[0]|1u<<2|1u<<4;
+    assert(holds(trophy_file,want));
+
+    /* A crash between the write and the replace leaves a temporary file: it is not read, and is replaced. */
+    put_file(trophy_temp,"half",4);
+    restart_trophies();
+    assert(trophy_flags[0]==want[0] && trophy_unlock(1,1,5,NULL)==0);
+    want[0]|=1u<<5;
+    assert(holds(trophy_file,want) && get_file(trophy_temp,bytes,sizeof(bytes))==(size_t)-1);
+
+#ifdef _WIN32
+    /* A program that reads the file without sharing its removal: Windows refuses the replace. */
+    put_file(trophy_file,old,sizeof(old));
+    restart_trophies();
+    hold_file(FILE_SHARE_READ|FILE_SHARE_WRITE);
+    assert(trophy_unlock(1,1,2,NULL)==0);
+    assert(holds(trophy_file,old) && get_file(trophy_temp,bytes,sizeof(bytes))==(size_t)-1);
+    make_readable();
+    assert(trophy_unlock(1,1,4,NULL)==0);
+    want[0]=old[0]|1u<<2|1u<<4;
+    assert(holds(trophy_file,want));
+#endif
+
+    /* atomic_file: the writes fail (a full disk; here a descriptor that refuses them). */
+    static AtomicFile out;
+    put_file(trophy_file,old,sizeof(old));
+    assert(!atomic_file_open(&out,trophy_file,"wb"));
+    int refuses=open(NULL_DEVICE,O_RDONLY);
+    assert(refuses>=0 && dup2(refuses,fileno(out.file))>=0);
+    close(refuses);
+    fputs("new",out.file);
+    assert(atomic_file_commit(&out)==-1);
+    assert(holds(trophy_file,old) && get_file(trophy_temp,bytes,sizeof(bytes))==(size_t)-1);
+#ifndef _WIN32
+    /* Permissions and links stay, a read-only file is refused. */
+    struct stat st;
+    assert(!chmod(trophy_file,0640) && !symlink(trophy_file,trophy_link));
+    assert(!atomic_file_open(&out,trophy_link,"wb"));
+    fwrite(want,1,16,out.file);
+    assert(!atomic_file_commit(&out) && holds(trophy_file,want));
+    assert(!lstat(trophy_link,&st) && S_ISLNK(st.st_mode));
+    assert(!stat(trophy_file,&st) && (st.st_mode&07777)==0640);
+    remove(trophy_link);
+    assert(!chmod(trophy_file,0444));
+    assert(geteuid()==0 || atomic_file_open(&out,trophy_file,"wb")==-1);
+#else
+    assert(SetFileAttributesA(trophy_file,FILE_ATTRIBUTE_READONLY) && atomic_file_open(&out,trophy_file,"wb")==-1);
+    SetFileAttributesA(trophy_file,FILE_ATTRIBUTE_NORMAL);
+#endif
+    remove(trophy_file);
+}
 
 int main(void) {
+#ifdef _WIN32
+    _set_error_mode(_OUT_TO_STDERR);
+#endif
     unsigned char param[128]={0}, result[64]={0}; /* the game zeroes the pointers it does not want */
     uint32_t value;
 
@@ -131,6 +361,8 @@ int main(void) {
     list[52]=1; list[56]=2; memcpy(list+72,&items_ptr,8);
     memcpy(out+16,&chosen_ptr,8);
     assert(save_init()==0 && save_open(list)==0 && save_status()==DIALOG_RUNNING);
+    assert(!photos_taken); /* loading photographs nothing */
+    assert(!strcmp(shown_photos[0],"*") && !strcmp(shown_photos[2],"SAVE0002/photo.jpg"));
     choice_next=2; /* entries: New save, SAVE0001, SAVE0002 */
     assert(save_status()==DIALOG_FINISHED && save_result(out)==0 && !strcmp(chosen,"SAVE0002"));
     memcpy(&value,out+4,4); assert(value==0);
@@ -143,9 +375,38 @@ int main(void) {
     assert(save_status()==DIALOG_FINISHED && save_result(out)==0);
     memcpy(&value,out+4,4); assert(value==SAVE_RESULT_CANCELED);
 
+    /* SPARTAN_LOAD_SAVE (perf harness only): the Load list picks that save without opening; an
+     * unknown name, a save list or no variable opens the list as before. */
+#ifdef _WIN32
+#define test_setenv(k, v) _putenv_s(k, v)
+#else
+#define test_setenv(k, v) ((v)[0] ? setenv(k, v, 1) : unsetenv(k))
+#endif
+    list[56]=2; /* load */
+    test_setenv("SPARTAN_LOAD_SAVE","SAVE0002");
+    int begins=choice_begins;
+    assert(save_open(list)==0 && save_status()==DIALOG_FINISHED && choice_begins==begins);
+    assert(save_result(out)==0 && !strcmp(chosen,"SAVE0002"));
+    test_setenv("SPARTAN_LOAD_SAVE","NOSUCHSAVE");
+    assert(save_open(list)==0 && save_status()==DIALOG_RUNNING && choice_begins==begins+1);
+    choice_next=-2;
+    assert(save_status()==DIALOG_FINISHED);
+    test_setenv("SPARTAN_LOAD_SAVE","SAVE0001");
+    list[56]=1; /* save: never picked */
+    assert(save_open(list)==0 && save_status()==DIALOG_RUNNING && choice_begins==begins+2);
+    choice_next=-2;
+    assert(save_status()==DIALOG_FINISHED);
+    test_setenv("SPARTAN_LOAD_SAVE","");
+    list[56]=2;
+    assert(save_open(list)==0 && save_status()==DIALOG_RUNNING && choice_begins==begins+3);
+    choice_next=-2;
+    assert(save_status()==DIALOG_FINISHED);
+    list[56]=2;
+
     /* Overwriting must not return a slot until the second, explicit confirmation. */
     list[56]=1;
-    assert(save_open(list)==0);
+    photos_taken=0;
+    assert(save_open(list)==0 && photos_taken==1);
     choice_next=2;
     assert(save_status()==DIALOG_RUNNING);
     assert(save_result(out)==DIALOG_NOT_FINISHED);
@@ -260,6 +521,23 @@ int main(void) {
     assert(save_open(list)==0 && strstr(shown_items[1],"SAVE0001") && strstr(shown_items[1],"unavailable"));
     assert(save_term()==0);
 
+    /* Up to 512 manual saves, whatever the game's own list holds. */
+    assert(save_init()==0);
+    const int slot_counts[]={0,1,31,32,33,34,100,511,512,513,550};
+    for (size_t i=0;i<sizeof(slot_counts)/sizeof(*slot_counts);++i)
+        for (int saving=0;saving<2;++saving) check_slots(slot_counts[i],saving);
+    /* A picked save far down the list, for the perf harness. */
+    disk_saves=500; list[56]=2; memset(items+32,0,8);
+    test_setenv("SPARTAN_LOAD_SAVE","SD-000000000450");
+    assert(save_open(list)==0 && save_status()==DIALOG_FINISHED && save_result(out)==0 && !strcmp(chosen,"SD-000000000450"));
+    test_setenv("SPARTAN_LOAD_SAVE","");
+    /* Any other list, such as the one to delete, keeps the game's names. */
+    list[56]=3;
+    assert(save_open(list)==0 && save_status()==DIALOG_RUNNING && choice_count==2);
+    choice_next=-2; assert(save_status()==DIALOG_FINISHED);
+    disk_saves=-1; list[56]=2; memcpy(items+32,&new_title,8);
+    assert(save_term()==0);
+
     /* ---- Issue #994: Save list ordering (newest first, overwriting, autosave, PR #938 compatibility) ---- */
     assert(save_init()==0);
     char sort_names[3][32]={"SAVE0001","SAVE0002","SAVE0003"};
@@ -353,7 +631,7 @@ int main(void) {
     save_param_available=1;
     test_save_mtimes[0].mtime=1720000000; /* 2024-07-03 */
     assert(save_open(sort_list)==0);
-    assert(strstr(shown_items[1],"2024-07-03")!=NULL);
+    assert(strstr(shown_items[1],"03/07/2024")!=NULL);
     choice_next=-2; assert(save_status()==DIALOG_FINISHED);
     save_param_available=0;
 
@@ -526,6 +804,8 @@ int main(void) {
     memset(trophy_flags,0,sizeof(trophy_flags));
     trophy_load_once();
     assert((trophy_flags[0]&(1u<<1))!=0);
+
+    test_trophy_file(test_user);
 
     /* Clean up test files */
     remove(test_dat);

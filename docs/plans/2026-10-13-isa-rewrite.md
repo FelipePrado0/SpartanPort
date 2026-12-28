@@ -619,7 +619,7 @@ Expected: três `ok`; Python só com as 5 falhas pré-existentes.
 
 - [ ] **Passo 2: jogo em modo forçado**
 
-Com `out/spartanport-probe.exe` atualizado e o Python do repositório com `iced-x86`: `SPARTAN_ISA_REWRITE=1 SPARTAN_GAME_DIR="C:/Users/Lucas Emiliano/Documents/My Games/CUSA01623/Image0" python run.py`.
+Com `out/spartanport-probe.exe` atualizado e o Python do repositório com `iced-x86`: `SPARTAN_ISA_REWRITE=1 SPARTAN_GAME_DIR="C:/Users/<user>/Documents/My Games/CUSA01623/Image0" python run.py`.
 Expected no log: `CPU: complete`, `ISA: 14xx sites (MOVBE 104, BMI1 12xx, LZCNT 77, F16C 0); 8x relocated, 0 int3, 0 unsupported`, `ISA: forced rewrite of all 14xx sites (SPARTAN_ISA_REWRITE=1)`; o jogo abre, chega ao menu e a uma luta sem falha nova; ao fechar, `ISA: most executed sites:` com até 10 linhas. Registre as linhas `ISA:` no resumo da tarefa (elas dizem se a abordagem C da spec algum dia compensa).
 
 - [ ] **Passo 3: sem a variável**

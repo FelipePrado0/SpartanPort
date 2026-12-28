@@ -16,6 +16,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -138,10 +139,25 @@ public:
     /// pixel shader. The draw after the full-screen composite (ldr_trigger_ps, docs/upscaler.md)
     /// runs FSR on the composite's RGBA8 sRGB result, before any HUD is drawn into it.
     void OnGraphicsDraw(u64 ps_hash, VideoCore::ImageId color);
+    /// The game's own 1920x1080 targets: it draws the scene straight into the display buffer, so a
+    /// frame starts at its depth pre-pass, not at the first draw into a new display buffer. Also when
+    /// no scene was upscaled lately: after a video the opening starts its pre-pass before the first
+    /// draw into the next display buffer, which dropped every scene's camera from then on.
+    [[nodiscard]] bool StartsAtPrepass() const noexcept {
+        return !SceneTaa() && (frame_starts - display_composite_frame < 8 || frames_since_run > 30);
+    }
+
     /// Before the composite this frame: scene draws still take the jitter.
     [[nodiscard]] bool SceneOpen() const noexcept {
         return !done_this_frame && !ldr_pending;
     }
+
+    /// A jittered scene draw's targets (color may be none), and the next draw's depth target. When
+    /// it is another one, fills the edge the jitter left unwritten before anything reads it: the
+    /// game copies the pre-pass depth and tests its light glows' visibility against the copy, and
+    /// the fog and the post effects read the scene.
+    void NoteJitteredTarget(VideoCore::ImageId color, VideoCore::ImageId depth);
+    void FillSceneEdge(VideoCore::ImageId next_depth);
 
     /// A pass's first color target: the last render-size RGBA8 target before the UI is the
     /// game's finished frame.
@@ -200,6 +216,8 @@ private:
     void RunScaled();
     /// FSR 3 at 1:1 on an RGBA8 (sRGB) scene color, written back with a blit.
     void RunLdr();
+    /// Repeats the last row and column the jitter left unwritten in the images it reads.
+    void FillJitterEdge(vk::CommandBuffer cmdbuf, vk::Image color, vk::Image depth, u32 w, u32 h) const;
     /// Stencil reactive mask into reactive_image (w x h): false when off or without stencil.
     bool RecordStencilReactive(vk::CommandBuffer cmdbuf, VideoCore::Image& depth, vk::Format depth_format,
                                u32 w, u32 h);
@@ -266,6 +284,12 @@ private:
     u32 trigger_seen = 0;   // times the frame's trigger dispatch was seen since then
     u32 composite_seen = 0; // composite draws seen since then (God of War III)
     u32 ldr_runs = 0;       // upscales of the 8-bit scene colour since then
+    // spartanport: why the scaled upscale did (not) start (Temporal AA status, 18/12).
+    u32 ui_draws = 0, ui_scene = 0, ui_ready = 0, ldr_set = 0, rej_fmt = 0, rej_w = 0, rej_h = 0, dep_w = 0, dep_h = 0;
+    std::array<std::pair<u64, u32>, 12> after_upscale{}; // shaders drawn into the UI or display image
+    static constexpr u64 kDofCompositePs = 0x1b4f84d1cc5f5f9eull;
+    std::array<u32, 3> trigger_counts{}; // diagnostic (SPARTAN_FRAME_STATS)
+    std::array<u32, 4> ldr_seen{};
     const char* skip_reason = "none"; // why the last queued upscale did not run
     bool composite_pending = false;
     bool composite_passed = false;
@@ -278,6 +302,9 @@ private:
     bool enabled = false;
     bool failed = false;
     u64 trigger_hash = 0x9a9cf8a9;
+    VideoCore::ImageId edge_color{}, edge_depth{}; ///< NoteJitteredTarget
+    u64 edge_color_uid = 0, edge_depth_uid = 0;
+    bool edge_pending = false;
     VideoCore::ImageId scene_color{};
     u64 scene_color_uid = 0; ///< image_uid of scene_color when it was recorded
     /// scene_color and the scene depth are still the images the texture cache holds.
@@ -286,6 +313,8 @@ private:
     /// SpartanPort's composite pass (frame_20261024-233122_3.txt pass #73): its target is the scene
     /// color before the HUD. SPARTAN_UPSCALER_LDR_TRIGGER overrides it (hex).
     u64 ldr_trigger_ps = 0x0c20ededc9e7c40cull;
+    u32 frame_starts = 8, dof_composite_frame = 0; ///< the frame the last kDofCompositePs draw was in
+    u32 display_composite_frame = 0; ///< the frame the last composite into a display buffer was in
     bool ldr_pending = false;
     bool ldr_scaled = false; ///< this session's scaled frames come from the composite (RunScaled)
     bool done_this_frame = false;

@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! PLAY and STOP (Task 33): the checks before the start, the live log, the exit and
-//! `close_on_play`. Ports of `tests/test_launcher_close_on_play.py` and
-//! `tests/test_launcher_run_log.py` (the halves that are not Tk). The game is always the
+//! `close_on_play`. Ports of the former Python launcher's close on play and
+//! run log tests (the halves that are not Tk). The game is always the
 //! `fake-game` test binary, never `run.py`.
 
 mod common;
@@ -35,7 +35,7 @@ const BOUND: Duration = Duration::from_secs(10);
 
 const PREPARING: &str = "Preparing the game; it opens in its own window…";
 /// The line under the settings line while no game is busy.
-const HINT: &str = "In the game: Insert or R3+L2 opens the port's menu.";
+const HINT: &str = "In the game: F1 or R3+L2 opens the port's menu.";
 
 /// A launcher over `dir` only (its port and data folder), with the splash already gone.
 fn state_in(dir: &Path) -> State {
@@ -838,6 +838,7 @@ fn a_confirmed_update_waits_for_the_game() {
         },
         published: "2026-10-22T00:00:00Z".into(),
         url: "https://example.invalid/SpartanPort.zip".into(),
+        checksum: true,
         page: "https://example.invalid/releases".into(),
     };
     send(
@@ -1113,6 +1114,7 @@ fn install_while_the_game_runs_says_close_it() {
         },
         published: "2026-10-22T00:00:00Z".into(),
         url: "https://example.invalid/SpartanPort.zip".into(),
+        checksum: true,
         page: "https://example.invalid/releases".into(),
     };
     let task = app::update(&mut state, Message::Update(UpdateMessage::Install(newer)));

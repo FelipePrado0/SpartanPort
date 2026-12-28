@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <iterator>
 #include <utility>
 #include <vector>
 #include <string_view>
@@ -32,6 +33,28 @@ inline int ParseAudioChannels(std::string_view value) {
     if (value == "8") return Audio71;
     return AudioChannelsAuto;
 }
+/// Health bars and damage numbers (spartanport_health.h): the choices as spartanport.ini names them, in the
+/// menu's order. A word it does not know is the default.
+enum EnemyBarPlace : int { BarTop = 0, BarOver };
+enum EnemyBarWhen : int { BarAlways = 0, BarHit, BarLocked, BarBosses };
+enum DamageNumbers : int { NumbersOff = 0, NumbersOn, NumbersCombo };
+enum EnemyBarValue : int { ValueNone = 0, ValueNumber, ValuePercent };
+enum EnemyBarStyle : int { StyleClassic = 0, StyleSlim, StyleNotched };
+inline constexpr std::string_view EnemyBarPlaceKeys[] = {"top", "over"};
+inline constexpr std::string_view EnemyBarWhenKeys[] = {"always", "hit", "locked", "bosses"};
+inline constexpr std::string_view DamageNumberKeys[] = {"off", "numbers", "numbers+combo"};
+inline constexpr std::string_view EnemyBarValueKeys[] = {"none", "number", "percent"};
+inline constexpr std::string_view EnemyBarStyleKeys[] = {"classic", "slim", "notched"};
+inline constexpr std::string_view EnemyBarColourKeys[] = {"red", "gold", "bronze", "silver", "platinum"};
+inline constexpr std::string_view EnemyBarDistanceKeys[] = {"near", "medium", "far", "no limit"};
+template <size_t N>
+int ParseKey(const std::string_view (&keys)[N], std::string_view value, int otherwise) {
+    for (size_t i = 0; i < N; ++i) {
+        if (value == keys[i]) return int(i);
+    }
+    return otherwise;
+}
+inline constexpr float OverlayIntervalMin = 0.5f, OverlayIntervalMax = 2.0f;
 inline constexpr int MasterVolumeMin = 0, MasterVolumeMax = 200, MasterVolumeDefault = 100;
 
 // UpscalerFsr3Ui (appended: saved numbers keep their meaning) is FSR 3.1 with the game at its own
@@ -57,6 +80,22 @@ inline bool NeedsLivePath(int upscaler) {
 /// game did not start with it needs a restart (leaving it does not).
 inline bool NeedsXessRestart(int upscaler, int startup_upscaler) {
     return upscaler == UpscalerXess && startup_upscaler != UpscalerXess;
+}
+/// Frame generation (frame_generation_policy.h Mode) and generated frames per real frame, in the menus'
+/// order.
+struct FrameGenerationChoice {
+    int mode, frames;
+    const char* label;
+};
+inline constexpr FrameGenerationChoice FrameGenerationChoices[] = {
+    {0, 1, "Off"}, {1, 1, "AMD FSR 2x"}, {1, 2, "AMD FSR 3x"}, {1, 3, "AMD FSR 4x"}};
+inline constexpr int FrameGenerationChoiceCount = int(std::size(FrameGenerationChoices));
+/// The entry for these settings; 0 (off) when there is none.
+inline int FrameGenerationIndex(int mode, int frames) {
+    for (int i = 1; i < FrameGenerationChoiceCount; ++i) {
+        if (FrameGenerationChoices[i].mode == mode && FrameGenerationChoices[i].frames == frames) return i;
+    }
+    return 0;
 }
 /// The port's own FSR sharpening (the RCAS switch and strength, the extra pass): the native-HUD FSR 3.1.
 /// The other upscalers keep the upstream behaviour (`sharpen` and `sharpness`). The TAA's sharpening
@@ -91,7 +130,7 @@ struct Values {
     std::atomic<int> preset{NativeAA};
     /// Frame generation (frame_generation_policy.h Mode): off, fsr in spartanport.ini.
     std::atomic<int> frame_generation{0};
-    /// Legacy ini key, normalized to one generated frame per real frame (2x).
+    /// Generated frames per real frame: 1 (2x), 2 (3x) or 3 (4x).
     std::atomic<int> frame_generation_frames{1};
     std::atomic<bool> sharpen{true};
     std::atomic<float> sharpness{0.3f};
@@ -102,13 +141,17 @@ struct Values {
     std::atomic<float> reactive_threshold{0.2f};
     std::atomic<float> reactive_max{0.9f};
     std::atomic<int> debug_view{DebugNone};
-    std::atomic<bool> show_fps{false};
+    std::atomic<bool> show_fps{true};
     /// Performance overlay (spartanport_perf_stats.h): items shown, font size and background opacity
     /// in percent, corner (0 top left, 1 top right, 2 bottom left, 3 bottom right), layout
     /// (0 one line, 1 one item per line). menu_tab: the menu's last tab.
-    std::atomic<unsigned> overlay_items{7};
+    std::atomic<unsigned> overlay_items{0x107};
     std::atomic<int> overlay_scale{100}, overlay_corner{1}, overlay_opacity{50}, overlay_layout{0};
+    /// Seconds between two changes of its numbers.
+    std::atomic<float> overlay_interval{0.5f};
     std::atomic<int> menu_tab{0};
+    /// The F1 menu's opacity (30 to 100 %) and size (60 to 100 %, anchored left).
+    std::atomic<int> menu_opacity{85}, menu_size{100};
     /// The menu's and the trophies' language chosen in the game (SpartanUi::Languages index), -1 for
     /// the launcher's (SPARTAN_UI_LANGUAGE).
     std::atomic<int> ui_language{-1};
@@ -125,13 +168,21 @@ struct Values {
     std::atomic<uint32_t> cheats_supported{0};
     /// Damage hook (src/actor_hook.h): enemy health bar, off by default.
     std::atomic<bool> enemy_health_bar{false};
+    /// Where and when it shows, and its look; the look is the boss bar's and the numbers' too.
+    std::atomic<int> enemy_bar_place{BarOver}, enemy_bar_when{BarHit}, damage_numbers{NumbersOff};
+    std::atomic<bool> boss_health_bar{false}, enemy_names{false};
+    std::atomic<int> enemy_bar_value{ValueNumber}, enemy_bar_style{StyleClassic}, enemy_bar_colour{0};
+    std::atomic<int> enemy_bar_scale{100}, enemy_bar_opacity{100}, enemy_bar_distance{1};
+    /// What this game version's code gives of them (src/probe.c).
+    std::atomic<bool> damage_numbers_supported{false}, enemy_bars_supported{false};
     /// Hide the HUD (F7; spartanport_hud_rule.h). Saved as hud_hidden (a key the ini lacks is false, so a
     /// player who never touched it keeps the HUD). hud_context_blocked: the overlay is open or a QTE prompt
     /// is up (set by the pad, src/runtime_pad.c), which makes the HUD show regardless.
     std::atomic<bool> hud_hidden{false};
     /// The combat HUD in the 16:9 middle past 16:9 (hud_centered): the launcher places it at start;
-    /// the game only keeps the key.
+    /// the game only keeps the key, so a change waits for Apply and restart (startup_hud_centered).
     std::atomic<bool> hud_centered{false};
+    bool startup_hud_centered = false;
     std::atomic<bool> hud_context_blocked{false};
     /// What the F7 stub reads (src/hud_hook.h): [0] HudHidden() as the pad last saw it, [1] how many
     /// times the stub collapsed the combat HUD's camera.
@@ -285,8 +336,16 @@ struct Values {
     /// L2 aim sensitivity in percent, 10 to 200: lower needs more mouse for the same stick. Live.
     std::atomic<int> mouse_aim_sensitivity{100};
     /// Free camera (src/runtime_camera.c): the right stick turns the camera around Kratos. Off by
-    /// default, experimental. Live.
+    /// default. Live.
     std::atomic<bool> free_camera{false};
+    /// Over The Shoulder camera (src/runtime_camera.c): close behind Kratos, turned by the player; it takes
+    /// the place of the free camera while on. Off by default. Live.
+    std::atomic<bool> shoulder_camera{false};
+    /// Target lock (src/runtime_camera.c): R3 keeps the Over The Shoulder camera on an enemy. Live.
+    std::atomic<bool> target_lock{true};
+    /// The picture is the Over The Shoulder camera's now (src/runtime_camera.c): no motion blur, which smears
+    /// everything this close to Kratos. Not a setting.
+    std::atomic<bool> shoulder_picture{false};
     std::atomic<bool> free_camera_supported{false};
     // Startup: run.py turns them into patches and environment variables; "Apply and restart".
     std::atomic<int> render_resolution{0};
@@ -309,6 +368,14 @@ struct Values {
     std::atomic<int32_t*> engine_fps_int_global{nullptr};
     /// The engine rate goes to 60 while a QTE prompt is up (spartanport.ini auto_safe_fps). Live.
     std::atomic<bool> auto_safe_fps{true};
+    /// spartanport.ini engine_fps_unlimited (startup, off by default): with the 240
+    /// FPS patch the engine rate follows the real frame rate (NoteEngineFlip) and vblank runs at
+    /// SpartanGraphics::MaxUnlimitedEngineFps. engine_fps_auto: the rate picked, 0 before the first
+    /// window.
+    std::atomic<bool> engine_fps_unlimited{false};
+    std::atomic<int> engine_fps_auto{0};
+    /// The launch's choice: vblank is set once, so a change needs Apply and restart.
+    bool startup_engine_fps_unlimited = false;
     /// Temporary cap of the engine rate, 0 for none (runtime_pad.c sets 60 during a QTE). Never in
     /// the ini: engine_fps keeps the player's rate. qte_type: the prompt's type, for the log.
     std::atomic<int> engine_fps_cap{0};
@@ -331,7 +398,7 @@ struct Values {
     /// Why FSR 4 cannot run (assets, device features), or null. Set by the renderer.
     std::atomic<const char*> fsr4_problem{nullptr};
     std::atomic<bool> fsr4_supported{false}, fsr411_supported{false};
-    /// Why frame generation stopped or cannot run, or null; its rates for the Insert menu
+    /// Why frame generation stopped or cannot run, or null; its rates for the F1 menu
     /// ("FSR FG 2x, 60 -> 120 fps"), or null.
     std::atomic<const char*> fg_problem{nullptr};
     std::atomic<const char*> fg_status{nullptr};
@@ -362,12 +429,19 @@ void Load();
 void ConfigureUpscalerSupport(bool fsr4, bool fsr411, const char* fsr411_problem = nullptr);
 /// Startup-patched scene dimensions cannot change until run.sh prepares a new image.
 bool FixedRenderSession();
+/// The size the game draws at in this run: the upscaler's, or the resolution chosen at start.
+std::pair<int, int> PictureSize();
 int RenderPreset();
 bool ResolutionNeedsRestart();
 /// A startup graphics option differs from the one this launch started with.
 bool GraphicsNeedRestart();
-/// The player's engine rate: engine_fps, up to what this launch's patch allows.
+/// This launch started with engine_fps_unlimited on and has the 240 FPS patch.
+bool EngineFpsUnlimited();
+/// The player's engine rate: engine_fps, up to what this launch's patch allows; the unlimited
+/// rate when EngineFpsUnlimited().
 int EngineFpsChosen();
+/// Every flip: the unlimited rate from the real flip rate (0.5 s windows). Nothing when off.
+void NoteEngineFlip();
 /// The engine rate in effect: EngineFpsChosen(), up to the QTE cap while auto_safe_fps is on.
 int EngineFpsNow();
 /// Present thread, every vblank: writes EngineFpsNow() into the game once the game has set its

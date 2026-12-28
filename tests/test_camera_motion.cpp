@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Execute production camera motion SPIR-V: distant geometry, sky and stale object vectors.
+// Vulkan-Hpp's dispatcher has fewer fields with NDEBUG, and spartanportgpu is built with it.
+#define NDEBUG
 #include <array>
-#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -9,6 +10,8 @@
 #include "video_core/texture_cache/image.h"
 #include "video_core/host_shaders/camera_motion_comp.h"
 #include <vk_mem_alloc.h>
+#undef NDEBUG
+#include <cassert>
 
 int main() {
     Vulkan::Instance instance(0, false);

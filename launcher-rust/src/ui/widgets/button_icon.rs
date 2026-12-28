@@ -1,4 +1,4 @@
-//! Controller button icons drawn on a canvas (port of `launcher/button_icons.py`).
+//! Controller button icons drawn on a canvas (ported from the former Python launcher).
 //!
 //! Buttons are named as SDL gamepad buttons (`a`, `leftshoulder`, `dpup`, ...); the style
 //! chooses PlayStation, Xbox or Nintendo symbols, colours and labels.

@@ -76,8 +76,45 @@ static int slow_wait_ms(void) {
     if (threshold_ms<0) { const char *e=getenv("SPARTAN_SLOW_WAITS"); threshold_ms=e ? atoi(e) : 0; }
     return threshold_ms;
 }
+/* SPARTAN_WAIT_SUMS=1 (measurement): total blocked time per thread and kind of wait, every 5 s. */
+static int wait_sums(void) {
+    static int on=-1;
+    if (on<0) { const char *e=getenv("SPARTAN_WAIT_SUMS"); on=e && e[0]=='1'; }
+    return on;
+}
+typedef struct { const char *thread, *what; char detail[24]; uint64_t ns, count; } WaitSum;
+static WaitSum wait_table[48];
+static pthread_mutex_t wait_lock=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t wait_window;
+static void wait_sum_add(const char *thread,const char *what,const char *detail,uint64_t ns,uint64_t now) {
+    pthread_mutex_lock(&wait_lock);
+    int slot=-1;
+    for (int i=0;i<48 && slot<0;++i) {
+        WaitSum *w=&wait_table[i];
+        if (!w->what) { w->thread=thread; w->what=what; snprintf(w->detail,sizeof(w->detail),"%s",detail ? detail : ""); slot=i; }
+        else if (w->thread==thread && w->what==what && !strncmp(w->detail,detail ? detail : "",sizeof(w->detail)-1)) slot=i;
+    }
+    if (slot>=0) { wait_table[slot].ns+=ns; ++wait_table[slot].count; }
+    if (!wait_window) wait_window=now;
+    if (now-wait_window>=5000000000ull) {
+        const double seconds=(now-wait_window)/1e9;
+        fprintf(stderr,"Wait sums (ms blocked per second, waits per second):");
+        for (int shown=0;shown<30;++shown) {
+            int best=-1;
+            for (int i=0;i<48;++i) if (wait_table[i].ns && (best<0 || wait_table[i].ns>wait_table[best].ns)) best=i;
+            if (best<0) break;
+            WaitSum *w=&wait_table[best];
+            fprintf(stderr," [%s] %s %s %.1f ms %.0f/s;",w->thread,w->what,w->detail,w->ns/1e6/seconds,w->count/seconds);
+            w->ns=0; w->count=0;
+        }
+        fprintf(stderr,"\n");
+        for (int i=0;i<48;++i) { wait_table[i].ns=0; wait_table[i].count=0; }
+        wait_window=now;
+    }
+    pthread_mutex_unlock(&wait_lock);
+}
 uint64_t runtime_wait_begin(void) {
-    if (slow_wait_ms()<=0) return 0;
+    if (slow_wait_ms()<=0 && !wait_sums()) return 0;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
@@ -86,8 +123,13 @@ void runtime_wait_end(const char *what,uint64_t start,const char *detail,long lo
     if (!start) return;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
-    const uint64_t ns=(uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec-start;
-    if (ns<(uint64_t)slow_wait_ms()*1000000ull) return;
+    const uint64_t now=(uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec, ns=now-start;
+    if (wait_sums()) {
+        const int saved=errno;
+        wait_sum_add(current ? current->name : "host",what,detail,ns,now);
+        errno=saved;
+    }
+    if (slow_wait_ms()<=0 || ns<(uint64_t)slow_wait_ms()*1000000ull) return;
     static unsigned logged;
     if (__atomic_fetch_add(&logged,1,__ATOMIC_RELAXED)>=4000) return;
     /* Callers read errno after this (a failed read returns -errno); a failed log write must not
@@ -181,6 +223,11 @@ void runtime_thread_attach_main(void) {
 static GuestThread *find_thread(void *handle) {
     static int front=-1;
     if (front<0) { const char *e=getenv("SPARTAN_THREAD_FRONT"); front=!(e && e[0]=='0'); }
+    /* The game asks about the same few threads all the time, on every thread at once: the last
+     * ones found, without the lock (a record stays valid until the process ends). */
+    static _Thread_local GuestThread *recent[16];
+    GuestThread **known=&recent[((uintptr_t)handle>>6)%16];
+    if (handle && *known==handle) return *known;
     GuestThread *found=NULL;
     pthread_mutex_lock(&lock);
     GuestThread **link=&threads;
@@ -191,6 +238,7 @@ static GuestThread *find_thread(void *handle) {
         break;
     }
     pthread_mutex_unlock(&lock);
+    if (found) *known=found;
     return found;
 }
 static ThreadAttr *find_attr(ThreadAttr **slot) {

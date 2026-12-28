@@ -4,6 +4,7 @@
 #pragma once
 
 #include "spartanport_image_state.h"
+#include "spartanport_native_queue.h"
 #include "spartanport_readback_bounds.h"
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <unordered_set>
@@ -103,6 +105,39 @@ public:
     ~TextureCache();
 
     /// spartanport: changes whenever an image is registered or unregistered.
+    /// Moves whenever an image may have stopped being up to date (IsUpToDate) by a write to its
+    /// memory; checked together with has_backing_writes, which waits to be applied.
+    [[nodiscard]] u64 InvalidationGeneration() const noexcept {
+        return invalidation_generation.load(std::memory_order_acquire) +
+               has_backing_writes.load(std::memory_order_acquire);
+    }
+
+    /// Moves whenever an image held steady changed (Image::Unsteady); odd while backing writes wait
+    /// to be applied.
+    [[nodiscard]] u64 SteadyGeneration() const noexcept {
+        return Image::steady_generation.load(std::memory_order_acquire) * 2 +
+               has_backing_writes.load(std::memory_order_acquire);
+    }
+
+    /// Garbage collection periods a settled texture set may skip its images' LRU touch for: fewer
+    /// than the 80 and 160 after which GarbageCollectImages evicts.
+    static constexpr u64 SteadyTicks = 64;
+    [[nodiscard]] u64 GcTick() const noexcept {
+        return gc_tick;
+    }
+
+    /// Marks an image a texture set wants to hold steady; call it before IsUpToDate. False for one
+    /// the GPU has ever drawn or written: its layout moves every frame, and would unsettle all sets.
+    [[nodiscard]] bool HoldSteady(ImageId image_id) {
+        Image& image = slot_images[image_id];
+        const auto& usage = image.usage;
+        if (usage.render_target || usage.depth_target || usage.storage || usage.vo_surface) {
+            return false;
+        }
+        image.HoldSteady();
+        return true;
+    }
+
     [[nodiscard]] u64 RegistryGeneration() const noexcept {
         return registry_generation.load(std::memory_order_acquire);
     }
@@ -128,6 +163,14 @@ public:
     /// Marks an image as dirty if it exists at the provided address.
     void InvalidateMemoryFromGPU(VAddr address, size_t max_size);
 
+    /// spartanport: whether an image over the range holds GPU-written texels that memory and
+    /// the buffer cache lack (a GPU buffer copy there would miss them, or lose them).
+    [[nodiscard]] bool HasGpuOnlyTexels(VAddr address, size_t size);
+
+    /// spartanport: a GPU buffer write over the range: every image overlapping it, not only the
+    /// one starting there (InvalidateMemoryFromGPU), uploads again from the buffer cache.
+    void InvalidateOverlapsFromGPU(VAddr address, size_t size);
+
     /// Evicts any images that overlap the unmapped range.
     void UnmapMemory(VAddr cpu_addr, size_t size);
 
@@ -136,6 +179,9 @@ public:
     bool ResolveReadbacks(VAddr address, u64 size, bool assume_locks = true,
                           ReadbackSource source = ReadbackSource::Unknown);
     void CancelReadbacks(VAddr address, u64 size, bool exact = false);
+    /// spartanport: a CPU access over the range (page fault, CPU write): the readbacks on demand
+    /// on the pages it touches reach memory now (SPARTAN_NATIVE_READBACK=1).
+    void ReleaseLazyReadbacks(VAddr address, u64 size, bool assume_locks);
     // spartanport: whether a guest-view read of the range would fault on a pending readback, for
     // readers that go through the backing view instead.
     bool ReadbackBlocksRead(VAddr address, u64 size);
@@ -143,6 +189,12 @@ public:
     // sees it change during its copy may have read a page a readback protected (and perhaps
     // already retired) meanwhile. Zero when pending pages stay readable (stale readbacks).
     u64 ReadbackGeneration() const;
+    /// spartanport (SPARTAN_FRAME_STATS): an access to guest memory that may hold an image
+    /// readback. Logged once per readback, kind of access and place, with how many accesses
+    /// came since its last readback: tells the GPU consumers of a readback from the CPU ones.
+    /// `image`: the image an image access touched.
+    void NoteReadbackTouch(VAddr address, u64 size, const char* what, const char* where,
+                           u32 line = 0, const Image* image = nullptr);
 
     /// Retrieves the image handle of the image with the provided attributes.
     [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
@@ -247,6 +299,9 @@ public:
     [[nodiscard]] vk::Sampler GetSampler(const AmdGpu::Sampler& sampler,
                                          AmdGpu::BorderColorBuffer border_color_base,
                                          bool is_depth, float extra_lod_bias = 0.0f);
+
+    /// spartanport: changes when a handle GetSampler returned may be stale (texture quality, upgrade menu, eviction).
+    [[nodiscard]] u64 SamplerEpoch() const noexcept;
 
     /// Retrieves the image with the specified id.
     Image* TryGetImage(ImageId id, u64 uid) {
@@ -553,10 +608,38 @@ private:
         return stale_readbacks && !SpartanToggle::Disabled(SpartanToggle::ExactReadbackWaits);
     }
     ReadbackQueue<Vulkan::StagingBufferRef> pending_readbacks;
+    /// The last copy of a small image published at an address: the image's uid and the hash of the
+    /// bytes. While memory still holds them the CPU did not write the image (OwnCopyInMemory).
+    struct PublishedCopy {
+        u64 size, uid, hash;
+    };
+    std::unordered_map<VAddr, PublishedCopy> published_copies; ///< readback_mutex
+    u64 readbacks_own = 0; ///< refreshes OwnCopyInMemory spared (report)
+    bool OwnCopyInMemory(const Image& image);
     std::mutex readback_mutex;
     std::atomic<bool> has_pending_readbacks{false};
     SpartanReadback::Bounds readback_bounds; ///< the span of pending_readbacks (ReadbackBounds)
     std::atomic<u64> readback_generation{0};
+    /// spartanport: SPARTAN_NATIVE_READBACK=1 (with deferred readbacks), readbacks on demand. A
+    /// GPU-written image of download_images goes on the GPU to the buffer cache's copy of its
+    /// memory, marked GPU-modified there (GPU readers take it from there), and reaches memory
+    /// only when the CPU touches its pages, read-protected until then (ReleaseLazyReadbacks).
+    /// An address the CPU touched once is read back eagerly from then on, or with
+    /// SPARTAN_NATIVE_LAZY_RETRY=1 for a while (LazyTouch): the GPU's later reads of that memory as a
+    /// buffer wait for each copy, also when the CPU never comes back.
+    const bool lazy_readbacks = deferred_readbacks && [] {
+        const char* value = spartanport_native_switch("SPARTAN_NATIVE_READBACK", "1");
+        return value && value[0] == '1';
+    }();
+    std::mutex lazy_mutex;
+    std::map<VAddr, u64> lazy_published; ///< address -> bytes, read-protected
+    const bool lazy_retry = [] {
+        const char* value = std::getenv("SPARTAN_NATIVE_LAZY_RETRY");
+        return value && value[0] == '1';
+    }();
+    std::map<VAddr, LazyTouch> lazy_cpu_touched;
+    std::atomic<bool> has_lazy_readbacks{false};
+    void PublishLazily();
     u64 readbacks_queued = 0, readbacks_completed = 0, readbacks_waited = 0;
     u64 readbacks_canceled = 0, readbacks_peak_bytes = 0;
     std::chrono::steady_clock::time_point readback_report = std::chrono::steady_clock::now();
@@ -614,7 +697,9 @@ private:
     };
     std::array<FindImageCacheEntry, 1024> find_image_cache{};
     std::atomic<u64> registry_generation{0};
+    std::atomic<u64> invalidation_generation{0}; ///< steps of 2 (InvalidationGeneration)
     std::mutex samplers_mutex;
+    std::atomic<u64> sampler_evictions{0}; ///< spartanport: part of SamplerEpoch
     std::mutex download_images_mutex;
     struct MetaDataInfo {
         MetaType type;

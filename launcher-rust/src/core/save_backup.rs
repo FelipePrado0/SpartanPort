@@ -1,8 +1,11 @@
 //! Backups of the game's saves: `<user>/savedata` copied to `<user>/savedata_backups/<time>`.
 //!
-//! The game start makes one before every run; the launcher lists them and restores one. A restore
-//! first backs up the current saves, so it can always be undone.
+//! The game start makes one before a run when the saves changed since the last one; the launcher
+//! lists them and restores one. A restore first backs up the current saves, so it can always be
+//! undone.
 
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +17,8 @@ use thiserror::Error;
 /// How many backups stay after a new one is made.
 pub const KEEP: usize = 10;
 const STAMP: &str = "%Y%m%d-%H%M%S";
+/// Starts the name of a copy still being made: never listed, removed by the next backup.
+const PENDING: &str = ".pending-";
 
 #[derive(Debug, Error)]
 pub enum BackupError {
@@ -58,6 +63,7 @@ pub fn list_backups(user_dir: &Path) -> Vec<String> {
         .flatten()
         .filter(|e| e.path().is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with(PENDING))
         .collect();
     names.sort_by_key(|n| std::cmp::Reverse(backup_order(n)));
     names
@@ -97,7 +103,51 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Copies savedata into a fresh, uniquely named folder without pruning.
+/// Whether both folders hold the same files with the same bytes, links followed as `copy_tree` does.
+fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
+    let names = |folder: &Path| -> io::Result<BTreeSet<OsString>> {
+        fs::read_dir(folder)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
+    };
+    let entries = names(a)?;
+    if entries != names(b)? {
+        return Ok(false);
+    }
+    for name in entries {
+        let (a, b) = (a.join(&name), b.join(&name));
+        let (a_meta, b_meta) = (fs::metadata(&a)?, fs::metadata(&b)?);
+        let same = if a_meta.is_dir() && b_meta.is_dir() {
+            same_tree(&a, &b)?
+        } else {
+            a_meta.is_file()
+                && b_meta.is_file()
+                && a_meta.len() == b_meta.len()
+                && fs::read(&a)? == fs::read(&b)?
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Renames a finished copy into place. On Windows an antivirus reading the new files holds the
+/// folder for a moment.
+fn publish(from: &Path, to: &Path) -> io::Result<()> {
+    let mut result = fs::rename(from, to);
+    for _ in 0..10 {
+        if result.is_ok() || !cfg!(windows) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        result = fs::rename(from, to);
+    }
+    result
+}
+
+/// Copies savedata into a fresh, uniquely named folder without pruning. The folder gets its name
+/// only once the copy is whole.
 fn copy_backup(user_dir: &Path, now: Option<SystemTime>) -> io::Result<Option<PathBuf>> {
     let savedata = user_dir.join("savedata");
     if !has_saves(&savedata) {
@@ -117,13 +167,32 @@ fn copy_backup(user_dir: &Path, now: Option<SystemTime>) -> io::Result<Option<Pa
         }
     }
     let target = root.join(if n == 1 { base } else { format!("{base}-{n}") });
-    copy_tree(&savedata, &target)?;
+    let pending = tempfile::Builder::new().prefix(PENDING).tempdir_in(&root)?;
+    let copy = pending.path().join("savedata");
+    copy_tree(&savedata, &copy)?;
+    publish(&copy, &target)?;
     Ok(Some(target))
 }
 
-/// Copies savedata; returns the new folder, or `None` when there is nothing to save.
+/// Copies savedata; returns the new folder, or `None` when there is nothing to save or the newest
+/// backup already holds the same saves (a start without a change must not push out an older one).
 pub fn backup(user_dir: &Path, now: Option<SystemTime>) -> io::Result<Option<PathBuf>> {
     let _lock = super::save_restore::lock(user_dir)?;
+    let root = backups_dir(user_dir);
+    for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(PENDING) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let newest = list_backups(user_dir)
+        .into_iter()
+        .find(|name| backup_order(name).1 > 0);
+    // Files that cannot be compared are copied, as a change is.
+    if newest.is_some_and(|name| {
+        same_tree(&user_dir.join("savedata"), &root.join(name)).unwrap_or(false)
+    }) {
+        return Ok(None);
+    }
     let made = copy_backup(user_dir, now)?;
     if made.is_some() {
         prune(user_dir, KEEP);
@@ -222,10 +291,104 @@ mod tests {
     }
 
     #[test]
+    fn repeated_starts_never_push_out_an_older_good_backup() {
+        let mut f = fixture();
+        write(&f.save, "good");
+        let at = f.tick();
+        let good = backup(&f.user, at).unwrap().unwrap();
+        // The same size as the good one: only the content tells them apart.
+        write(&f.save, "evil");
+        let at = f.tick();
+        assert!(backup(&f.user, at).unwrap().is_some());
+        for _ in 0..KEEP + 5 {
+            let at = f.tick();
+            assert!(backup(&f.user, at).unwrap().is_none());
+        }
+        assert_eq!(f.names().len(), 2);
+        assert_eq!(fs::read_to_string(good.join(f.relative())).unwrap(), "good");
+        // Back to older content, or one more file: a change from the newest backup, so a new one.
+        write(&f.save, "good");
+        let at = f.tick();
+        assert!(backup(&f.user, at).unwrap().is_some());
+        write(&f.save.with_file_name("extra.bin"), "x");
+        let at = f.tick();
+        assert!(backup(&f.user, at).unwrap().is_some());
+        assert_eq!(f.names().len(), 4);
+    }
+
+    #[test]
+    fn a_folder_the_player_named_is_not_taken_for_the_newest_backup() {
+        let mut f = fixture();
+        write(&f.save, "v");
+        let at = f.tick();
+        backup(&f.user, at).unwrap().unwrap();
+        fs::create_dir(backups_dir(&f.user).join("my own copy")).unwrap();
+        let at = f.tick();
+        assert!(backup(&f.user, at).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_copy_that_fails_midway_leaves_no_backup() {
+        let mut f = fixture();
+        write(&f.save, "v1");
+        let at = f.tick();
+        let made = backup(&f.user, at).unwrap().unwrap();
+        write(&f.save, "v2");
+        let blocked = f.save.with_file_name("zz.bin");
+        // Another program keeps this save to itself, so its copy fails.
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(&blocked)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("missing", &blocked).unwrap();
+        let at = f.tick();
+        assert!(backup(&f.user, at).is_err());
+        assert_eq!(f.names(), [name_of(&made)]);
+        assert_eq!(fs::read_dir(backups_dir(&f.user)).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_copy_cut_by_a_crash_is_hidden_then_removed() {
+        let mut f = fixture();
+        write(&f.save, "v1");
+        let at = f.tick();
+        let made = name_of(&backup(&f.user, at).unwrap().unwrap());
+        let root = backups_dir(&f.user);
+        let cut = root.join(".pending-abc123");
+        write(&cut.join("savedata/1/CUSA01623/AUTOSAVE/data.bin"), "v");
+        write(&root.join(".mine/note"), "keep");
+        assert!(!f.names().contains(&".pending-abc123".to_string()));
+        assert!(f.names().contains(&made));
+        assert!(super::super::save_restore::list(&f.user, &f.user)
+            .iter()
+            .all(|s| s.key == made));
+        let at = f.tick();
+        assert!(matches!(
+            restore(&f.user, ".pending-abc123", at),
+            Err(BackupError::Unknown(_))
+        ));
+        // Even a start that needs no new backup cleans up, and only what carries our name.
+        let at = f.tick();
+        assert!(backup(&f.user, at).unwrap().is_none());
+        assert!(!cut.exists());
+        assert!(root.join(".mine/note").is_file());
+        assert!(root.join(&made).is_dir());
+    }
+
+    #[test]
     fn same_second_gets_unique_name() {
         let f = fixture();
         write(&f.save, "v1");
         let first = backup(&f.user, f.now()).unwrap().unwrap();
+        write(&f.save, "v2");
         let second = backup(&f.user, f.now()).unwrap().unwrap();
         assert_ne!(first, second);
         assert_eq!(f.names().len(), 2);
@@ -273,9 +436,9 @@ mod tests {
     #[test]
     fn keeps_newest_ten() {
         let mut f = fixture();
-        write(&f.save, "v");
         let made: Vec<PathBuf> = (0..12)
-            .map(|_| {
+            .map(|n| {
+                write(&f.save, &format!("v{n}"));
                 let at = f.tick();
                 backup(&f.user, at).unwrap().unwrap()
             })
@@ -331,8 +494,8 @@ mod tests {
         write(&f.save, "oldest");
         let at = f.tick();
         let oldest = backup(&f.user, at).unwrap().unwrap();
-        write(&f.save, "later");
-        for _ in 0..KEEP - 1 {
+        for n in 0..KEEP - 1 {
+            write(&f.save, &format!("later {n}"));
             let at = f.tick();
             backup(&f.user, at).unwrap();
         }

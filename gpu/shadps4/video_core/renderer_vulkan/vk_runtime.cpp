@@ -1,6 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
+#include <algorithm>
+#include <array>
+#include <mutex>
+#include <unordered_set>
+#include <utility>
 #include <boost/container/small_vector.hpp>
 #include "common/alignment.h"
 #include "spartanport_toggles.h"
@@ -350,8 +356,88 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
+namespace {
+std::mutex image_copies_mutex;
+/// Image copies since the last report, by origin and images (ReportImageCopies).
+struct ImageCopyCount {
+    const char* origin = nullptr;
+    VAddr src = 0, dst = 0;
+    vk::Format src_format{}, dst_format{};
+    u32 dst_width = 0, dst_height = 0;
+    u64 count = 0;
+};
+std::array<ImageCopyCount, 16> image_copy_counts;
+u64 image_copies_other = 0;
+
+// SPARTAN_FRAME_STATS: counts an image copy and logs each distinct one once (at most 64 lines):
+// the images, and who asked for it (SpartanStats::copy_origin, set by the caller).
+void NoteImageCopy(const char* op, const VideoCore::Image& src, const VideoCore::Image& dst) {
+    const char* origin = std::exchange(SpartanStats::copy_origin, nullptr);
+    if (!SpartanStats::enabled) {
+        return;
+    }
+    SpartanStats::coverage.image_copies.fetch_add(1, std::memory_order_relaxed);
+    static std::unordered_set<u64> seen;
+    const u64 key = ((src.info.guest_address * 0x9e3779b97f4a7c15ull ^ dst.info.guest_address) * 31 ^
+                     u64(src.info.pixel_format) << 32 ^ u64(dst.info.pixel_format)) ^
+                    reinterpret_cast<uintptr_t>(origin) ^ reinterpret_cast<uintptr_t>(op) << 1;
+    std::scoped_lock lock{image_copies_mutex};
+    const ImageCopyCount entry{origin ? origin : "unlabelled", src.info.guest_address,
+                               dst.info.guest_address, src.info.pixel_format, dst.info.pixel_format,
+                               dst.info.size.width, dst.info.size.height};
+    const auto same = [&](const ImageCopyCount& c) {
+        return c.origin == entry.origin && c.src == entry.src && c.dst == entry.dst &&
+               c.src_format == entry.src_format && c.dst_format == entry.dst_format &&
+               c.dst_width == entry.dst_width && c.dst_height == entry.dst_height;
+    };
+    auto slot = std::ranges::find_if(image_copy_counts, same);
+    if (slot == image_copy_counts.end()) {
+        slot = std::ranges::find(image_copy_counts, nullptr, &ImageCopyCount::origin);
+        if (slot != image_copy_counts.end()) {
+            *slot = entry;
+        }
+    }
+    ++(slot != image_copy_counts.end() ? slot->count : image_copies_other);
+    if (seen.size() >= 64 || !seen.insert(key).second) {
+        return;
+    }
+    std::printf("Image copy (%s, %s): %#llx %ux%u %s x%u%s -> %#llx %ux%u %s x%u%s (pitch %u tile %u -> "
+                "pitch %u tile %u)\n",
+                origin ? origin : "unlabelled", op, (unsigned long long)src.info.guest_address,
+                src.info.size.width, src.info.size.height, vk::to_string(src.info.pixel_format).c_str(),
+                src.info.num_samples, src.info.IsTiled() ? "" : " linear",
+                (unsigned long long)dst.info.guest_address, dst.info.size.width, dst.info.size.height,
+                vk::to_string(dst.info.pixel_format).c_str(), dst.info.num_samples,
+                dst.info.IsTiled() ? "" : " linear", src.info.pitch, u32(src.info.tile_mode),
+                dst.info.pitch, u32(dst.info.tile_mode));
+}
+} // namespace
+
+void Runtime::ReportImageCopies(u32 frames) {
+    if (!SpartanStats::enabled || frames == 0) {
+        return;
+    }
+    std::scoped_lock lock{image_copies_mutex};
+    std::printf("Image copies per frame by origin:");
+    for (auto& c : image_copy_counts) {
+        if (c.count != 0) {
+            std::printf(" %s: %#llx %s -> %#llx %ux%u %s %.1f,", c.origin, (unsigned long long)c.src,
+                        vk::to_string(c.src_format).c_str(), (unsigned long long)c.dst, c.dst_width,
+                        c.dst_height, vk::to_string(c.dst_format).c_str(), double(c.count) / frames);
+            c.count = 0;
+        }
+    }
+    if (image_copies_other != 0) {
+        std::printf(" others %.1f,", double(image_copies_other) / frames);
+        image_copies_other = 0;
+    }
+    std::printf("\n");
+}
+
 void Runtime::CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst,
-                             const vk::Extent3D& extent) {
+                             const vk::Extent3D& extent, const vk::Offset3D& src_offset,
+                             const vk::Offset3D& dst_offset) {
+    NoteImageCopy("CopyAliasImage", *src, *dst);
     SetBackingSamples(src, src->info.num_samples);
     SetBackingSamples(dst, dst->info.num_samples);
     scheduler.EndRendering();
@@ -359,7 +445,9 @@ void Runtime::CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst,
     const u32 layers = std::min(src->info.resources.layers, dst->info.resources.layers);
     const vk::ImageCopy region{
         .srcSubresource{.aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = layers},
+        .srcOffset = src_offset,
         .dstSubresource{.aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = layers},
+        .dstOffset = dst_offset,
         .extent = extent,
     };
     bool needs_flush =
@@ -411,6 +499,7 @@ void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
 }
 
 void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
+    NoteImageCopy("CopyImage", *src, *dst);
     const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
 
     // Format mismatch warning (safe but useful)
@@ -511,6 +600,7 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
 }
 
 void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst) {
+    NoteImageCopy("CopyImageWithBuffer", *src, *dst);
     const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
     const u32 num_layers = std::min(src->info.resources.layers, dst->info.resources.layers);
 
@@ -603,6 +693,7 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst) 
 }
 
 void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32 slice) {
+    NoteImageCopy("CopyMip", *src, *dst);
     const auto dst_dim = dst->info.props.is_block ? 2 : 0;
     const auto mip_block_w = std::max(dst->info.size.width >> (mip + dst_dim), 1u);
     const auto mip_block_h = std::max(dst->info.size.height >> (mip + dst_dim), 1u);
@@ -672,6 +763,7 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
         }
     } else if (src->info.num_samples == 1 && (dst->info.num_samples > 1 || guest_ms_depth) &&
                dst->info.props.is_depth) {
+        NoteImageCopy("CopyColorAndDepth", *src, *dst);
         // Perform a rendering pass to transfer the channels of source as samples in dest.
         bool needs_flush =
             Transit(src, vk::ImageLayout::eShaderReadOnlyOptimal,
@@ -690,12 +782,14 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
             dst->info.size.width, dst->info.size.height, actual_dst_samples, src->info.pixel_format,
             dst->info.pixel_format, src->GetImage(), dst->GetImage());
     } else {
+        SpartanStats::copy_origin = nullptr; // no copy is recorded to take the caller's label
         LOG_WARNING(Render_Vulkan, "Unimplemented depth overlap copy");
     }
 }
 
 void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
                                const VideoCore::SubresourceRange& sub_range) {
+    NoteImageCopy("CopyDepthStencil", *src, *dst);
     scheduler.EndRendering();
 
     bool needs_flush =
@@ -740,6 +834,7 @@ void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
 void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
                            const VideoCore::SubresourceRange& src_range,
                            const VideoCore::SubresourceRange& dst_range) {
+    NoteImageCopy("ResolveImage", *src, *dst);
     SetBackingSamples(dst, 1, false);
     scheduler.EndRendering();
 
@@ -914,6 +1009,7 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
     }
 
     backing = new_backing;
+    image->Unsteady();
 }
 
 bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
@@ -951,13 +1047,13 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
         vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eTransferWrite |
         vk::AccessFlagBits2::eMemoryWrite | vk::AccessFlagBits2::eTransformFeedbackWriteEXT;
 
-    // spartanport: reads are tracked at 4 KiB granularity. Constant data comes from ring allocations
+    // spartanport: reads are tracked at 64 KiB granularity. Constant data comes from ring allocations
     // at a new offset every draw; rounded, they land in ranges already present and the
     // insert returns early instead of growing the tree until the next barrier flush.
     // Wider read ranges only add barriers, never drop one.
     if (!(src_access & WRITE_MASK) && !SpartanToggle::Disabled(SpartanToggle::CoarseReadTracking)) {
-        range.range_start &= ~u64{0xFFF};
-        range.range_end |= 0xFFF;
+        range.range_start &= ~u64{0xFFFF};
+        range.range_end |= 0xFFFF;
     }
     auto& barrier_tracker = block_barriers ? block_barriers->barrier_tracker : this->barrier_tracker;
     auto& memory_barrier = block_barriers ? block_barriers->memory_barrier : this->memory_barrier;

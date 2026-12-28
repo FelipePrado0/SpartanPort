@@ -9,7 +9,7 @@ use iced::{Border, Center, Element, Fill, Right};
 use crate::core::i18n::tr;
 use crate::ui::app::Message;
 use crate::ui::theme::{self, palette};
-use crate::ui::widgets::{chip, leave_room, ChipKind};
+use crate::ui::widgets::leave_room;
 
 /// Space between the name and the control (mockup `.row` gap).
 pub const GAP: f32 = 14.0;
@@ -40,14 +40,6 @@ pub fn note_id(label: &str) -> Id {
 /// the default `Word` wrapping lets a long word run under the control).
 pub fn name<'a>(label: &str) -> Text<'a> {
     text(label.to_string()).wrapping(Wrapping::WordOrGlyph)
-}
-
-/// A row's name with a small `tag` chip after it, as "Experimental" (spec 3.3.0 item 9, rule 5).
-pub fn tagged<'a>(label: &str, tag: &str) -> Element<'a, Message> {
-    layout![name(label), chip(tag, ChipKind::Plain, 1.0)]
-        .spacing(8)
-        .align_y(Center)
-        .into()
 }
 
 /// A note too long for one short line: the detail of a tooltip instead.

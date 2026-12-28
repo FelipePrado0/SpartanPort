@@ -7,6 +7,7 @@
 #include "common/types.h"
 
 u32 SpartanDisplayRefreshHz(); // spartanportgpu.cpp: primary display refresh rate, 60 when unknown
+bool SpartanEngineFpsUnlimited(); // spartanportgpu.cpp: SpartanSettings::EngineFpsUnlimited()
 
 enum GpuReadbacksMode : int { Disabled, Relaxed, Precise };
 
@@ -36,6 +37,8 @@ public:
     u32 GetVblankFrequency() {
         static const u32 value = [] {
             const long hz = Number("SPARTAN_VBLANK_HZ", 60);
+            // Unlimited engine rate: the present limit follows the rate, so vblank must allow its top.
+            if (hz > 0 && SpartanEngineFpsUnlimited()) return 1000u; // SpartanGraphics::MaxUnlimitedEngineFps
             return hz > 0 ? u32(hz) : 480u;
         }();
         return value;

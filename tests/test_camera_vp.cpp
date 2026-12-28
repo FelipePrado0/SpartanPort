@@ -50,6 +50,14 @@ int main() {
     nan[0] = nanf("");
     assert(!LooksLikeViewProjection(nan, 1920, 1080));
 
+    // The scene's depth: at any size the game was started at, never a shadow map.
+    assert(SceneSized(854, 480, {854, 480}) && SceneSized(1080, 1920, {1080, 1920}));
+    assert(SceneSized(1200, 1920, {1200, 1920}) && SceneSized(1080, 1440, {1080, 1440}));
+    assert(SceneSized(1130, 636, {1130, 636}) && SceneSized(1280, 960, {1280, 960}));
+    assert(SceneSized(3440, 1440, {1920, 1080})); // a mod's size the settings do not know
+    assert(!SceneSized(1024, 1024, {854, 480}) && !SceneSized(2048, 2048, {1080, 1920}));
+    assert(!SceneSized(427, 240, {854, 480}) && !SceneSized(960, 540, {1920, 1080}));
+
     const Matrix camera = Make(kCamera);
     assert(std::abs(NearPlane(camera) - 0.4973f) < 1e-3f);
     const float fov = VerticalFov(camera) * 180.0f / 3.14159265f;

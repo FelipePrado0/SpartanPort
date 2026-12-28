@@ -51,6 +51,8 @@ public:
 
     void TickFrame();
     SceneTargets* scene_targets = nullptr;
+    /// SPARTAN_FRAME_STATS: prints the image copies per frame since the last call, by origin.
+    static void ReportImageCopies(u32 frames);
 
     void CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,
                     std::span<const vk::BufferCopy> copies);
@@ -83,7 +85,8 @@ public:
 
     void CopyImage(VideoCore::Image* src, VideoCore::Image* dst);
     /// spartanport: mip 0 of an image sharing guest memory with `dst` (texture_cache aliasing).
-    void CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst, const vk::Extent3D& extent);
+    void CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst, const vk::Extent3D& extent,
+                        const vk::Offset3D& src_offset = {}, const vk::Offset3D& dst_offset = {});
     void CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst);
     void CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32 slice);
 

@@ -5,18 +5,26 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "spartanport_toggles.h"
 #include "common/thread.h"
 
 namespace SpartanCopy {
+
+struct Batch {
+    std::vector<Item> items;
+    unsigned long long bytes = 0;
+};
+
 namespace {
 
 thread_local bool in_copy_thread = false;
@@ -233,13 +241,72 @@ Pool& GetPool() {
     return pool;
 }
 
-struct Batch {
-    std::vector<Item> items;
-    unsigned long long bytes = 0;
-};
 thread_local Batch batch;
 
+struct Diag {
+    bool on = false;
+    std::vector<std::pair<unsigned long long, unsigned long long>> ranges;
+    std::atomic<unsigned long long> seq{0};
+    std::atomic<long long> batched{0};
+    std::atomic<unsigned> threads{0};
+    Diag() {
+        const char* env = std::getenv("SPARTAN_DIAG_COPIES");
+        if (!env || !*env || (env[0] == '0' && !env[1])) {
+            return;
+        }
+        on = true;
+        for (const char* at = env; *at;) {
+            char* end = nullptr;
+            const unsigned long long first = std::strtoull(at, &end, 16);
+            if (*end != '-') {
+                break; // "1": the checks alone, no range is followed
+            }
+            const unsigned long long last = std::strtoull(end + 1, &end, 16);
+            ranges.emplace_back(first, last);
+            at = *end == ',' ? end + 1 : end;
+            if (*at && end == at) {
+                break;
+            }
+        }
+        std::printf("Copy diag: on, %zu guest ranges followed\n", ranges.size());
+    }
+};
+Diag& GetDiag() {
+    static Diag diag;
+    return diag;
+}
+
 } // namespace
+
+bool DiagOn() {
+    return GetDiag().on;
+}
+
+bool DiagWatched(unsigned long long address, unsigned long long size) {
+    for (const auto& [first, last] : GetDiag().ranges) {
+        if (address < last && first < address + size) {
+            return true;
+        }
+    }
+    return false;
+}
+
+unsigned long long DiagSeq() {
+    return GetDiag().seq.fetch_add(1, std::memory_order_relaxed);
+}
+
+unsigned DiagThread() {
+    thread_local const unsigned id = [] {
+        const unsigned mine = GetDiag().threads.fetch_add(1, std::memory_order_relaxed);
+        std::printf("Copy diag: thread %u is %s\n", mine, Common::GetCurrentThreadName().c_str());
+        return mine;
+    }();
+    return id;
+}
+
+long long DiagBatched() {
+    return GetDiag().on ? GetDiag().batched.load(std::memory_order_acquire) : 0;
+}
 
 unsigned long long Yields() {
     return yields.load(std::memory_order_relaxed);
@@ -257,14 +324,17 @@ void Async(std::function<void()> task) {
     GetPool().Async(std::move(task));
 }
 
-void FlushBatch() {
-    if (batch.items.empty()) {
+static void Start(Batch& queued) {
+    if (queued.items.empty()) {
         return;
     }
-    auto items = std::make_shared<std::vector<Item>>(std::move(batch.items));
-    batch.items = {};
-    batch.items.reserve(256);
-    batch.bytes = 0;
+    auto items = std::make_shared<std::vector<Item>>(std::move(queued.items));
+    if (DiagOn()) {
+        GetDiag().batched.fetch_sub(static_cast<long long>(items->size()), std::memory_order_release);
+    }
+    queued.items = {};
+    queued.items.reserve(256);
+    queued.bytes = 0;
     Async([items] {
         for (const auto& item : *items) {
             item.run(item);
@@ -272,15 +342,43 @@ void FlushBatch() {
     });
 }
 
+// Smaller batches (32 items / 64 KiB, done before the next fence) measured slower.
+static bool Full(const Batch& queued) {
+    return queued.bytes >= 512 * 1024 || queued.items.size() >= 256;
+}
+
+void FlushBatch() {
+    Start(batch);
+}
+
+Batch* ThreadBatch() {
+    return &batch;
+}
+
+void MoveBatch(Batch& from, Batch& to) {
+    if (from.items.empty()) {
+        return;
+    }
+    to.items.insert(to.items.end(), from.items.begin(), from.items.end());
+    to.bytes += from.bytes;
+    from.items.clear();
+    from.bytes = 0;
+    if (Full(to)) {
+        Start(to);
+    }
+}
+
 void QueueCopy(const Item& item) {
     if (!Enabled()) {
         item.run(item);
         return;
     }
-    // Smaller batches (32 items / 64 KiB, done before the next fence) measured slower.
     batch.items.push_back(item);
     batch.bytes += item.size;
-    if (batch.bytes >= 512 * 1024 || batch.items.size() >= 256) {
+    if (DiagOn()) {
+        GetDiag().batched.fetch_add(1, std::memory_order_release);
+    }
+    if (Full(batch)) {
         FlushBatch();
     }
 }
@@ -295,6 +393,10 @@ void WaitAsync() {
     if (!batch.items.empty()) {
         for (const auto& item : batch.items) {
             item.run(item);
+        }
+        if (DiagOn()) {
+            GetDiag().batched.fetch_sub(static_cast<long long>(batch.items.size()),
+                                        std::memory_order_release);
         }
         batch.items.clear();
         batch.bytes = 0;

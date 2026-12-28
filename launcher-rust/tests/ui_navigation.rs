@@ -180,6 +180,7 @@ fn keys_do_nothing_under_a_dialog() {
             },
             published: String::new(),
             url: "https://example.invalid/SpartanPort.zip".into(),
+            checksum: true,
             page: String::new(),
         })),
         no: Message::Modal(ModalMessage::Dismiss),
@@ -411,7 +412,7 @@ fn tab_drawers_show_only_their_title() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
     let gone = [
-        "Stored in spartanport.ini; the in-game menu (Insert or R3+L2) changes the same values.",
+        "Stored in spartanport.ini; the in-game menu (F1 or R3+L2) changes the same values.",
         "Frame rate, shaders and GPU data paths. Applied when the game starts.",
         "Your game dump, saves and the game patches.",
         "Launcher options, diagnostics and system tools.",
@@ -592,7 +593,7 @@ fn a_cheat_keeps_its_ini_key_on_the_new_tab() {
         &mut state,
         Message::Tick(Instant::now() + Duration::from_secs(1)),
     );
-    for label in ["Infinite health", "Free camera"] {
+    for label in ["Infinite health", "Free camera", "Over The Shoulder camera"] {
         let mut ui = Simulator::with_size(
             Settings::default(),
             Size::new(1280.0, 4000.0),
@@ -607,6 +608,7 @@ fn a_cheat_keeps_its_ini_key_on_the_new_tab() {
     }
     assert!(state.store.flag("cheat_health"));
     assert!(state.store.flag("free_camera"));
+    assert!(state.store.flag("shoulder_camera"));
 }
 
 #[test]

@@ -25,8 +25,9 @@ each site), so they also work on other builds whose code matches.
 | **Bug Fix - Texture Corruption Fix** | Fixes corrupted textures by giving the game a larger video arena (more video memory) | Applied whenever the render resolution is **Native**; a resolution patch replaces it | cuesta4 |
 | **Skip Any Video With X Button** | Lets you skip any cinematic with Cross | **Game** page, on by default | cuesta4 |
 | **Skip Intro** | Skips the logos at start | **Game** page, off by default | cuesta4 |
-| **Resolution Patch - &lt;size&gt;** (25 sizes, from 480p to 8K, with 11520 × 2160 for three screens side by side) | Sets the render resolution and the video arena; the ultrawide sizes also widen the field of view (Hor+) | **Render resolution** (launcher **Performance** page, or the in-game menu); one at a time | kvicken + cuesta4 (480p, 720p, 1440p, 1800p, 4K); SpartanPort (900p and the ultrawide, 48:9, 16:10 and 4:3 sizes) |
-| **Frame Rate Patch - 240 FPS** | Raises the engine's frame rate limit and corrects the swing energy so it matches the original 60 Hz simulation | Applied on every start; the chosen **Engine frame rate** (60, 100, 120, 144, 180 or 240) is then written live | kvicken, SpartanPort |
+| **High FPS Wall Seam Fix** | Lets Kratos cross the seam of a wall in the Realm of Hades, where he got stuck at high engine frame rates | **Game** page, on by default | SpartanPort |
+| **Resolution Patch - &lt;size&gt;** (28 sizes, from 480p to 8K, with 11520 × 2160 for three screens side by side and tall sizes for screens on their side) | Sets the render resolution and the video arena; the ultrawide sizes also widen the field of view (Hor+) | **Render resolution** (launcher **Performance** page, or the in-game menu); one at a time | kvicken + cuesta4 (480p, 720p, 1440p, 1800p, 4K); SpartanPort (900p and the ultrawide, 48:9, 16:10, 4:3, tall, 5K and 8K sizes) |
+| **Frame Rate Patch - 240 FPS** | Raises the engine's frame rate limit and corrects the swing energy so it matches the original 60 Hz simulation | Applied on every start; the chosen **Engine frame rate** (any whole rate from 30 to 240, 120 by default) is then written live | kvicken, SpartanPort |
 | Frame Rate Patch - 120 FPS / 144 FPS / 100 FPS | The same patch with a limit of 120, 144 or 100 | Not used by the launcher any more; kept for other uses of the file | kvicken / kvicken, SpartanPort |
 
 Notes:
@@ -43,6 +44,7 @@ Notes:
   144 FPS is intended for 144 Hz displays; with VSync, it keeps presentation aligned with that refresh rate.
   If the 240 FPS patch is not found in your `eboot.bin`, the highest frame rate patch that is found
   is used; if none is found, the engine stays at the original 60 FPS.
+  **Unlimited engine frame rate** (off by default, next start) removes the 240 FPS limit.
 
 ## Where to choose them
 
@@ -51,7 +53,7 @@ Resolution and frame rate patches are not listed here: they follow **Performance
 
 ![The Game patches section of the launcher's Game page](images/game-patches.png)
 
-- **Render resolution**: launcher **Performance** page, or the in-game menu (Insert or R3 + L2 →
+- **Render resolution**: launcher **Performance** page, or the in-game menu (F1 or R3 + L2 →
   **Performance**). A new resolution applies on the next start (**Apply and restart** in the game).
 - **Engine frame rate**: launcher **Performance** page, or the in-game menu, where it changes live.
 - **Patches in mods** come with the mod while it is enabled ([Patches in mods](#patches-in-mods)).
@@ -61,7 +63,7 @@ Resolution and frame rate patches are not listed here: they follow **Performance
 
 1. The launcher builds the list: the **Game** page choices, the always-on fixes, the resolution and
    frame rate patches of **Performance**, and the patches of the enabled mods that are on by default.
-2. `scripts/patches.py` looks for every site of every patch in your `eboot.bin`, by its signature.
+2. The launcher looks for every site of every patch in your `eboot.bin`, by its signature.
    A patch is applied only when **all** of its sites are found; otherwise it is left out whole and
    the log says why.
 3. The writes go into `out/patches.bin`, and the loader applies them to the game's code in memory
@@ -70,7 +72,7 @@ Resolution and frame rate patches are not listed here: they follow **Performance
 
 ## Reading the log
 
-`user/last_run.log` (or **Advanced → Log** in the launcher) shows what was applied:
+`user/last_run.log` (or **Support → Log** in the launcher) shows what was applied:
 
 ```text
 Patches: CUSA01623 01.02, eboot.bin sha256 d85c8135d330c3b601bf5dc3f1dd86bd6119fb8a9fce372bed2c9785f9a79299

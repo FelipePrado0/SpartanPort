@@ -28,6 +28,9 @@ pub const SCALE_NEUTRAL: u32 = 100;
 /// they keep their distance from it (the hit counter and the side prompts, near the middle, stay).
 const NEAR_EDGE_Y: f32 = 3.0;
 
+/// Raised whenever the pieces moved change, so a copy built by an older launcher is rebuilt.
+const PIECES_VERSION: u32 = 2;
+
 /// The layout for one render size and HUD scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
@@ -131,10 +134,13 @@ impl Layout {
         format!("title k {:.4}", self.k)
     }
 
-    /// What the copy's stamp records, so a new size or scale rebuilds it.
+    /// What the copy's stamp records, so a new size, scale or piece list rebuilds it.
     pub fn key(&self) -> String {
         let centred = if self.centred { " centred" } else { "" };
-        format!("hud k {:.4} scale {}%{centred}", self.k, self.percent)
+        format!(
+            "hud {PIECES_VERSION} k {:.4} scale {}%{centred}",
+            self.k, self.percent
+        )
     }
 }
 
@@ -359,7 +365,7 @@ const fn bits(value: f32) -> u32 {
     value.to_bits()
 }
 
-const QUADS: [Quad; 11] = [
+const QUADS: [Quad; 12] = [
     // The combat HUD camera's own: its fade out, the zone report's and the pickup's fade (one of the
     // last two is the fade to black into the Power Up menu).
     Quad {
@@ -384,6 +390,15 @@ const QUADS: [Quad; 11] = [
         half_width: bits(16.0),
         half_height: bits(9.0),
         depth: bits(0.0),
+        kind: QuadKind::Fade,
+    },
+    // The combat HUD's overlay (combatHUDFadeOut): the darkening behind the save screen.
+    Quad {
+        mesh: "MG_ebd40695_0",
+        centre: 0.0,
+        half_width: bits(16.0),
+        half_height: bits(9.0),
+        depth: bits(27.0),
         kind: QuadKind::Fade,
     },
     // The pause camera's: darkening and vignette, display settings and brightness backdrops, the quit
@@ -506,6 +521,15 @@ const CENTRED: [(&str, u32); 37] = [
     ("gopb_down180ccwfail", 0xc0a0_0000),
 ];
 
+/// Text placed at the camera's middle (x and y 0 at record + 0x9c) that shows near an edge: the
+/// area name near the top (+1) and the subtitles near the bottom (-1). With a HUD scale they move
+/// by `dy` toward that edge, as the pieces near it do.
+const EDGE_TEXT: [(&str, f32); 3] = [
+    ("gozonereport", 1.0),
+    ("gorealtimest1", -1.0),
+    ("gorealtimest2", -1.0),
+];
+
 /// The combat HUD's camera: its name, its width (32.0) and its 2D flag byte (0x40), as
 /// `pause_menu::mark_combat_hud` finds it.
 const CAMERA: &str = "CAM_HUDCombatCam";
@@ -569,7 +593,12 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
     let mut report = Report {
         anchors: (
             0,
-            ANCHORS.len() + RIGHT_ANCHORS.len() + PAIRED_PROMPTS.len() * 4 * 3 + CENTRED.len() + 1,
+            ANCHORS.len()
+                + RIGHT_ANCHORS.len()
+                + PAIRED_PROMPTS.len() * 4 * 3
+                + CENTRED.len()
+                + EDGE_TEXT.len()
+                + 1,
         ),
         quads: (0, QUADS.len()),
         flash_vertices: 0,
@@ -584,6 +613,7 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
         .chain(&RIGHT_ANCHORS)
         .chain(&CENTRED)
         .map(|(n, _)| *n)
+        .chain(EDGE_TEXT.iter().map(|(n, _)| *n))
         .collect();
     names.extend(PAIRED_PROMPTS.iter().flat_map(|(m, c, _)| [*m, *c]));
     names.extend(QUADS.iter().map(|q| q.mesh));
@@ -621,6 +651,16 @@ pub fn apply(data: &mut [u8], layout: &Layout) -> Report {
     for &(name, y) in &CENTRED {
         if let Some(f) = field(data, name, 0xa0, y) {
             lift(data, f);
+            report.anchors.0 += 1;
+        }
+    }
+    for &(name, side) in &EDGE_TEXT {
+        let origin = at(name)
+            .iter()
+            .map(|record| record + 0x9c)
+            .find(|&f| get(data, f) == Some(0) && get(data, f + 4) == Some(0));
+        if let Some(f) = origin {
+            set(data, f + 4, side * dy);
             report.anchors.0 += 1;
         }
     }
@@ -1124,6 +1164,7 @@ mod tests {
         let mut data = [
             quad_mesh("MG_20743d53_0", full),
             quad_mesh("MG_f99c80cd_0", full.map(|(x, y, _)| (x, y, 0.8))),
+            quad_mesh("MG_ebd40695_0", full.map(|(x, y, _)| (x, y, 27.0))),
         ]
         .concat();
         let report = apply(&mut data, &Layout::new(1920, 1080, 50));
@@ -1133,7 +1174,26 @@ mod tests {
         assert_eq!((at(0, 0), at(0, 4)), (-32.0, 18.0));
         // The pause camera keeps its size: its darkening too.
         assert_eq!((at(1, 0), at(1, 4)), (-16.0, 9.0));
-        assert_eq!(report.quads.0, 2);
+        // The save screen's darkening (the combat HUD's overlay) covers it too.
+        assert_eq!((at(2, 0), at(2, 4)), (-32.0, 18.0));
+        assert_eq!(report.quads.0, 3);
+    }
+
+    #[test]
+    fn with_a_hud_scale_the_area_name_and_subtitles_keep_to_their_edges() {
+        let mut data = [
+            record("gozonereport", &[]),
+            record("gorealtimest1", &[]),
+            record("gorealtimest2", &[(0xa0, 2.0f32.to_bits())]),
+        ]
+        .concat();
+        let layout = Layout::new(1920, 1080, 50);
+        let report = apply(&mut data, &layout);
+        let y = |i: usize| f32::from_bits(get(&data, i * 0x700 + 0x9c + 4).unwrap());
+        assert_eq!((y(0), y(1)), (layout.dy(), -layout.dy()));
+        // Not at the middle: not the record it expects, left alone.
+        assert_eq!(y(2), 2.0);
+        assert_eq!(report.anchors.0, 2);
     }
 
     #[test]

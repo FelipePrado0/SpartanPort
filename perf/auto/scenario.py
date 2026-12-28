@@ -1,7 +1,8 @@
 """Scenario files (perf/auto/scenarios/*.toml): data, not code.
 
     name = "cena-estatica"
-    start = "load"            # "load" (a row of the Load list) or "new-game"
+    start = "load"            # "load" (a row of the Load list), "new-game" or "title" (stays on the title menu)
+    menu = ""                 # a pad button pressed before settle_s: "options" measures the upgrade menu
     load_index = 0            # Load list row, newest first
     expect_save = "SD-..."    # optional: the save directory the log must confirm
     settle_s = 20             # wait after the level is up before measuring
@@ -29,7 +30,7 @@ import tomllib
 from pathlib import Path
 
 DEFAULTS = {
-    "start": "load", "load_index": 0, "expect_save": "", "settle_s": 20, "duration_s": 60,
+    "start": "load", "menu": "", "load_index": 0, "expect_save": "", "settle_s": 20, "duration_s": 60,
     "min_draws": 600, "capture": False, "timeout_s": 600, "loop_steps": False, "replay": "", "route": "",
     "ini": {}, "env": {}, "steps": [], "limits": {}, "description": "",
 }
@@ -72,8 +73,10 @@ def load(path):
     if not data.get("name"):
         raise ScenarioError(f"{path.name}: name is required")
     s = {**DEFAULTS, **data}
-    if s["start"] not in ("load", "new-game"):
-        raise ScenarioError(f"{path.name}: start must be load or new-game")
+    if s["start"] not in ("load", "new-game", "title"):
+        raise ScenarioError(f"{path.name}: start must be load, new-game or title")
+    if s["menu"] and s["menu"] not in PAD_BUTTONS:
+        raise ScenarioError(f"{path.name}: menu must be a pad button")
     for key in ("settle_s", "duration_s", "timeout_s", "min_draws", "load_index"):
         if not isinstance(s[key], int) or s[key] < 0:
             raise ScenarioError(f"{path.name}: {key} must be a non-negative integer")

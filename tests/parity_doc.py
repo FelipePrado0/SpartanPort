@@ -1,6 +1,6 @@
 """Checker shared by the parity-map tests: every Python test has one row, a status, and a Rust test that exists.
 
-`check(doc, files, this)` is called by `test_launcher_parity_doc.py` and `test_runner_parity_doc.py`.
+`check(doc, files, this)` is called by `test_runner_parity_doc.py` and `test_cutover_parity_doc.py`.
 `doc` is the map (a Markdown file), `files` the Python test files it covers and `this` the running
 `unittest.TestCase`, which receives the assertions.
 """

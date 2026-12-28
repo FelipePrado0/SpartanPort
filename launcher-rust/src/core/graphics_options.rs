@@ -830,7 +830,7 @@ mod tests {
         // Written once, for the keys the ini lacked; a variable that is not set gives the default.
         assert_eq!(
             fs::read_to_string(&f.ini).unwrap(),
-            "# spartanport settings (in-game menu: Insert / R3+L2)\n\
+            "# spartanport settings (in-game menu: F1 / R3+L2)\n\
              monitor=2\nhdr=1\nglyph_style=off\nanisotropy=0\n"
         );
         write_keys(&f.ini, &map(&[("monitor", "0"), ("hdr", "0")])).unwrap();
@@ -858,7 +858,7 @@ mod tests {
         write_keys(&f.ini, &map(&[("hdr", "1")])).unwrap();
         assert_eq!(
             fs::read_to_string(&f.ini).unwrap(),
-            "# spartanport settings (in-game menu: Insert / R3+L2)\nhdr=1\n"
+            "# spartanport settings (in-game menu: F1 / R3+L2)\nhdr=1\n"
         );
     }
 

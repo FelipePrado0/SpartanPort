@@ -1,0 +1,13 @@
+name = "native-image"
+description = "cena-estatica (Destroyed Chambers, no enemies, camera still) for a screenshot of the same frame with a native pass on and off (perf/auto/image_ab.sh)."
+start = "load"
+load_index = 1
+expect_save = "SD-261110040007"
+settle_s = 15
+duration_s = 20
+min_draws = 600
+capture = false
+timeout_s = 360
+
+[env]
+SPARTAN_NATIVE_MESH = "rect"  # the native passes' hook only; they draw with toggle bit 31

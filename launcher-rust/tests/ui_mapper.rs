@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! The "Set up a controller" page (Task 52) over a scripted joystick: the window halves of
-//! `tests/test_controller_mapper_sdl.py` and the refusal of `tests/test_controller_mapper_launch.py`.
+//! the former Python launcher's mapper tests and its refusal while a game runs.
 //! The SDL halves are in `tests/sdl_mapper.rs`.
 
 mod common;

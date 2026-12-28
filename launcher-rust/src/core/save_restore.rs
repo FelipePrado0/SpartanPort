@@ -531,7 +531,8 @@ mod tests {
             .key;
         restore_checked(&user, temp.path(), &key, None, || Ok(())).unwrap();
         assert_eq!(fs::read_to_string(&save).unwrap(), "current");
-        for _ in 0..12 {
+        for n in 0..12 {
+            put(&save, &n.to_string());
             crate::core::save_backup::backup(&user, None).unwrap();
         }
         assert!(safety.exists());

@@ -1,9 +1,12 @@
 """L0 tests of perf/auto with synthetic data (no game, no GPU): python -m unittest discover perf/auto/tests"""
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import capstruct  # noqa: E402
@@ -190,6 +193,16 @@ class Orchestrator(unittest.TestCase):
         self.assertEqual(self.rs.parse_gpu_load(text), {"msedge": 5.5, "AMDRSServ": 83.7, "osu!": 14.4, "x": 2.0})
         self.assertLess(5.5, self.rs.BUSY_GPU_PCT)
 
+    def test_pmon_parsing(self):
+        text = ("# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    command \n"
+                "# Idx           #    C/G      %      %      %      %      %      %    name \n"
+                "    0        717     G      -      -      -      -      -      -    Xorg           \n"
+                "    0        967     C      -      -      -      -      -      -    VLLM::EngineCor\n"
+                "    0     238174   C+G      7      0      -      -      -      -    python3        \n"
+                "    0     238175   C+G      3      0      -      -      -      -    python3        \n"
+                "    0       9999     G     90      0      -      -      -      -    spartanport-probe\n")
+        self.assertEqual(self.rs.parse_pmon(text), {"Xorg": 0.0, "VLLM::EngineCor": 0.0, "python3": 10.0})
+
     def test_combine_keeps_crashes(self):
         class Args:
             cache, runs, toggles = "warm", 2, 0
@@ -204,6 +217,25 @@ class Orchestrator(unittest.TestCase):
         only = self.rs.combine(s, Args, [crash])
         self.assertIsNone(only["infra_fail"])  # a crash is a result, not an infrastructure failure
         self.assertEqual(gate.check(only, c)[0], "FAIL")
+
+    def test_settings_without_the_intro_patch_are_refused(self):
+        problem = self.rs.menu_patch_problem
+        self.assertIsNone(problem({"game_patches": {"CUSA01623": ["High FPS Wall Seam Fix", "Skip Intro"]}}))
+        self.assertIn("add it", problem({"game_patches": {"CUSA01623": ["High FPS Wall Seam Fix"]}}))
+        for no_list in ({}, {"game_patches": {}}, {"game_patches": None}):
+            self.assertIn("defaults", problem(no_list))
+        # main() says so before any run, and leaves the settings as they were: a list written here
+        # would replace the launcher's default patches.
+        settings = Path(self.dir.name) / "settings.json"
+        settings.write_text('{"game_dir": "x"}', encoding="utf-8")
+        scenario_file = Path(__file__).resolve().parents[1] / "scenarios" / "cena-estatica.toml"
+        said = io.StringIO()
+        with mock.patch.object(self.rs, "run_once", side_effect=AssertionError("a run started")), \
+                contextlib.redirect_stderr(said):
+            code = self.rs.main(["--scenario", str(scenario_file), "--settings", str(settings)])
+        self.assertEqual(code, 2)
+        self.assertIn("Skip Intro", said.getvalue())
+        self.assertEqual(settings.read_text(encoding="utf-8"), '{"game_dir": "x"}')
 
 
 class CapStruct(unittest.TestCase):

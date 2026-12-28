@@ -338,7 +338,9 @@ int main() {
         assert(FunctionBody(overlay, "bool HandleChoiceEvent(").find("menu_confirm_swap") != std::string::npos);
         const std::string choice_box = FunctionBody(overlay, "void ChoiceBox()");
         assert(choice_box.find("menu_confirm_swap") != std::string::npos);
-        assert(choice_box.find("Enter or Circle (B): OK") != std::string::npos);
+        // The hint is button icons: PadIcon gets the swap and draws confirm as the other button.
+        assert(choice_box.find("icon, face, swapped)") != std::string::npos);
+        assert(FunctionBody(overlay, "int face, bool swapped) {").find("south = (face == 1) != swapped;") != std::string::npos);
         assert(FunctionBody(overlay, "void TextEntryBox()").find("menu_confirm_swap") != std::string::npos);
     }
 

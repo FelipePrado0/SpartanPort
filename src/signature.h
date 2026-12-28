@@ -10,7 +10,7 @@
  * same search for the XML patches. at: the site's offset in the pattern. */
 typedef struct { const char *pattern; unsigned at; } SpartanSignature;
 
-enum { SPARTAN_SIGNATURE_MAX = 64 };
+enum { SPARTAN_SIGNATURE_MAX = 80 };
 
 /* Bytes of text into out (-1 for "??"); the count, or 0 when the text is not a pattern. */
 static inline unsigned spartanport_signature_parse(const char *text, int *out) {

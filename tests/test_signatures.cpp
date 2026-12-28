@@ -8,6 +8,7 @@
 #include "../src/damage_hook.h"
 #include "../src/orb_hook.h"
 #include "../src/camera_hook.h"
+#include "../src/draw_funnel_hook.h"
 
 struct Site { const SpartanSignature* sig; uint64_t reference; };
 
@@ -54,6 +55,9 @@ int main(int argc, char** argv) {
     sites.push_back({&spartanport_orb_setter_site, 0x6a9f0});
     const uint64_t calls[] = {0x6a775, 0x6fa33, 0x6fbd7};
     for (unsigned i = 0; i < 3; ++i) sites.push_back({&spartanport_orb_call_sites[i], calls[i]});
+    for (unsigned i = 0; i < SPARTAN_FUNNEL_COUNT; ++i) {
+        sites.push_back({&spartanport_draw_funnel_sites[i], spartanport_draw_funnel_reference[i]});
+    }
     for (const auto& site : sites) assert(Find(image, *site.sig) == site.reference);
     // The free camera sites were taken from the 6e72 build: found once, the code the stub replays there,
     // and the lea of the gameplay view global.

@@ -19,6 +19,8 @@ pub const RELEASES_API: &str =
     "https://api.github.com/repos/FelipePrado0/SpartanPort/releases?per_page=100";
 pub const RELEASES_PAGE: &str = "https://github.com/FelipePrado0/SpartanPort/releases/latest";
 const USER_AGENT: &str = "spartanport-launcher";
+/// Shown when the published checksum cannot be had; the interface translates it.
+pub const UNVERIFIED: &str = "The file that checks the download could not be read, so nothing was installed. Check your internet connection and try again.";
 const CHUNK: usize = 1 << 20;
 
 #[derive(Debug, Error)]
@@ -432,7 +434,7 @@ impl ReleaseHost for GitHubReleases {
         progress: &mut dyn FnMut(u8),
     ) -> Result<(), String> {
         if self.windows {
-            install_windows(&release.url, &self.port_dir, progress)
+            install_windows(&release.url, release.checksum, &self.port_dir, progress)
         } else {
             install_appimage(&release.url, self.appimage.as_deref(), progress)
         }
@@ -455,18 +457,27 @@ fn install_appimage(
 }
 
 /// Python `work()`: the zip is fetched and unpacked, then the new launcher copies itself over
-/// this installation once this one has closed. The published `.sha256` is checked when the
-/// release has one (the Python launcher never checked it, spec 5.6 does). Unpacking uses the
+/// this installation once this one has closed. `checksum` is whether the release lists a `.sha256`:
+/// then the zip must match it, and nothing is downloaded without it. Unpacking uses the
 /// `zip` crate's `extract`, which refuses names that leave the folder.
-fn install_windows(url: &str, port_dir: &Path, report: &mut dyn FnMut(u8)) -> Result<(), String> {
+fn install_windows(
+    url: &str,
+    checksum: bool,
+    port_dir: &Path,
+    report: &mut dyn FnMut(u8),
+) -> Result<(), String> {
     fn text(error: impl std::fmt::Display) -> String {
         error.to_string()
     }
+    let expected = if checksum {
+        Some(release_checksum(url).map_err(|_| UNVERIFIED.to_string())?)
+    } else {
+        None
+    };
     let dir = update_dir();
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).map_err(text)?;
     let archive = dir.join("update.zip");
-    let expected = release_checksum(url).ok();
     download(url, &archive, expected.as_deref(), report).map_err(text)?;
     let new = dir.join("new");
     let file = fs::File::open(&archive).map_err(text)?;
@@ -695,6 +706,48 @@ mod tests {
     fn a_library_path_is_kept_without_an_appdir() {
         let env = map(&[("LD_LIBRARY_PATH", "/opt/lib")]);
         assert_eq!(relaunch_environment(&env)["LD_LIBRARY_PATH"], "/opt/lib");
+    }
+
+    /// A local server: `.sha256` gets `checksum` (nothing: the connection drops), the zip a page
+    /// that is no zip. Returns its address and the paths asked for so far.
+    fn server(checksum: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/package.zip", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).into_owned();
+                let path = text.split(' ').nth(1).unwrap_or("").to_string();
+                let answer = if path.ends_with(".sha256") {
+                    checksum
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+                };
+                seen.lock().unwrap().push(path);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (address, asked)
+    }
+
+    #[test]
+    fn a_published_checksum_that_cannot_be_read_installs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for answer in [
+            "", // the network fails
+            "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot a sum",
+            "HTTP/1.1 200 OK\r\nContent-Length: 90\r\nConnection: close\r\n\r\ncut", // cut short
+        ] {
+            let (url, asked) = server(answer);
+            let error = install_windows(&url, true, dir.path(), &mut |_| {}).unwrap_err();
+            assert_eq!(error, UNVERIFIED, "{answer:?}");
+            assert_eq!(*asked.lock().unwrap(), ["/package.zip.sha256"]);
+        }
     }
 
     #[test]

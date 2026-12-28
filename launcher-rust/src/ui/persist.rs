@@ -26,9 +26,8 @@ use crate::ui::app::{self, Message, State};
 use crate::ui::follow::{follow, Cause};
 use crate::ui::widgets::Modal;
 
-/// The `spartanport.ini` keys with visible controls, in catalog order. Saving also writes the
-/// fixed legacy frame generation multiplier returned by `Store::ini_to_write`. Hidden settings
-/// outside that map keep their existing values.
+/// The `spartanport.ini` keys with visible controls, in catalog order. Hidden settings
+/// keep their existing values.
 pub static SHOWN_INI_KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     SETTINGS
         .iter()
@@ -252,10 +251,7 @@ pub fn collect(state: &mut State) -> Result<(), PersistError> {
         .map_or(&disk.values, |saved| &saved.ini);
     let mut edited = IndexMap::new();
     for (key, value) in &pending.ini {
-        if key == "frame_generation_frames"
-            || !persisted.contains(key.as_str())
-            || baseline.get(key) != Some(value)
-        {
+        if !persisted.contains(key.as_str()) || baseline.get(key) != Some(value) {
             edited.insert(key.clone(), value.clone());
         }
     }

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "spartanport_health.h"
 #include "spartanport_settings.h"
 #include "spartanport_toggles.h"
 
@@ -495,6 +496,7 @@ bool CameraMotion::ResolveViewProjection() {
     vp_previous = vp_current;
     vp_previous_valid = vp_current_valid;
     vp_current = best;
+    SpartanHealth::LogPicture(vp_current.data());
     vp_current_valid = true;
     frame_has_camera = true;
     ++vp_frames;

@@ -2,6 +2,7 @@
  * GnmDriver, VideoOut and kernel event queues, adapted to the native loader. */
 #ifndef SPARTANGPU_H
 #define SPARTANGPU_H
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -32,11 +33,22 @@ void spartanportgpu_dump_guest_writes(void *ucontext);
  * no window exists; poll returns 0 typing, 1 confirmed, 2 cancelled (UTF-8 text). */
 int spartanportgpu_text_input_begin(const char *initial_utf8, const char *prompt_utf8);
 int spartanportgpu_text_input_poll(char *out_utf8, uint64_t size);
-/* A list for the player to choose from, drawn over the game (save list). images: a PNG path per
- * item drawn beside it (NULL array or entry: none). begin: 0 when no window exists.
- * poll: -1 while open, -2 cancelled, else the chosen index. */
-int spartanportgpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus);
+/* A list for the player to choose from, drawn over the game (save list). Only the rows near the chosen
+ * one are read, on another thread: `row` gives, for the name of a row, its text, the PNG drawn beside it
+ * and a larger picture file, read when that row is chosen ("*": the photo from
+ * spartanportgpu_save_photo_take; "": none). An empty name is the new save. note: lines shown over the
+ * list as one, an empty line between two messages ("": none).
+ * begin: 0 when no window exists.
+ * poll: -1 while open or while a file of the list is still being read, -2 cancelled, else the chosen index. */
+typedef void (*SpartanChoiceRow)(const char *name, char *text, size_t text_size, char *icon, size_t icon_size,
+                                 char *photo, size_t photo_size);
+int spartanportgpu_choice_begin(const char *title, const char *const *names, int count, int focus,
+                                SpartanChoiceRow row, const char *note);
 int spartanportgpu_choice_poll(void);
+/* Photographs the game's next frame, for the save about to be made (before the save list covers it). */
+void spartanportgpu_save_photo_take(void);
+/* Writes that photo to `path` (JPEG) once it exists; fresh: photographs the next frame instead. */
+void spartanportgpu_save_photo_store(const char *path, int fresh);
 /* Confirmation with a separate preview of the new save; PNG data is decoded before returning. */
 int spartanportgpu_choice_confirm(const char *title, const char *const *items, int count, int focus,
                                  const unsigned char *png, uint64_t size, const char *caption, const char *unavailable);
@@ -102,8 +114,27 @@ int spartanportgpu_mouse_locked(void);
 int spartanportgpu_mouse_aim_style(void);
 /* L2 aim sensitivity in percent (10 to 200), set in the menu. */
 int spartanportgpu_mouse_aim_sensitivity(void);
-/* Free camera (src/runtime_camera.c) on in the menu or the launcher; G and R3 switch it in play. */
+/* Free camera (src/runtime_camera.c) on in the menu or the launcher; G and L3 switch it in play. */
 int spartanportgpu_free_camera(void);
+int spartanportgpu_shoulder_camera(void);
+/* The shoulder camera may lock on an enemy (R3), and where its mark is drawn: right and up of the
+ * picture's middle, as shares of the lens' tangent. Told every frame; a mark not told goes away. */
+int spartanportgpu_target_lock(void);
+void spartanportgpu_target_mark(int on, float right, float up);
+/* The damage numbers and the bars over the enemies (src/runtime_health.c, SpartanHit and SpartanHealthView of
+ * src/health_hook.h): whether any is on (nothing is read or told while none is), what this game version can
+ * give, one loss of health (any thread; never waits for the overlay's drawing) and one frame's view. */
+struct SpartanHit;
+struct SpartanHealthView;
+int spartanportgpu_health_wanted(void);
+void spartanportgpu_health_status(int numbers);
+void spartanportgpu_health_bars_status(int bars);
+/* The game opened its language file (a path of this system): the enemies' names are read from it when asked for. */
+void spartanportgpu_health_language_file(const char *path);
+void spartanportgpu_health_hit(const struct SpartanHit *hit);
+void spartanportgpu_health_view(const struct SpartanHealthView *view);
+/* The picture is the Over The Shoulder camera's (1) or the game's (0), told by src/runtime_camera.c. */
+void spartanportgpu_shoulder_picture(int on);
 /* Title screen (1) or play (0), told by src/runtime_camera.c: the chosen FOV is for play only. */
 void spartanportgpu_fov_title(int title);
 /* Number of symbols registered by the vendored libraries (diagnostics). */

@@ -3129,6 +3129,7 @@ mod update_flow {
             },
             published: "2026-10-22T00:00:00Z".to_string(),
             url: format!("https://example.test/{version}.zip"),
+            checksum: true,
             page: "https://example.test/page".to_string(),
         }
     }
@@ -3449,6 +3450,35 @@ mod update_flow {
         ));
     }
 
+    /// An update that could not be checked: the reason in the player's language, and Install again.
+    #[test]
+    fn an_unchecked_download_says_why_and_can_be_tried_again() {
+        use spartanport_launcher::core::i18n::{tr, LANGS};
+        use spartanport_launcher::core::update::UNVERIFIED;
+        for lang in LANGS {
+            assert_eq!(tr(lang, UNVERIFIED) == UNVERIFIED, lang == "en", "{lang}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fetched = release("2.7.0", None, false);
+        let mut state = downloading_state(
+            dir.path(),
+            release(&ReleaseId::this().version, None, false).id,
+            fetched.clone(),
+            0,
+        );
+        state.lang = "pt".to_string();
+        let failed = Message::Update(UpdateMessage::Done(Err(UNVERIFIED.into())));
+        let _ = app::update(&mut state, failed);
+        assert!(modal_text(&state).ends_with(&tr("pt", UNVERIFIED)));
+        assert!(state.updater.downloading().is_none());
+        state.modal = None;
+        let _ = app::update(&mut state, Message::Update(UpdateMessage::Install(fetched)));
+        assert!(matches!(
+            state.modal.as_ref().map(|m| &m.kind),
+            Some(ModalKind::YesNo { .. })
+        ));
+    }
+
     #[test]
     fn progress_updates_the_percent() {
         let dir = tempfile::tempdir().unwrap();
@@ -3632,6 +3662,29 @@ fn performance_offers_60_fps_during_qtes_under_the_engine_rate() {
     assert_eq!(state.store.text("auto_safe_fps"), "1");
     click_tall(&mut state, "High Frame Rate Physics Fix");
     assert_eq!(state.store.text("auto_safe_fps"), "0");
+}
+
+#[test]
+fn unlimited_engine_frame_rate_locks_the_frame_rate_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    open(&mut state, Page::Performance);
+    // Off by default: the engine rate slider shows its value.
+    assert_eq!(state.store.text("engine_fps_unlimited"), "0");
+    page_has(&state, &["Unlimited engine frame rate", "120 FPS"]);
+    click_tall(&mut state, "Unlimited engine frame rate");
+    assert_eq!(state.store.text("engine_fps_unlimited"), "1");
+    // On: the frame rate limit and the engine rate read "Unlimited", with no slider to move.
+    let mut ui = iced_test::simulator::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1280.0, 4000.0),
+        app::view(&state),
+    );
+    assert!(
+        ui.find("120 FPS").is_err(),
+        "the engine rate slider is locked"
+    );
+    page_has(&state, &["Unlimited"]);
 }
 
 #[test]

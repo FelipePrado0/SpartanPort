@@ -1,12 +1,11 @@
 # Temporal upscaling and frame generation: historical research
 
-> **Status, October 14, 2026:** this document preserves experiments and plans from earlier
-> development. FSR 1 and temporal upscalers (FSR 3.1, FSR 4, TAA and DLSS) are disabled in the
-> current launcher and game settings path, including release 2.2.0. RCAS sharpening remains
-> available. Descriptions below of live selectors, experimental switches, assets and validation
-> runs are historical, not instructions for enabling these features in the current release.
-> The frame map remains useful for research. For current player instructions,
-> see the [README](../README.md) and [release notes](https://github.com/FelipePrado0/SpartanPort/releases/latest).
+> **This is a research log, not a guide for players.** It keeps the experiments and plans in the order
+> they were made, so selectors, switches, files and results described below may no longer match the
+> release. FSR 3.1, FSR 4, FSR 4.1, TAA, XeSS and AMD FSR frame generation (2x, 3x, 4x) are available
+> today, all off by default; DLSS is not included. To use them, see
+> [Upscaling](../README.md#upscaling) in the README and the
+> [release notes](https://github.com/FelipePrado0/SpartanPort/releases/latest).
 
 ## Native TAA and missing FSR 4 assets (2026-10-01)
 
@@ -52,7 +51,7 @@ game keeps its own 1920x1080 targets (the live path, as the TAA does) and only t
 Only this variant uses the port's own FSR sharpening (the Sharpening (RCAS) switch and
 strength, and the extra pass above FSR's maximum); FSR 3.1, FSR 4 and FSR 4.1 keep upstream's
 (`sharpen`, `sharpness`). Switching between a patched and a live-path upscaler needs a restart.
-The Insert menu (Image tab) has an "FSR 3.1 look" section for it: Texture detail (`fsr_lod`, a negative
+The F1 menu (Graphics tab) has an "FSR 3.1 look" section for it: Texture detail (`fsr_lod`, a negative
 mip bias in percent of a level, default 0) and Moving objects (`fsr_objects`, the strength of the
 stencil reactive mask on characters and objects, default 100 = upstream's), both live.
 
@@ -64,6 +63,16 @@ after the composite pixel shader, on the finished 8-bit frame and ahead of the H
 HUD, text and loading screens out of FSR, at the cost of a slightly lower scene quality than the patched
 variant (tonemapped 8-bit input instead of the earlier scene colour). The two are separate choices so
 each can be kept, changed or merged by the maintainer; upstream's FSR 3.1 is not changed.
+
+At 1920x1080 the game also draws the scene itself into the display buffer. A frame of this path therefore
+starts at the scene's depth pre-pass (`StartsAtPrepass`); taking the first draw into a new display buffer as
+its start dropped the camera in the middle of the scene, and the FSR pass never ran (2026-12-22, 3.3.0 too).
+The same start is used by every FSR variant when no scene was upscaled for 30 display passes: after the opening
+video the game starts a scene's pre-pass before its first draw into the next display buffer, which kept FSR 3.1
+off for the rest of the level (3.3.0 too). A frame's composite may write a plain target and its depth of field
+pass the display buffer, so either pass counts for 8 frames.
+A quality preset has no effect on the live path (TAA, XeSS, this variant): shrinking the scene passes live
+gave 175 against 233 FPS (RX 6700 XT, Load row 8), so `RenderPreset()` returns Native AA without the patch.
 
 ## Startup patch is the default again for outputs other than 1080p (2026-10-02)
 
@@ -115,7 +124,7 @@ sampled textures, and the first 1 KiB of bound constants for small passes and fi
 
 ## SpartanPort's frame (mapped 2026-10-10, 2560x1440 render)
 
-Captured with the in-game menu (Insert > Diagnostics > Capture frame, files in
+Captured with the in-game menu (F1 > Diagnostics > Capture frame, files in
 `user/captures/`). `tools/spartanport_frame_map.py <capture>` finds every piece below by structure,
 not by address (addresses change with the render resolution patch), and exits 1 when one is
 missing. There is no velocity buffer: motion vectors have to be computed.
@@ -365,7 +374,7 @@ One Halton(2,3) sample per scene (`TemporalUpscaler::OnSceneStart`, `Motion::Jit
 as a viewport offset to the draws that use the scene depth or its same-size copy (transparents),
 skipping screen-space passes (3 or 4 indices) so a shifted full-screen quad leaves no edge column.
 
-### TAA (`taa.comp`, settings "TAA look (God of War III)" in the Image tab)
+### TAA (`taa.comp`, settings "TAA look" in the Graphics tab)
 
 - Current colour: Catmull-Rom unjitter, history: Catmull-Rom resample at the reprojected position,
   depth rejection per bilinear tap, variance clipping in tonemapped YCoCg.

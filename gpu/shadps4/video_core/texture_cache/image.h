@@ -10,6 +10,7 @@
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view.h"
 
+#include <atomic>
 #include <deque>
 #include <optional>
 #include <boost/container/small_vector.hpp>
@@ -127,12 +128,31 @@ struct Image {
     void AssociateDepth(ImageId depth_image_id, u64 depth_image_uid) {
         depth_id = depth_image_id;
         depth_uid = depth_image_uid;
+        Unsteady();
     }
 
     void DisassociateDepth() {
         depth_id = {};
         depth_uid = {};
     }
+
+    /// spartanport: a texture set that will skip this image's checks holds it (Rasterizer::
+    /// BindMaterial). Called before the checks that settle the set: a change that comes after them
+    /// then finds the mark.
+    void HoldSteady() noexcept {
+        std::atomic_ref<bool> mark{steady};
+        if (!mark.load()) {
+            mark.exchange(true); // a full barrier: the checks after it are not read before it
+        }
+    }
+    /// After any change a texture binding looks at (dirty, tracking, layout, backing, depth link,
+    /// proxy): the sets settled before it check their images again.
+    void Unsteady() noexcept {
+        if (std::atomic_ref<bool>{steady}.exchange(false)) {
+            steady_generation.fetch_add(1, std::memory_order_acq_rel);
+        }
+    }
+    static inline std::atomic<u64> steady_generation{0};
 
     ImageView& FindView(const ImageViewInfo& view_info, bool ensure_guest_samples = true);
 
@@ -160,6 +180,7 @@ public:
         u32 vo_surface : 1;
     } usage{};
     bool scene_proxy = false; ///< spartanport: SceneTargets holds a reduced-size proxy of it
+    bool steady = false; ///< spartanport: HoldSteady, until the next Unsteady
     /// spartanport: draws that hold `binding` now (resolvers in parallel each add theirs); the
     /// flags are cleared when the last one is done (Rasterizer::ResetBindings).
     u16 binding_users = 0;

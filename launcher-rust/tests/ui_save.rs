@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! The Save button (Task 32): inactive until a setting differs from what the files hold; writes them
-//! on click. Ports of `tests/test_launcher_save.py`.
+//! on click. Ports of the former Python launcher's save tests.
 
 use std::fs;
 use std::path::Path;
@@ -88,37 +88,25 @@ fn save(state: &mut State) {
 }
 
 #[test]
-fn saving_persists_the_fixed_frame_generation_multiplier() {
+fn saving_writes_the_chosen_frame_generation_multiplier() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
-    set(&mut state, "frame_generation", json!("fsr"));
     save(&mut state);
     let ini = load_ini(&state.paths.ini_path());
-    assert!(ini.holds("frame_generation_frames"));
+    assert_eq!(ini.values["frame_generation"], "off");
     assert_eq!(ini.values["frame_generation_frames"], "1");
-    assert_eq!(ini.values["frame_generation"], "fsr");
-}
-
-#[test]
-fn saving_normalizes_legacy_frame_generation_multipliers() {
-    for frames in ["1", "2", "3", "9"] {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("spartanport.ini"),
-            format!("frame_generation=fsr\nframe_generation_frames={frames}\nexternal_runtime_key=keep\n"),
-        )
-        .unwrap();
-        let mut state = state_in(dir.path());
+    for frames in ["2", "3", "1"] {
+        set(&mut state, "frame_generation", json!("fsr"));
+        set(&mut state, "frame_generation_frames", json!(frames));
         save(&mut state);
         let ini = load_ini(&state.paths.ini_path());
-        assert_eq!(ini.values["frame_generation_frames"], "1", "{frames}");
+        assert_eq!(ini.values["frame_generation_frames"], frames);
         assert_eq!(ini.values["frame_generation"], "fsr");
-        assert_eq!(ini.values["external_runtime_key"], "keep");
     }
 }
 
 #[test]
-fn saving_normalizes_an_externally_changed_frame_generation_multiplier() {
+fn saving_keeps_a_multiplier_the_game_changed() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
     save(&mut state);
@@ -130,7 +118,7 @@ fn saving_normalizes_an_externally_changed_frame_generation_multiplier() {
     set(&mut state, "vsync", json!(false));
     save(&mut state);
     let ini = load_ini(&state.paths.ini_path());
-    assert_eq!(ini.values["frame_generation_frames"], "1");
+    assert_eq!(ini.values["frame_generation_frames"], "3");
     assert_eq!(ini.values["frame_generation"], "fsr");
     assert_eq!(ini.values["external_runtime_key"], "keep");
 }
@@ -322,6 +310,7 @@ fn rebuilding_keeps_the_status_of_a_running_game() {
         },
         published: String::new(),
         url: String::new(),
+        checksum: true,
         page: String::new(),
     }];
     let checked = UpdateMessage::Checked {
@@ -604,6 +593,8 @@ fn other_value(dir: &Path, key: &str, current: &Value) -> Value {
                 json!("pt")
             } else if key == "ui_scale" {
                 json!("1.5")
+            } else if key == "frame_generation_frames" {
+                json!("3")
             } else if key.ends_with("_dir") {
                 json!(dir.join(key).display().to_string())
             } else if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {

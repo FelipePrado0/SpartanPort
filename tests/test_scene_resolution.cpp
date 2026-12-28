@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Exercises the production target/resolve path on Vulkan (Lavapipe works, no game/window).
-#include <cassert>
+// Vulkan-Hpp's dispatcher has fewer fields with NDEBUG, and spartanportgpu is built with it.
+#define NDEBUG
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,8 @@
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/texture_cache/blit_helper.h"
 #include <vk_mem_alloc.h>
+#undef NDEBUG
+#include <cassert>
 
 int main() {
     using namespace Vulkan;

@@ -1670,3 +1670,78 @@ fn real_menu_display_scrolls() {
         .any(|op| op.opcode == 0x13 && op.operand == 0x59));
     assert!(has(&texts(&s, &exit), "sliderBar10"));
 }
+
+#[test]
+fn real_title_menu_asks_how_to_start_a_finished_difficulty() {
+    use spartanport_launcher::runner::{hud_layout::TITLE_WAD, new_game_menu};
+    let Some(game) = dump() else {
+        return;
+    };
+    let original = fs::read(game.join(TITLE_WAD)).unwrap();
+    let before = Script::parse_named(&original, "SMI_Shell").unwrap();
+    let data = new_game_menu::patch(&original).unwrap();
+    let s = Script::parse_named(&data, "SMI_Shell").unwrap();
+    assert_eq!(s.records.len(), before.records.len() + 4);
+    assert_eq!(s.symtab % 4, before.symtab % 4);
+    // Zeros still follow the last literal, the first level's name.
+    let pool = s.base + s.lit + before.symtab - before.lit;
+    assert!(data[pool..pool + 64].iter().all(|b| *b == 0));
+    // The page and its rows, each in the subtree of its parent.
+    let pages = s.by_name("NewGameMenu");
+    let (menu, page) = (pages[0], pages[1]);
+    assert_eq!(page.at, menu.at + menu.size);
+    assert_eq!(page.parent, menu.parent);
+    let rows: Vec<_> = s
+        .records
+        .iter()
+        .filter(|r| r.parent == page.at - 4)
+        .collect();
+    assert_eq!(rows.len(), 3);
+    // Every other state keeps its name, its parent and its code.
+    let kept: Vec<_> = s
+        .records
+        .iter()
+        .filter(|r| r.at < page.at || r.at >= page.at + page.size)
+        .collect();
+    let parent = |s: &Script, r: &pause_menu::Record| {
+        s.records
+            .iter()
+            .find(|p| p.at - 4 == r.parent)
+            .and_then(|p| s.name_of(p))
+            .map(str::to_string)
+    };
+    for (old, new) in before.records.iter().zip(kept) {
+        assert_eq!(before.name_of(old), s.name_of(new));
+        assert_eq!(parent(&before, old), parent(&s, new));
+        assert_eq!(old.items, new.items);
+    }
+    // Every goto lands on the state it did, but the difficulties', which land on the page.
+    let state = |s: &Script, at: u64| {
+        let r = s.records.iter().find(|r| r.at - 4 == at as usize).unwrap();
+        (s.name_of(r).unwrap().to_string(), r.at)
+    };
+    let mut to_page = 0;
+    for (a, b) in before.spans().unwrap() {
+        let ops = |s: &Script| {
+            let first = s.base + s.lit;
+            pause_menu::decode(s.data(), first + a, first + b).unwrap()
+        };
+        for (old, new) in ops(&before).iter().zip(ops(&s)) {
+            assert_eq!(old.opcode, new.opcode);
+            if old.opcode != 0x47 {
+                assert_eq!(old.operand, new.operand);
+                continue;
+            }
+            let (from, to) = (state(&before, old.operand), state(&s, new.operand));
+            if to.1 == page.at {
+                assert_eq!(from.0, "PlayIntroMpeg");
+                to_page += 1;
+            } else {
+                assert_eq!(from.0, to.0);
+            }
+        }
+    }
+    assert_eq!(to_page, 4);
+    // Asking twice is refused.
+    assert!(new_game_menu::patch(&data).is_err());
+}

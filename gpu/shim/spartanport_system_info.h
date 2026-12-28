@@ -20,6 +20,7 @@ namespace SpartanSystemInfo {
 
 struct Info {
     std::string port, cpu, os, gpu, driver, vulkan, display, output, render, upscaler, renderer, game;
+    std::string renderer_note; ///< why it is not the native one, English
     std::string started; ///< local start time, "2026-12-13 09:40:12 -0300"
     unsigned cores = 0, threads = 0;
     double ram_gb = -1.0, vram_gb = -1.0;
@@ -86,6 +87,10 @@ inline std::string CoresText(const Info& info, Translate tr) {
 
 /// The overlay's rows: English label (the menu translates it) and value, "unavailable" when unread.
 inline std::vector<std::pair<const char*, std::string>> Rows(const Info& info, Translate tr = Same) {
+    std::string renderer = info.renderer.empty() ? "" : tr(info.renderer.c_str());
+    if (!info.renderer_note.empty()) {
+        renderer += std::string(" (") + tr(info.renderer_note.c_str()) + ")";
+    }
     std::vector<std::pair<const char*, std::string>> rows = {
         {"Version", info.port},
         {"CPU", info.cpu},
@@ -99,7 +104,7 @@ inline std::vector<std::pair<const char*, std::string>> Rows(const Info& info, T
         {"Output resolution", info.output},
         {"Render resolution", info.render},
         {"Upscaler", info.upscaler == "off" ? std::string(tr("Off")) : info.upscaler},
-        {"Renderer", info.renderer},
+        {"Renderer", renderer},
         {"HDR", info.hdr < 0 ? std::string() : tr(info.hdr ? "On" : "Off")},
         {"Game", info.game},
     };
@@ -124,7 +129,8 @@ inline std::string Header(const Info& info) {
            v(Gb(info.vram_gb)) + "\n";
     out += "System: display " + v(info.display) + "\n";
     out += "System: render " + v(info.render) + ", output " + v(info.output) + ", upscaler " + v(info.upscaler) +
-           ", renderer " + v(info.renderer) + ", HDR " +
+           ", renderer " + v(info.renderer) + (info.renderer_note.empty() ? "" : " (" + info.renderer_note + ")") +
+           ", HDR " +
            (info.hdr < 0 ? std::string("unavailable") : info.hdr ? "on" : "off") + "\n";
     out += "System: game " + v(info.game) + "\n";
     return out;

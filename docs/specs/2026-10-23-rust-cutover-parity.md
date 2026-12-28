@@ -5,8 +5,8 @@ Every test method of the two Python test files whose code moved into the Rust la
 Steam shortcut and its art, now `src/core/steam.rs` and `src/core/steam_art.rs`) and
 `tests/test_xvag_voice_swap.py` (13 methods, the voice swap tool, now `src/core/voice_swap.rs`), each
 against the Rust test of `launcher-rust/` that covers its behaviour. `tests/test_cutover_parity_doc.py`
-keeps this map honest through `tests/parity_doc.py`, the checker it shares with the launcher map
-(`2026-10-21-rust-launcher-parity.md`) and the runner map (`2026-10-22-rust-runner-parity.md`): it finds
+keeps this map honest through `tests/parity_doc.py`, the checker it shares with the runner
+map (`2026-10-22-rust-runner-parity.md`): it finds
 the methods by scanning those files, and fails when one has no row, a row has no status, or a named
 Rust test does not exist. That checker is not itself a row.
 

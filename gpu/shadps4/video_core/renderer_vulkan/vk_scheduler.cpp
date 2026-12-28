@@ -92,6 +92,7 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
     EndRendering();
     is_rendering = true;
     render_state = new_state;
+    ++rendering_id;
 
     std::array<vk::RenderingAttachmentInfo, 8> color_attachments;
     for (u32 i = 0; i < render_state.num_color_attachments; ++i) {
@@ -321,6 +322,7 @@ void Scheduler::SyncRecording() {
 
 void Scheduler::RecorderThread(std::stop_token stoken) {
     Common::SetCurrentThreadName("spartanport:VkRecorder");
+    SpartanThreads::TakeSeat(SpartanThreads::Seat::Vulkan);
     while (true) {
         // Spin briefly before sleeping: the next chunk usually follows within microseconds,
         // and a sleeping recorder costs the GPU thread a wake-up syscall per kick. With few
@@ -480,6 +482,17 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     SyncRecording();
     // Guest memory copies into staging read by this submission (copy threads).
     WaitHostCopies();
+    // Only the scheduler the buffer cache records into (it has the submit callback).
+    if (const long long left = on_submit ? SpartanCopy::DiagBatched() : 0; left > 0) [[unlikely]] {
+        static std::atomic<u64> count{0};
+        const u64 nth = count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (nth <= 64 || (nth & 1023) == 0) {
+            std::printf("Copy diag: #%llu submission %llu on thread %u left %lld copies in another "
+                        "thread's batch (%llu such submissions)\n",
+                        SpartanCopy::DiagSeq(), static_cast<unsigned long long>(signal_value),
+                        SpartanCopy::DiagThread(), left, static_cast<unsigned long long>(nth));
+        }
+    }
     Check(current_cmdbuf.end());
 
     const vk::Semaphore timeline = work_semaphore.Handle();

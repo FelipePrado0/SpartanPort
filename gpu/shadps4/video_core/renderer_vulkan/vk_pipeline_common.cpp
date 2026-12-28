@@ -30,15 +30,40 @@ Pipeline::Pipeline(const Instance& instance_, Scheduler& scheduler_, DescriptorH
 Pipeline::~Pipeline() = default;
 
 
+namespace {
+/// Descriptor infos that lie one after the other in memory.
+template <typename T>
+struct InfoRun {
+    const T* first = nullptr;
+    size_t count = 0;
+
+    /// False when `infos` does not follow the ones added before.
+    bool Add(const T* infos, u32 n) {
+        if (!infos) {
+            return true;
+        }
+        if (!first) {
+            first = infos;
+        }
+        const bool follows = infos == first + count;
+        count += n;
+        return follows;
+    }
+};
+} // namespace
+
 void Pipeline::BindResources(DescriptorWrites& set_writes,
                              const Shader::PushData& push_data) const {
     const auto bind_point =
         IsCompute() ? vk::PipelineBindPoint::eCompute : vk::PipelineBindPoint::eGraphics;
     const auto stage_flags = IsCompute() ? vk::ShaderStageFlagBits::eCompute : AllGraphicsStageBits;
     const vk::PipelineLayout layout = *pipeline_layout;
-    scheduler.Record([layout, stage_flags, push_data](vk::CommandBuffer cmdbuf) {
-        cmdbuf.pushConstants(layout, stage_flags, 0u, sizeof(push_data), &push_data);
-    });
+    // Deferred push descriptors, nearly every draw: the command at the end of that path pushes both.
+    if (set_writes.empty() || !uses_push_descriptors || !scheduler.IsRecordingDeferred()) {
+        scheduler.Record([layout, stage_flags, push_data](vk::CommandBuffer cmdbuf) {
+            cmdbuf.pushConstants(layout, stage_flags, 0u, sizeof(push_data), &push_data);
+        });
+    }
 
     // Bind descriptor set.
     if (set_writes.empty()) {
@@ -64,7 +89,28 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
         scheduler.ReserveRecordData(bytes);
         const auto writes = scheduler.RecordData(std::span<const vk::WriteDescriptorSet>{set_writes});
         auto* patched = const_cast<vk::WriteDescriptorSet*>(writes.data());
-        for (size_t i = 0; i < writes.size(); ++i) {
+        // The infos of a kind usually lie one after the other: copied in one go, the pointers moved along.
+        InfoRun<vk::DescriptorBufferInfo> buffers;
+        InfoRun<vk::DescriptorImageInfo> images;
+        bool runs = true;
+        for (const auto& write : set_writes) {
+            runs &= !write.pTexelBufferView && buffers.Add(write.pBufferInfo, write.descriptorCount) &&
+                    images.Add(write.pImageInfo, write.descriptorCount);
+        }
+        if (runs) {
+            const auto* buffer_copy = scheduler.RecordData(std::span{buffers.first, buffers.count}).data();
+            const auto* image_copy = scheduler.RecordData(std::span{images.first, images.count}).data();
+            for (size_t i = 0; i < writes.size(); ++i) {
+                auto& write = patched[i];
+                if (write.pBufferInfo) {
+                    write.pBufferInfo = buffer_copy + (write.pBufferInfo - buffers.first);
+                }
+                if (write.pImageInfo) {
+                    write.pImageInfo = image_copy + (write.pImageInfo - images.first);
+                }
+            }
+        }
+        for (size_t i = 0; !runs && i < writes.size(); ++i) {
             auto& write = patched[i];
             if (write.pBufferInfo) {
                 write.pBufferInfo = scheduler.RecordData(std::span{write.pBufferInfo, write.descriptorCount}).data();
@@ -77,7 +123,8 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
                     scheduler.RecordData(std::span{write.pTexelBufferView, write.descriptorCount}).data();
             }
         }
-        scheduler.Record([bind_point, layout, writes](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([bind_point, stage_flags, layout, writes, push_data](vk::CommandBuffer cmdbuf) {
+            cmdbuf.pushConstants(layout, stage_flags, 0u, sizeof(push_data), &push_data);
             cmdbuf.pushDescriptorSetKHR(bind_point, layout, 0, writes);
         });
         return;

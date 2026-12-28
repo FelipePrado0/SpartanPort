@@ -94,7 +94,7 @@ pub fn ui_scale_choice(stored: &str) -> &'static str {
 
 pub static STICK_PROMPTS: &[Choice] = &[
     c("keyboard", "Keyboard (native)"),
-    c("mouse", "Adaptive mouse (experimental)"),
+    c("mouse", "Adaptive mouse"),
 ];
 
 pub static AIM_STYLES: &[Choice] = &[c("0", "Relative"), c("1", "Absolute")];
@@ -175,6 +175,79 @@ pub static FRAME_GENERATION: &[Choice] = &[
     c("fsr", "AMD FSR (every GPU)"),
 ];
 
+/// spartanport.ini frame_generation_frames: the frames generated after each frame of the game.
+pub static FRAME_GENERATION_FRAMES: &[Choice] = &[c("1", "2x"), c("2", "3x"), c("3", "4x")];
+
+/// spartanport.ini overlay_interval: seconds between two changes of the overlay's numbers.
+pub static OVERLAY_INTERVALS: &[Choice] = &[
+    c("0.5", "0.5 s"),
+    c("0.6", "0.6 s"),
+    c("0.7", "0.7 s"),
+    c("0.8", "0.8 s"),
+    c("0.9", "0.9 s"),
+    c("1.0", "1.0 s"),
+    c("1.1", "1.1 s"),
+    c("1.2", "1.2 s"),
+    c("1.3", "1.3 s"),
+    c("1.4", "1.4 s"),
+    c("1.5", "1.5 s"),
+    c("1.6", "1.6 s"),
+    c("1.7", "1.7 s"),
+    c("1.8", "1.8 s"),
+    c("1.9", "1.9 s"),
+    c("2.0", "2.0 s"),
+];
+
+/// spartanport.ini enemy_bar_place, as gpu/shim/spartanport_settings.h names the choices of the bars.
+pub static ENEMY_BAR_PLACES: &[Choice] =
+    &[c("top", "Top of the screen"), c("over", "Over the enemies")];
+
+/// spartanport.ini enemy_bar_when: which enemies get a bar.
+pub static ENEMY_BAR_TIMES: &[Choice] = &[
+    c("always", "Always"),
+    c("hit", "After a hit"),
+    c("locked", "Locked enemy"),
+    c("bosses", "Bosses only"),
+];
+
+/// spartanport.ini enemy_bar_distance: from Kratos.
+pub static ENEMY_BAR_DISTANCES: &[Choice] = &[
+    c("near", "Near"),
+    c("medium", "Medium"),
+    c("far", "Far"),
+    c("no limit", "No limit"),
+];
+
+/// spartanport.ini enemy_bar_value: what is written with the bar.
+pub static ENEMY_BAR_VALUES: &[Choice] = &[
+    c("none", "Nothing"),
+    c("number", "Numbers"),
+    c("percent", "Percent"),
+];
+
+/// spartanport.ini enemy_bar_style.
+pub static ENEMY_BAR_STYLES: &[Choice] = &[
+    c("classic", "Classic"),
+    c("slim", "Slim"),
+    c("notched", "Notched"),
+];
+
+/// spartanport.ini enemy_bar_colour.
+pub static ENEMY_BAR_COLOURS: &[Choice] = &[
+    c("red", "Red"),
+    c("gold", "Gold"),
+    c("bronze", "Bronze"),
+    c("silver", "Silver"),
+    c("platinum", "Platinum"),
+];
+
+/// spartanport.ini damage_numbers.
+pub static DAMAGE_NUMBERS: &[Choice] = &[
+    c("off", "Off"),
+    c("numbers", "Numbers"),
+    c("numbers+combo", "Numbers and combo"),
+];
+
 /// Ordered by render scale; the values are the ini's preset numbers (Ultra Quality was added as 5).
 pub static PRESETS: &[Choice] = &[
     c("0", "Native AA (100%)"),
@@ -216,7 +289,7 @@ pub static LANGUAGES: &[Choice] = &[
 ];
 
 pub static DRAW_PIPE: &[Choice] = &[
-    cr("", "Auto (8+ threads)", "Авто (8+ потоков)"),
+    cr("", "Auto", "Авто"),
     cr("1", "On", "Включён"),
     cr("0", "Off (more stable)", "Выключен (стабильнее)"),
 ];
@@ -245,7 +318,7 @@ pub static FRAMES_QUEUED: &[Choice] = &[
     c("0", "Unlimited"),
 ];
 
-/// The launcher's own interface languages (`LANGUAGE_NAMES` of the Python `spartanport_lang`).
+/// The launcher's own interface languages (`LANGUAGE_NAMES` of the former Python launcher).
 pub static UI_LANGUAGES: &[Choice] = &[
     cr("", "System", "Как в системе"),
     c("en", "English"),
@@ -577,9 +650,10 @@ mod tests {
 
     #[test]
     fn every_table_has_unique_values() {
-        let tables: [&[Choice]; 27] = [
+        let tables: [&[Choice]; 28] = [
             ANTI_ALIASING,
             FRAME_GENERATION,
+            FRAME_GENERATION_FRAMES,
             DISPLAY_MODES,
             ANISOTROPY,
             FPS_LIMITS,

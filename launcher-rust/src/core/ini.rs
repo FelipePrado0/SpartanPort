@@ -28,7 +28,7 @@ pub static INI_DEFAULTS: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock:
 });
 
 /// The first line of a file the launcher or the runner starts.
-pub const HEADER: &str = "# spartanport settings (in-game menu: Insert / R3+L2)";
+pub const HEADER: &str = "# spartanport settings (in-game menu: F1 / R3+L2)";
 
 pub struct Ini {
     pub values: IndexMap<String, String>,
@@ -76,6 +76,20 @@ pub fn read_ini(path: &Path) -> (Ini, bool) {
         if let Some((key, value)) = line.split_once('=') {
             values.insert(key.trim().to_string(), value.trim().to_string());
         }
+    }
+    // Up to 3.3.0 the enemy health bar was always at the top: who had it on keeps it there, as the
+    // game reads it (gpu/shim/spartanport_settings.cpp).
+    let given = |key: &str| {
+        lines
+            .iter()
+            .filter(|line| is_assignment(line))
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| name.trim() == key)
+            .map(|(_, value)| value.trim())
+            .next_back()
+    };
+    if given("enemy_health_bar").is_some_and(|on| on != "0") && given("enemy_bar_place").is_none() {
+        values.insert("enemy_bar_place".to_string(), "top".to_string());
     }
     let has_primary = lines
         .iter()
@@ -174,6 +188,20 @@ mod tests {
     }
 
     #[test]
+    fn an_older_enemy_bar_stays_at_the_top() {
+        for (text, place) in [
+            ("enemy_health_bar=1\n", "top"),
+            ("enemy_health_bar=0\n", "over"),
+            ("show_fps=1\n", "over"),
+            ("enemy_health_bar=1\nenemy_bar_place=over\n", "over"),
+            ("#enemy_health_bar=1\n", "over"),
+        ] {
+            let (_dir, path) = ini_file(text);
+            assert_eq!(load_ini(&path).values["enemy_bar_place"], place, "{text}");
+        }
+    }
+
+    #[test]
     fn comments_are_not_keys() {
         let (_dir, path) = ini_file("  # vsync=0\nshow_fps=0\n");
         let ini = load_ini(&path);
@@ -244,7 +272,7 @@ mod tests {
         save_ini(&path, &edited, &[]).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "# spartanport settings (in-game menu: Insert / R3+L2)\nvsync=0\n"
+            "# spartanport settings (in-game menu: F1 / R3+L2)\nvsync=0\n"
         );
     }
 

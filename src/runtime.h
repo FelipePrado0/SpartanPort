@@ -121,7 +121,12 @@ void runtime_savedata_report(void);
 #define RUNTIME_SAVE_PARAM_SIZE 1328
 int runtime_savedata_param(int32_t user, const char *dir, void *param);
 int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size);
+/* The larger picture of the place the port keeps beside it (missing on saves from other versions). */
+int runtime_savedata_photo(int32_t user, const char *dir, char *out, size_t size);
 int64_t runtime_savedata_mtime(int32_t user, const char *dir);
+/* Every save the player made, in no order: the count, -1 on failure. The caller frees *names, which has
+ * room for one more. */
+int runtime_savedata_manuals(int32_t user, char (**names)[32]);
 void runtime_savedata_preview_path(const char *path);
 void runtime_thread_attach_host(const char *name);
 #endif

@@ -34,13 +34,14 @@ enum Section : unsigned {
     APipeline,   ///< graphics pipeline selection (GetGraphicsPipeline, prepared draw check)
     ARing,       ///< small shader constants copied into the constant ring
     APacket,     ///< the rest of handing a draw to stage B: register blocks, user data, the ring
+    ANative,     ///< a native draw's work in Draw before the hand-off: checks, vertex inputs, constants, bones
     Count,
 };
 
 inline constexpr const char* Names[Count] = {"packet", "pending",   "frame",    "render state",
                                              "bind",   "begin",     "inputs",   "barriers",
                                              "record", "dispatch",  "special",  "task",
-                                             "pipeline", "constants", "hand-off"};
+                                             "pipeline", "constants", "hand-off", "native"};
 
 /// Cycles per section and draws, each Totals written by one thread only (relaxed: the reporting
 /// thread reads totals that may be one draw old, which a 5 s report does not notice).

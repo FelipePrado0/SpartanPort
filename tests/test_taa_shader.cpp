@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Run the production TAA shader on synthetic inputs, including undefined/invalid history.
-#include <cassert>
+// Vulkan-Hpp's dispatcher has fewer fields with NDEBUG, and spartanportgpu is built with it.
+#define NDEBUG
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,6 +16,8 @@
 #include "video_core/host_shaders/taa_comp.h"
 #include "video_core/host_shaders/taa_sharpen_comp.h"
 #include <vk_mem_alloc.h>
+#undef NDEBUG
+#include <cassert>
 
 int main(int argc, char** argv) {
     using namespace Vulkan;

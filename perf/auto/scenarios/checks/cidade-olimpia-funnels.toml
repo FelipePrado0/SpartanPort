@@ -1,0 +1,17 @@
+name = "cidade-olimpia-funnels"
+description = "City of Olympia plaza (recorded route, camera still) with the engine draw funnel counters on (SPARTAN_DRAW_FUNNELS=1): how many draws per frame go through each funnel."
+start = "load"
+route = "../cidade-olimpia.pad"
+load_index = 22
+expect_save = "SD-261110045516"
+settle_s = 15
+duration_s = 60
+min_draws = 600
+capture = false  # the plaza's enemies move: the frame structure differs between runs
+timeout_s = 480
+
+[ini]
+render_resolution = "native"
+
+[env]
+SPARTAN_DRAW_FUNNELS = 1

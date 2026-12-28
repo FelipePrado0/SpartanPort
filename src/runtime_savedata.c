@@ -6,6 +6,8 @@
  * Metadata lives beside the directory so the guest's own files are untouched. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "new_game_hook.h"
+#include "gpu/spartanportgpu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,12 +124,52 @@ int runtime_savedata_param(int32_t user, const char *dir, void *param) {
     return read_param(meta,(Param *)param);
 }
 /* Host path of a save's icon0.png (the location picture in the save dialog); 0 when named. */
-int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size) {
+static int meta_file(int32_t user, const char *dir, const char *file, char *out, size_t size) {
     if (!valid_name(dir,32)) return -1;
     char base[600];
     root(user,NULL,base,sizeof(base));
-    snprintf(out,size,"%s/%s.sce_sys/icon0.png",base,dir);
+    snprintf(out,size,"%s/%s.sce_sys/%s",base,dir,file);
     return 0;
+}
+int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size) {
+    return meta_file(user,dir,"icon0.png",out,size);
+}
+int runtime_savedata_photo(int32_t user, const char *dir, char *out, size_t size) {
+    return meta_file(user,dir,"photo.jpg",out,size);
+}
+/* The names the game gives its saves: SD-<date and time> for the player's, and two fixed ones. */
+static int listed_name(const char *name) {
+    size_t n=strlen(name);
+    if (!valid_name(name,32) || (n>8 && !strcmp(name+n-8,".sce_sys"))) return 0;
+    return !strncmp(name,"SD-",3) || !strcmp(name,"AUTOSAVE") || !strcmp(name,"USERDATA");
+}
+static int is_save(const char *base, const char *name) {
+    char path[700];
+    snprintf(path,sizeof(path),"%s/%s",base,name);
+    struct stat st;
+    return listed_name(name) && !stat(path,&st) && S_ISDIR(st.st_mode);
+}
+/* Every save the player made, in no order: the count, or -1 when the folder cannot be read. The caller
+ * frees *names, which has room for one more. */
+int runtime_savedata_manuals(int32_t user, char (**names)[32]) {
+    char base[600];
+    root(user,NULL,base,sizeof(base));
+    size_t count=0, capacity=64;
+    char (*list)[32]=malloc(capacity*sizeof(*list));
+    DIR *d=list ? opendir(base) : NULL;
+    if (!list || (!d && errno!=ENOENT)) { free(list); return -1; }
+    for (struct dirent *e; d && (e=readdir(d));) {
+        if (strncmp(e->d_name,"SD-",3) || !is_save(base,e->d_name)) continue;
+        if (count+1==capacity) {
+            char (*more)[32]=realloc(list,capacity*2*sizeof(*list));
+            if (!more) { free(list); closedir(d); return -1; }
+            list=more; capacity*=2;
+        }
+        snprintf(list[count++],32,"%.31s",e->d_name);
+    }
+    if (d) closedir(d);
+    *names=list;
+    return (int)count;
 }
 /* Newest modification time (seconds) of a save: its files and its param.bin; 0 when absent. */
 static int64_t newest(const char *path, int depth) {
@@ -164,6 +206,53 @@ int64_t runtime_savedata_mtime(int32_t user, const char *dir) {
     snprintf(path,sizeof(path),"%s/%s.sce_sys/param.bin",base,dir);
     if (!stat(path,&st) && (int64_t)st.st_mtime>t) t=(int64_t)st.st_mtime;
     return t>0 ? t : 0;
+}
+/* Kratos' block, the difficulty and the seconds played of a story save (src/new_game_hook.h); 0 when
+ * the file is not one. */
+static int read_story(const char *path, unsigned char *player, uint8_t *difficulty, uint32_t *played) {
+    FILE *f=fopen(path,"rb");
+    if (!f) return 0;
+    int32_t magic=0; int found=0;
+    if (fread(&magic,4,1,f)==1 && magic==SPARTAN_SAVE_MAGIC)
+        for (int part=0;part<=SPARTAN_SAVE_STORY;++part) {
+            uint16_t size;
+            if (fread(&size,2,1,f)!=1) break;
+            if (part==SPARTAN_SAVE_PLAYER) {
+                if (size!=SPARTAN_PLAYER_SAVED_SIZE || fread(player,size,1,f)!=1) break;
+            } else if (part==SPARTAN_SAVE_STORY) {
+                unsigned char story[SPARTAN_SAVE_STORY_SIZE];
+                if (size<sizeof(story) || fread(story,sizeof(story),1,f)!=1) break;
+                memcpy(played,story,4); *difficulty=story[SPARTAN_SAVE_STORY_DIFFICULTY]; found=1;
+            } else if (fseek(f,size,SEEK_CUR)) break;
+        }
+    fclose(f);
+    return found;
+}
+/* Kratos' block of the newest save of a story played through in that difficulty, and that save's name.
+ * With none that far, the one played the longest. The saves are only read. 0 when there is none. */
+int runtime_savedata_last_story(int difficulty, unsigned char *player, char *name, size_t size) {
+    char base[600], path[900];
+    root(1,NULL,base,sizeof(base));
+    int best_late=0, found=0; int64_t best=0;
+    DIR *d=opendir(base);
+    for (struct dirent *e; d && (e=readdir(d));) {
+        unsigned char block[SPARTAN_PLAYER_SAVED_SIZE]; uint8_t level; uint32_t played, owned; Param param={0};
+        if (!valid_name(e->d_name,32) ||
+            snprintf(path,sizeof(path),"%s/%s/SAVEDATA",base,e->d_name)>=(int)sizeof(path) ||
+            !read_story(path,block,&level,&played) || level!=difficulty) continue;
+        memcpy(&owned,block+SPARTAN_PLAYER_OWNED-SPARTAN_PLAYER_SAVED,4);
+        const int late=(owned & SPARTAN_PLAYER_OWNED_LATE)!=0;
+        /* The date inside param.bin: a copy of the saves changes the files' own. */
+        snprintf(path,sizeof(path),"%s/%s.sce_sys/param.bin",base,e->d_name);
+        FILE *f=fopen(path,"rb");
+        if (f) { if (fread(&param,sizeof(param),1,f)!=1) param.mtime=0; fclose(f); }
+        const int64_t rank=late ? param.mtime : (int64_t)played;
+        if (found && (late<best_late || (late==best_late && rank<=best))) continue;
+        found=1; best_late=late; best=rank;
+        memcpy(player,block,sizeof(block)); snprintf(name,size,"%s",e->d_name);
+    }
+    if (d) closedir(d);
+    return found;
 }
 static ABI int32_t save_initialize(const void *param) { (void)param; initialized=1; return 0; }
 static ABI int32_t save_terminate(void) {
@@ -260,6 +349,12 @@ static ABI int32_t save_icon(const MountPoint *point, const Icon *icon) {
         FILE *f=fopen(path,"wb");
         r=f && fwrite(icon->buffer,1,icon->data_size,f)==icon->data_size ? 0 : ERR_INTERNAL;
         if (f) fclose(f);
+        /* The save list's larger picture. USERDATA is no save of the player's and is never listed. */
+        const char *name=strrchr(slots[slot].host,'/')+1;
+        if (!r && strcmp(name,"USERDATA")) {
+            snprintf(path,sizeof(path),"%s/photo.jpg",slots[slot].meta);
+            spartanportgpu_save_photo_store(path,!strcmp(name,"AUTOSAVE"));
+        }
     }
     pthread_mutex_unlock(&lock);
     return r;
@@ -293,26 +388,47 @@ static int compare(const void *a, const void *b) {
           : strcmp(x->name,y->name);
     return sort_order ? -c : c;
 }
+/* The game's own list holds 34 names, and offers "New save" only below 32: it gets its two fixed saves and
+ * the newest names of the player's. The save screen lists them all (runtime_savedata_manuals). */
+#define GAME_LIST_MANUALS 31
+static size_t reduce_for_game(Entry *entries, size_t count, size_t capacity) {
+    size_t manuals=0, room=GAME_LIST_MANUALS, kept=0;
+    for (size_t i=0;i<count;++i) manuals+=!strncmp(entries[i].name,"SD-",3);
+    const size_t fixed=count-manuals;
+    if (capacity<fixed+room) room=capacity>fixed ? capacity-fixed : 0;
+    for (size_t i=0;i<count;++i) {
+        if (!strncmp(entries[i].name,"SD-",3)) { if (!room) continue; --room; }
+        if (kept!=i) entries[kept]=entries[i];
+        ++kept;
+    }
+    return kept;
+}
 static ABI int32_t save_search(const SearchCond *cond, SearchResult *result) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     if (!cond || !result) return ERR_PARAMETER;
     char base[600];
     root(cond->user,cond->title ? cond->title->data : NULL,base,sizeof(base));
+    const int all=!cond->dir || !cond->dir->data[0]; /* the game's save list; a pattern asks for a name */
     Entry *entries=NULL; size_t count=0, capacity=0;
     DIR *d=opendir(base);
     for (struct dirent *e; d && (e=readdir(d));) {
         size_t n=strlen(e->d_name);
         if (e->d_name[0]=='.' || n>=32 || (n>8 && !strcmp(e->d_name+n-8,".sce_sys"))) continue;
-        if (cond->dir && cond->dir->data[0] && !like(e->d_name,cond->dir->data)) continue;
-        if (count==capacity) { capacity=capacity ? capacity*2 : 16; entries=realloc(entries,capacity*sizeof(*entries)); }
+        if (all ? !is_save(base,e->d_name) : !like(e->d_name,cond->dir->data)) continue;
+        if (count==capacity) {
+            Entry *more=realloc(entries,(capacity ? capacity*2 : 16)*sizeof(*entries));
+            if (!more) { free(entries); closedir(d); return ERR_INTERNAL; }
+            entries=more; capacity=capacity ? capacity*2 : 16;
+        }
         snprintf(entries[count].name,32,"%s",e->d_name);
         char meta[680]; snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,e->d_name);
-        read_param(meta,&entries[count].param);
+        if (cond->key || result->params) read_param(meta,&entries[count].param);
         ++count;
     }
     if (d) closedir(d);
     sort_key=cond->key; sort_order=cond->order;
     if (count) qsort(entries,count,sizeof(*entries),compare);
+    if (all && result->names) count=reduce_for_game(entries,count,result->names_capacity);
     result->hits=(uint32_t)count;
     uint32_t set=count<result->names_capacity ? (uint32_t)count : result->names_capacity;
     for (uint32_t i=0;i<set;++i) {

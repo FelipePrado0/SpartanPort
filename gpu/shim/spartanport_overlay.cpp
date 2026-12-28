@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "spartanport_overlay.h"
+#include "spartanport_overlay_layout.h"
 #include "spartanport_hdr_targets.h"
 #include "spartanport_ui_font.h"
 #include "spartanport_loading_text.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cfloat>
 #include <chrono>
@@ -14,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <initializer_list>
 #include <iterator>
 #include <span>
@@ -23,17 +26,22 @@
 #include <vector>
 
 #include <SDL3/SDL.h>
+#include "spartanport_save_list.h"
+#include "spartanport_save_photo.h"
 #include "spartanport_settings.h"
+#include "spartanport_health_names.h"
 #include "spartanport_orbs.h"
 #include "spartanport_actors.h"
 #include "spartanport_graphics.h"
 #include "spartanport_perf_stats.h"
 #include "spartanport_frame_stats.h"
+#include "spartanport_renderer_state.h"
 #include "spartanport_system_info.h"
 #include "spartanport_trophy_rarity.h"
 #include "spartanport_trophy_texts.h"
 #include "spartanport_trophy_toast.h"
 #include "../../src/actor_hook.h"
+#include "../../src/graphics_hook.h" // SPARTAN_GRAPHICS_* (bloom, shadows)
 
 extern SpartanActorSlot spartanport_actor_slots[2];
 extern "C" void runtime_restart(void); // src/probe.c: starts run.py again, ends this process
@@ -102,7 +110,7 @@ using SpartanUi::Tr;
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
 bool initialized = false;
 
-// The launcher's colours (launcher/spartanport_launcher_win.py: BG, PANEL, CARD, LINE, TEXT, MUTED,
+// The launcher's colours (launcher-rust/src/ui/theme.rs: BG, PANEL, CARD, LINE, TEXT, MUTED,
 // ACCENT, ACCENT_HI), for the menu and the trophy window; gold marks trophies and section titles.
 namespace Ink {
 constexpr ImVec4 Rgb(int r, int g, int b, float a = 1.0f) { return ImVec4(r / 255.0f, g / 255.0f, b / 255.0f, a); }
@@ -160,11 +168,30 @@ std::atomic<int> choice_result{-1}; // -1 open, -2 cancelled, else the chosen in
 std::vector<SpartanPng::Image> choice_pictures;
 std::vector<ImTextureData*> choice_textures, choice_retired;
 std::atomic<bool> choice_retiring{false};
+// The chosen save's large picture: read (or the small one enlarged) on another thread, one at a time.
+std::vector<std::string> choice_photos;
+ImTextureData* choice_large = nullptr;
+int choice_large_index = -1, choice_large_loading = -1;
+unsigned choice_generation = 0, choice_large_generation = 0; // a list closed meanwhile drops the picture
+std::future<SpartanPng::Image> choice_large_result;
+// A list whose rows are read on another thread, only near the chosen one (BeginList): choice_row tells
+// what a name's row shows. The text of a row stays once read, its picture only while near.
+struct ChoiceRowRead {
+    int index;
+    std::string text, photo;
+    SpartanPng::Image picture;
+};
+SaveRow choice_row = nullptr;
+std::vector<std::string> choice_names;
+std::string choice_note;
+std::vector<char> choice_loaded;
+unsigned choice_rows_generation = 0;
+std::future<std::vector<ChoiceRowRead>> choice_rows_result;
 float base_scale = 1.0f;
 
 // Present rate for the FPS counter.
 std::chrono::steady_clock::time_point last_present{};
-float frame_ms_avg = 0.0f;
+SpartanPerfStats::Interval overlay_frames;
 std::atomic<bool> report_wanted{false}; // "Copy report": the window thread copies it
 
 void SetOpen(bool value) {
@@ -233,12 +260,24 @@ void UiText(const char* text) { ImGui::TextUnformatted(Tr(text)); }
 void DisabledText(const char* text) { ImGui::TextDisabled("%s", Tr(text)); }
 // A section title: gold, in the title face, over a thin line.
 void Separator(const char* text) {
-    ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Text, Ink::Gold);
-    if (title_font) ImGui::PushFont(title_font, kSectionSize);
-    ImGui::SeparatorText(Tr(text));
-    if (title_font) ImGui::PopFont();
-    ImGui::PopStyleColor();
+    // The F1 menu's section heading: gold title face, a gold line fading to the right.
+    ImGui::Dummy(ImVec2(0.0f, 10.0f * base_scale));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImFont* font = title_font ? title_font : ImGui::GetFont();
+    const float size = kSectionSize * ImGui::GetFontSize() / 18.0f;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x;
+    const ImU32 gold = IM_COL32(0xb8, 0x86, 0x2b, 255), clear = IM_COL32(0xb8, 0x86, 0x2b, 0);
+    const char* label = Tr(text);
+    const float tw = font->CalcTextSizeA(size, FLT_MAX, 0.0f, label).x;
+    dl->AddText(font, size, at, gold, label);
+    const float ly = at.y + size * 0.55f, lx = at.x + tw + 16.0f * base_scale;
+    if (lx < at.x + w) {
+        dl->AddRectFilledMultiColor(ImVec2(lx, ly), ImVec2(at.x + w, ly + 1.0f), IM_COL32(0xb8, 0x86, 0x2b, 150), clear,
+                                    clear, IM_COL32(0xb8, 0x86, 0x2b, 150));
+    }
+    (void)gold;
+    ImGui::Dummy(ImVec2(w, size + 10.0f * base_scale));
 }
 bool Button(const char* text) { return ImGui::Button(Tr(text)); }
 // The red rule under a window's heading: bright on the left, fading out on the right.
@@ -309,134 +348,319 @@ void Help(const char* text) {
     }
 }
 
-// Two-column rows: the name on the left, the control on the right.
+// The F1 menu's rows (Longshot-like list): the name on the left, the value on the right in a box
+// with arrows, On/Off as two halves, a percent bar under a value. The focused row has a red bar on
+// its left and its value box in red. Up/Down move between rows, Left/Right (or the arrows, or a
+// click) change the value, Confirm toggles or steps. One table column, so the tabs keep their
+// BeginRows / EndTable pairs.
+float menu_k = 1.0f; // base_scale times the menu size (Menu)
+
 bool BeginRows(const char* id) {
-    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp)) {
+    if (!ImGui::BeginTable(id, 1, ImGuiTableFlags_None)) {
         return false;
     }
-    ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthStretch, 0.52f);
-    ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 0.48f);
+    ImGui::TableSetupColumn("row", ImGuiTableColumnFlags_WidthStretch);
     return true;
 }
 
-void Row(const char* label) {
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::AlignTextToFramePadding();
-    UiText(label);
-    ImGui::TableNextColumn();
-    ImGui::SetNextItemWidth(-FLT_MIN);
+float PadIcon(ImDrawList* dl, ImFont* font, ImVec2 c, float s, int face, bool swapped);
+ImTextureData* LoadArt(const char* name);
+
+// The size a line of text is drawn at: `size`, or smaller where it has no room for that (a long
+// language in a narrow window).
+float SizeInRoom(ImFont* font, float size, const char* text, float room) {
+    const float width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+    return width > room ? size * std::max(room / width, 0.6f) : size;
+}
+
+enum class RowKind { Toggle, Value, Action, Info };
+struct RowInput {
+    int step = 0;        // -1 / +1: Left / Right, or an arrow clicked
+    int set = -1;        // a toggle: 0 Off, 1 On (a half clicked, Left/Right, Confirm)
+    float drag = -1.0f;  // a bar held with the mouse: where on it, 0 to 1
+    bool pressed = false;
+};
+
+RowInput MenuRow(const char* label, RowKind kind, const char* value, float fraction = -1.0f, bool on = false,
+                 const char* help = nullptr) {
+    RowInput in;
+    const float k = menu_k;
+    if (ImGui::GetCurrentTable()) { // a row of BeginRows, else (a command between tables) on its own
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+    }
     ImGui::PushID(label);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x, h = 56.0f * k;
+    const ImVec2 p1(p0.x + w, p0.y + h);
+    bool focused = false, hovered = false, held = false;
+    if (kind == RowKind::Info) {
+        ImGui::Dummy(ImVec2(w, h));
+    } else {
+        in.pressed = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav); // pad and arrows reach it
+        focused = ImGui::IsItemFocused();
+        hovered = ImGui::IsItemHovered();
+        held = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    }
+    const bool disabled = ImGui::GetItemFlags() & ImGuiItemFlags_Disabled;
+    Help(help);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const auto rgb = [](int r, int g, int b, float a = 1.0f) { return IM_COL32(r, g, b, int(a * 255.0f)); };
+    const ImU32 red = ImGui::GetColorU32(Ink::AccentHi), line = ImGui::GetColorU32(Ink::Line);
+    const ImU32 text = disabled ? ImGui::GetColorU32(Ink::Muted) : ImGui::GetColorU32(Ink::Text);
+    dl->AddRectFilled(p0, p1, focused ? rgb(0x2a, 0x14, 0x15, 0.92f) : rgb(0x1d, 0x17, 0x17, 0.78f));
+    dl->AddRect(p0, p1, focused ? red : hovered ? rgb(0x4a, 0x3a, 0x3a) : line, 0.0f, 0, std::max(1.0f, k));
+    if (focused) dl->AddRectFilled(p0, ImVec2(p0.x + 5.0f * k, p1.y), red);
+    ImFont* font = ImGui::GetFont();
+    const float size = 18.0f * k;
+    // The value box: 420 px at 1080p, at most 46 % of the row.
+    const float vw = std::min(420.0f * k, w * 0.46f);
+    const ImVec2 v0(p1.x - vw - 3.0f * k, p0.y + 3.0f * k), v1(p1.x - 3.0f * k, p1.y - 3.0f * k);
+    dl->PushClipRect(p0, ImVec2(v0.x - 8.0f * k, p1.y), true);
+    const float label_size = SizeInRoom(font, size, Tr(label), v0.x - p0.x - 32.0f * k);
+    dl->AddText(font, label_size, ImVec2(p0.x + 24.0f * k, p0.y + (h - label_size) * 0.5f), focused ? IM_COL32_WHITE : text,
+                Tr(label));
+    dl->PopClipRect();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool clicked = in.pressed && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    if (focused && !disabled) {
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft)) in.step = -1;
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight)) in.step = 1;
+    }
+    const auto centred = [&](const char* s, float y, ImU32 col, float room) {
+        const float its = SizeInRoom(font, size, s, room), tw = font->CalcTextSizeA(its, FLT_MAX, 0.0f, s).x;
+        dl->AddText(font, its, ImVec2((v0.x + v1.x - tw) * 0.5f, y + (size - its) * 0.5f), col, s);
+    };
+    switch (kind) {
+    case RowKind::Toggle: {
+        // Off | On; the current half filled (red on the focused row).
+        dl->AddRectFilled(ImVec2(v0.x - 2.0f * k, v0.y - 2.0f * k), ImVec2(v1.x + 2.0f * k, v1.y + 2.0f * k),
+                          rgb(0x0d, 0x0b, 0x0b, 0.75f));
+        const float mid = (v0.x + v1.x) * 0.5f;
+        const char* names[2] = {Tr("Off"), Tr("On")};
+        for (int half = 0; half < 2; ++half) {
+            const ImVec2 a(half ? mid : v0.x, v0.y), b(half ? v1.x : mid, v1.y);
+            const bool current = (half == 1) == on;
+            if (current) dl->AddRectFilled(a, b, focused ? red : rgb(0x2a, 0x22, 0x22));
+            const float its = SizeInRoom(font, size, names[half], b.x - a.x);
+            const float tw = font->CalcTextSizeA(its, FLT_MAX, 0.0f, names[half]).x;
+            dl->AddText(font, its, ImVec2((a.x + b.x - tw) * 0.5f, p0.y + (h - its) * 0.5f),
+                        current ? IM_COL32_WHITE : ImGui::GetColorU32(Ink::Muted), names[half]);
+        }
+        if (clicked && mouse.x >= v0.x) in.set = mouse.x >= mid ? 1 : 0;
+        else if (in.pressed) in.set = on ? 0 : 1;
+        else if (in.step) in.set = in.step > 0 ? 1 : 0;
+        break;
+    }
+    case RowKind::Action: {
+        // A small button at the row's end, named by what it does.
+        const char* name = Tr(value);
+        const float bw = font->CalcTextSizeA(size, FLT_MAX, 0.0f, name).x + 40.0f * k;
+        const ImVec2 b0(v1.x - bw, v0.y + 6.0f * k), b1(v1.x, v1.y - 6.0f * k);
+        dl->AddRectFilled(b0, b1, focused ? red : rgb(0x0d, 0x0b, 0x0b, 0.75f));
+        if (!focused) dl->AddRect(b0, b1, hovered ? rgb(0x4a, 0x3a, 0x3a) : line, 0.0f, 0, std::max(1.0f, k));
+        dl->AddText(font, size, ImVec2(b0.x + 20.0f * k, p0.y + (h - size) * 0.5f), focused ? IM_COL32_WHITE : text,
+                    name);
+        break;
+    }
+    case RowKind::Value: {
+        dl->AddRectFilled(v0, v1, focused ? rgb(0xa4, 0x16, 0x1a, 0.9f) : rgb(0x0d, 0x0b, 0x0b, 0.75f));
+        if (!focused) dl->AddRect(v0, v1, line, 0.0f, 0, std::max(1.0f, k));
+        const ImU32 chev = focused ? IM_COL32_WHITE : ImGui::GetColorU32(Ink::Muted);
+        const float cy = (v0.y + v1.y) * 0.5f, a = 6.0f * k, arrows = 36.0f * k;
+        dl->AddTriangleFilled(ImVec2(v0.x + 16.0f * k, cy), ImVec2(v0.x + 16.0f * k + a, cy - a),
+                              ImVec2(v0.x + 16.0f * k + a, cy + a), chev);
+        dl->AddTriangleFilled(ImVec2(v1.x - 16.0f * k, cy), ImVec2(v1.x - 16.0f * k - a, cy - a),
+                              ImVec2(v1.x - 16.0f * k - a, cy + a), chev);
+        const bool bar = fraction >= 0.0f;
+        const float ty = bar ? cy - size * 0.5f - 5.0f * k : cy - size * 0.5f;
+        dl->PushClipRect(ImVec2(v0.x + arrows, v0.y), ImVec2(v1.x - arrows, v1.y), true);
+        centred(Tr(value), ty, focused ? IM_COL32_WHITE : text, v1.x - v0.x - arrows * 2.0f);
+        dl->PopClipRect();
+        // Between the two arrows a bar is dragged; the arrows step it.
+        const float press_x = ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left].x;
+        const bool on_bar = bar && press_x > v0.x + arrows && press_x < v1.x - arrows;
+        if (bar) {
+            const float bw = std::min(290.0f * k, vw - 90.0f * k), bx = (v0.x + v1.x - bw) * 0.5f,
+                        by = ty + size + 6.0f * k, f = std::clamp(fraction, 0.0f, 1.0f);
+            if (held && on_bar && !disabled) in.drag = std::clamp((mouse.x - bx) / bw, 0.0f, 1.0f);
+            const ImU32 fill = focused ? IM_COL32_WHITE : red;
+            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + 2.0f * k), rgb(0xe6, 0xe0, 0xd8, 0.18f));
+            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw * f, by + 2.0f * k), fill);
+            const ImVec2 knob(bx + bw * f, by + 1.0f * k);
+            const float d = 4.5f * k;
+            dl->AddQuadFilled(ImVec2(knob.x, knob.y - d), ImVec2(knob.x + d, knob.y), ImVec2(knob.x, knob.y + d),
+                              ImVec2(knob.x - d, knob.y), fill);
+        }
+        if (clicked && press_x >= v0.x && !on_bar) in.step = press_x < (v0.x + v1.x) * 0.5f ? -1 : 1;
+        break;
+    }
+    case RowKind::Info: {
+        const float its = SizeInRoom(font, size, Tr(value), v1.x - v0.x - 12.0f * k);
+        const float tw = font->CalcTextSizeA(its, FLT_MAX, 0.0f, Tr(value)).x;
+        dl->PushClipRect(v0, v1, true);
+        dl->AddText(font, its, ImVec2(v1.x - 12.0f * k - tw, p0.y + (h - its) * 0.5f),
+                    ImGui::GetColorU32(Ink::Muted), Tr(value));
+        dl->PopClipRect();
+        break;
+    }
+    }
+    ImGui::Dummy(ImVec2(w, 4.0f * k)); // the gap between rows
+    ImGui::PopID();
+    return in;
+}
+
+// A value stepped through `count` choices, clamped at the ends.
+int Stepped(int index, int step, int count) {
+    return std::clamp(index + step, 0, std::max(count - 1, 0));
 }
 
 void CheckRow(const char* label, std::atomic<bool>& value, const char* help = nullptr) {
-    Row(label);
-    Checkbox("##value", value);
-    Help(help);
-    ImGui::PopID();
+    const RowInput in = MenuRow(label, RowKind::Toggle, nullptr, -1.0f, value, help);
+    if (in.set >= 0) Store(value, in.set == 1, (in.set == 1) != value);
 }
 
 void ChoiceRow(const char* label, std::atomic<int>& target, const char* const* labels, const int* values,
                int count, const char* help = nullptr) {
-    Row(label);
-    Choice("##value", target, labels, values, count);
-    Help(help);
-    ImGui::PopID();
+    int current = 0;
+    for (int i = 0; i < count; ++i) {
+        if ((values ? values[i] : i) == target.load()) current = i;
+    }
+    const RowInput in = MenuRow(label, RowKind::Value, count ? labels[current] : "", -1.0f, false, help);
+    if (in.step && count) {
+        const int next = Stepped(current, in.step, count);
+        if (next != current) Store(target, values ? values[next] : next, true);
+    }
 }
 
-// A 0.1x to 100x multiplier with a 1x button.
+// The step of a slider row: about 20 steps across its range, at least 1.
+int SliderStep(int lo, int hi) {
+    return std::max(1, (hi - lo) / 20);
+}
+
+// A bar dragged to `drag` (0 to 1): the nearest step from lo.
+int DraggedTo(float drag, int lo, int hi, int step) {
+    return std::clamp(lo + int(std::lround(drag * float(hi - lo) / float(step))) * step, lo, hi);
+}
+
+void SliderRow(const char* label, std::atomic<int>& value, int lo, int hi, const char* format, const char* help,
+               int step = 0) {
+    const int v = value;
+    char text[48];
+    std::snprintf(text, sizeof(text), Tr(format), v);
+    const RowInput in = MenuRow(label, RowKind::Value, text, hi > lo ? float(v - lo) / float(hi - lo) : 0.0f, false, help);
+    const int by = step ? step : SliderStep(lo, hi);
+    if (in.drag >= 0.0f || in.step) {
+        const int next = in.drag >= 0.0f ? DraggedTo(in.drag, lo, hi, by) : std::clamp(v + in.step * by, lo, hi);
+        Store(value, next, next != v);
+    }
+}
+
+// A 0.1x to 100x multiplier, in the steps players use.
 void MultiplierRow(const char* label, std::atomic<float>& value, const char* help) {
-    Row(label);
-    const ImGuiStyle& style = ImGui::GetStyle();
-    ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("1x").x + style.FramePadding.x * 2 + style.ItemSpacing.x));
-    float v = value;
-    if (ImGui::SliderFloat("##value", &v, 0.1f, 100.0f, "%.2fx",
-                           ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) {
-        value = SpartanOrbs::ClampMultiplier(v);
+    static constexpr float kSteps[] = {0.1f, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 10.0f, 25.0f, 50.0f, 100.0f};
+    const float v = value;
+    int current = 0;
+    for (int i = 0; i < int(std::size(kSteps)); ++i) {
+        if (std::abs(kSteps[i] - v) < std::abs(kSteps[current] - v)) current = i;
+    }
+    char text[24];
+    std::snprintf(text, sizeof(text), "%gx", v);
+    const RowInput in = MenuRow(label, RowKind::Value, text, -1.0f, false, help);
+    if (in.step) {
+        const int next = Stepped(current, in.step, int(std::size(kSteps)));
+        value = SpartanOrbs::ClampMultiplier(kSteps[next]);
         dirty = true;
     }
-    Help(help);
-    ImGui::SameLine();
-    if (ImGui::SmallButton("1x")) {
-        value = 1.0f;
-        dirty = true;
-    }
-    Help(help);
-    ImGui::PopID();
 }
 
-// 30 to 240 FPS with a 60 button (the game's own rate).
+// 30 to 240 FPS in steps of 10 (60 is the game's own rate).
 void EngineFpsRow(std::atomic<int>& value, const char* help) {
-    Row("Engine frame rate");
-    const ImGuiStyle& style = ImGui::GetStyle();
-    ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("60").x + style.FramePadding.x * 2 + style.ItemSpacing.x));
-    int v = value;
-    if (ImGui::SliderInt("##value", &v, SpartanGraphics::MinEngineFps, SpartanGraphics::MaxEngineFps, "%d FPS",
-                         ImGuiSliderFlags_AlwaysClamp)) {
-        Store(value, SpartanGraphics::ParseEngineFps(v), true);
+    const int v = value;
+    char text[24];
+    std::snprintf(text, sizeof(text), "%d FPS", v);
+    const float span = float(SpartanGraphics::MaxEngineFps - SpartanGraphics::MinEngineFps);
+    const RowInput in = MenuRow("Engine frame rate", RowKind::Value, text,
+                                (v - SpartanGraphics::MinEngineFps) / span, false, help);
+    if (in.drag >= 0.0f || in.step) {
+        const int lo = SpartanGraphics::MinEngineFps, hi = SpartanGraphics::MaxEngineFps;
+        const int next = in.drag >= 0.0f ? DraggedTo(in.drag, lo, hi, 10) : std::clamp(v + in.step * 10, lo, hi);
+        Store(value, SpartanGraphics::ParseEngineFps(next), next != v);
     }
-    Help(help);
-    ImGui::SameLine();
-    if (ImGui::SmallButton("60")) {
-        Store(value, 60, true);
-    }
-    Help(help);
-    ImGui::PopID();
 }
 
 void InfoRow(const char* label, const char* text) {
-    Row(label);
-    DisabledText(text);
-    ImGui::PopID();
+    MenuRow(label, RowKind::Info, text);
 }
 
-void SliderRow(const char* label, std::atomic<int>& value, int lo, int hi, const char* format, const char* help) {
-    Row(label);
-    int v = value;
-    if (ImGui::SliderInt("##value", &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) {
-        Store(value, std::clamp(v, lo, hi), true);
-    }
-    Help(help);
-    ImGui::PopID();
+// A command as a row: its name on the left, a small button named `button` at the end; Confirm or a click runs it.
+bool ActionRow(const char* label, const char* button, const char* help = nullptr) {
+    return MenuRow(label, RowKind::Action, button, -1.0f, false, help).pressed;
 }
 
-// Picture controls (SpartanGraphics::Picture*): gamma is kept in hundredths but shown and typed
-// (Ctrl+click) as 2.20, so the slider works on the plain value and rounds back to hundredths.
+// Gamma is kept in hundredths and shown as 2.20, stepped by 0.05.
 void PictureGammaRow(std::atomic<int>& value, const char* help) {
     namespace G = SpartanGraphics;
-    Row("Gamma");
-    float v = value / 100.0f;
-    // A typed "nan" passes ImGui's clamp, so a value that is not finite keeps the current setting.
-    if (ImGui::SliderFloat("##value", &v, G::PictureGammaMin / 100.0f, G::PictureGammaMax / 100.0f, "%.2f",
-                           ImGuiSliderFlags_AlwaysClamp) &&
-        std::isfinite(v)) {
-        // AlwaysClamp keeps a finite v within 1.80 to 2.80, so the rounding below cannot overflow.
-        Store(value, std::clamp(int(std::lround(v * 100.0f)), G::PictureGammaMin, G::PictureGammaMax), true);
+    const int v = value;
+    char text[16];
+    std::snprintf(text, sizeof(text), "%.2f", v / 100.0f);
+    const RowInput in = MenuRow("Gamma", RowKind::Value, text,
+                                float(v - G::PictureGammaMin) / float(G::PictureGammaMax - G::PictureGammaMin), false, help);
+    if (in.drag >= 0.0f || in.step) {
+        const int next = in.drag >= 0.0f ? DraggedTo(in.drag, G::PictureGammaMin, G::PictureGammaMax, 5)
+                                         : std::clamp(v + in.step * 5, G::PictureGammaMin, G::PictureGammaMax);
+        Store(value, next, next != v);
     }
-    Help(help);
-    ImGui::PopID();
+}
+
+// Rows over plain values (the trophy options, the overlay items): true when the value changed.
+bool ToggleRow(const char* label, bool& value, const char* help = nullptr) {
+    const RowInput in = MenuRow(label, RowKind::Toggle, nullptr, -1.0f, value, help);
+    if (in.set < 0 || (in.set == 1) == value) return false;
+    value = in.set == 1;
+    return true;
+}
+
+bool IndexRow(const char* label, int& index, const char* const* labels, int count, const char* help = nullptr) {
+    const int current = std::clamp(index, 0, std::max(count - 1, 0));
+    const RowInput in = MenuRow(label, RowKind::Value, count ? labels[current] : "", -1.0f, false, help);
+    if (!in.step || !count) return false;
+    const int next = Stepped(current, in.step, count);
+    if (next == current) return false;
+    index = next;
+    return true;
+}
+
+bool FloatRow(const char* label, float& value, float lo, float hi, float step, const char* text, const char* help = nullptr) {
+    const RowInput in = MenuRow(label, RowKind::Value, text, hi > lo ? (value - lo) / (hi - lo) : 0.0f, false, help);
+    if (in.drag < 0.0f && !in.step) return false;
+    const float next = in.drag >= 0.0f ? std::clamp(lo + std::round(in.drag * (hi - lo) / step) * step, lo, hi)
+                                       : std::clamp(value + in.step * step, lo, hi);
+    if (next == value) return false;
+    value = next;
+    return true;
 }
 
 void PictureRows(SpartanSettings::Values& s) {
     namespace G = SpartanGraphics;
     SliderRow("Brightness", s.picture_brightness, G::PictureBrightnessMin, G::PictureBrightnessMax, "%d",
               "Raises or lowers the black level, like a TV's Brightness; white stays white. 0 is the game as "
-              "made. Use the game's own Brightness first. Seen when this menu closes, or at once with Pause game off.");
+              "made. Use the game's own Brightness first. Seen when this menu closes, or at once with Keep the game running on.");
     SliderRow("Contrast", s.picture_contrast, G::PictureContrastMin, G::PictureContrastMax, "%d%%",
               "Spreads or narrows the tones around mid grey. 100% is the game as made. Seen when this menu "
-              "closes, or at once with Pause game off.");
+              "closes, or at once with Keep the game running on.");
     // Native HDR draws from the unclipped float scene, where the SDR picture controls do not act.
     ImGui::BeginDisabled(s.hdr_native_active.load());
     SliderRow("Saturation", s.picture_saturation, G::PictureSaturationMin, G::PictureSaturationMax, "%d%%",
               s.hdr_native_active.load()
-                  ? "Not used in native HDR: use the colour grading settings on the HDR page."
+                  ? "Not used in native HDR: use the colour grading settings under HDR output."
                   : "Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen when this "
-                    "menu closes, or at once with Pause game off.");
+                    "menu closes, or at once with Keep the game running on.");
     ImGui::EndDisabled();
     PictureGammaRow(s.picture_gamma,
                     "The display gamma the picture is shaped for: 2.20 is a PC monitor and the game as made, 2.40 "
                     "the TVs the game was made for (darker mid tones). Seen when this menu closes, or at once "
-                    "with Pause game off.");
+                    "with Keep the game running on.");
 }
 
 // Brightness 0, contrast 100%, saturation 100% and gamma 2.20 again; greyed out while they already are.
@@ -445,14 +669,13 @@ void PictureResetButton(SpartanSettings::Values& s) {
     const bool neutral = G::PictureNeutral(s.picture_brightness, s.picture_contrast, s.picture_gamma,
                                          s.picture_saturation);
     if (neutral) ImGui::BeginDisabled();
-    if (Button("Picture as made")) {
+    if (ActionRow("Picture as made", "Restore", "Brightness 0, contrast 100%, saturation 100% and gamma 2.20: the picture exactly as the game draws it.")) {
         Store(s.picture_brightness, G::PictureBrightnessNeutral, true);
         Store(s.picture_contrast, G::PictureContrastNeutral, true);
         Store(s.picture_gamma, G::PictureGammaNeutral, true);
         Store(s.picture_saturation, G::PictureSaturationNeutral, true);
     }
     if (neutral) ImGui::EndDisabled();
-    Help("Brightness 0, contrast 100%, saturation 100% and gamma 2.20: the picture exactly as the game draws it.");
 }
 
 const char* UpscalerLabel(int upscaler) {
@@ -477,15 +700,22 @@ std::string OverlayText() {
     if ((items & (P::Gpu | P::Cpu | P::Ram | P::Vram)) && overlay_instance) {
         P::Start(*overlay_instance);
     }
-    P::Sample sample = P::Latest();
-    sample.fps = frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f;
-    sample.frame_ms = frame_ms_avg;
+    static P::Sample sample; // imgui_mutex held
+    if (const float frame_ms = overlay_frames.Take(s.overlay_interval); frame_ms > 0.0f) {
+        sample = P::Latest();
+        sample.fps = 1000.0f / frame_ms;
+        sample.frame_ms = frame_ms;
+        sample.game_fps = s.frame_generation != 0 ? s.fg_game_fps.load() : 0.0f;
+        const SpartanFrameStats::Summary recent = SpartanFrameStats::Recent();
+        sample.low1_fps = recent.low1_fps;
+        sample.low01_fps = recent.low01_fps;
+        sample.cpu_name = P::ShortCpuName(SpartanSystemInfo::Get().cpu);
+    }
     sample.upscaler = UpscalerLabel(s.upscaler);
-    sample.game_fps = s.frame_generation != 0 ? s.fg_game_fps.load() : 0.0f;
-    const SpartanFrameStats::Summary recent = SpartanFrameStats::Recent();
-    sample.low1_fps = recent.low1_fps;
-    sample.low01_fps = recent.low01_fps;
-    sample.cpu_name = SpartanSystemInfo::Get().cpu;
+    const auto renderer = SpartanRenderer::state.load(std::memory_order_relaxed);
+    sample.renderer = renderer == SpartanRenderer::State::Unknown  ? nullptr
+                      : renderer == SpartanRenderer::State::Native ? "Native"
+                                                                   : "Emulated";
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -495,6 +725,11 @@ SpartanSystemInfo::Info LiveSystemInfo() {
     SpartanSystemInfo::Info info = SpartanSystemInfo::Get();
     const char* upscaler = UpscalerLabel(SpartanSettings::Get().upscaler);
     info.upscaler = *upscaler ? upscaler : "off";
+    using SpartanRenderer::State;
+    if (const State state = SpartanRenderer::state.load(std::memory_order_relaxed); state != State::Unknown) {
+        info.renderer = state == State::Native ? "Native" : "Emulated";
+        info.renderer_note = state == State::Emulated && SpartanRenderer::Wanted() ? SpartanRenderer::Refusal() : "";
+    }
     return info;
 }
 
@@ -536,149 +771,216 @@ constexpr const char* kCheatNames[] = {"Infinite health", "Infinite magic", "Inf
                                        "Infinite Double Jumps", "Automatic QTE"};
 static_assert(std::size(kCheatNames) == SPARTAN_CHEAT_COUNT + 1);
 
-void GameTab() {
+void HealthSample(); // with the bars and numbers, below
+// The bars and the damage numbers, with a sample of what is chosen.
+void HealthRows(SpartanSettings::Values& s) {
+    Separator("Health bars and damage");
+    if (!BeginRows("##health")) return;
+    ImGui::BeginDisabled(!s.actor_watch_supported.load());
+    CheckRow("Enemy health bar", s.enemy_health_bar,
+             s.actor_watch_supported.load() ? "Health of the enemies: over each one, or at the top for the last one hit." : Unsupported);
+    ImGui::BeginDisabled(!s.enemy_health_bar);
+    static const char* const places[] = {"Top of the screen", "Over the enemies"};
+    ChoiceRow("Bar position", s.enemy_bar_place, places, nullptr, 2, s.enemy_bars_supported.load() ? nullptr : Unsupported);
+    ImGui::BeginDisabled(s.enemy_bar_place != SpartanSettings::BarOver);
+    static const char* const times[] = {"Always", "After a hit", "Locked enemy", "Bosses only"};
+    ChoiceRow("Show the bars", s.enemy_bar_when, times, nullptr, 4,
+              "Which enemies get a bar. Locked enemy: the one held by the target lock of the Over The Shoulder camera.");
+    static const char* const distances[] = {"Near", "Medium", "Far", "No limit"};
+    ChoiceRow("Bar distance", s.enemy_bar_distance, distances, nullptr, 4);
+    static const char* const styles[] = {"Classic", "Slim", "Notched"};
+    ChoiceRow("Bar style", s.enemy_bar_style, styles, nullptr, 3);
+    ImGui::EndDisabled();
+    static const char* const values[] = {"Nothing", "Numbers", "Percent"};
+    ChoiceRow("Health in the bar", s.enemy_bar_value, values, nullptr, 3);
+    ImGui::BeginDisabled(s.enemy_bar_place != SpartanSettings::BarOver);
+    CheckRow("Enemy names", s.enemy_names, "The name over the bar, in the game's own words when it has them. An enemy the port does not know has none.");
+    ImGui::EndDisabled();
+    static const char* const colours[] = {"Red", "Gold", "Bronze", "Silver", "Platinum"};
+    ChoiceRow("Bar colour", s.enemy_bar_colour, colours, nullptr, 5);
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!s.enemy_bars_supported.load());
+    CheckRow("Boss health bar", s.boss_health_bar,
+             s.enemy_bars_supported.load() ? "A large bar at the bottom while a boss is in the fight, in place of the small one." : Unsupported);
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!s.damage_numbers_supported.load());
+    static const char* const numbers[] = {"Off", "Numbers", "Numbers and combo"};
+    ChoiceRow("Damage numbers", s.damage_numbers, numbers, nullptr, 3,
+              s.damage_numbers_supported.load()
+                  ? "The health each weapon hit of Kratos takes jumps out of the enemy. With the combo, the total so far "
+                    "stays on screen while the game counts hits."
+                  : Unsupported);
+    ImGui::EndDisabled();
+    SliderRow("Size of bars and numbers", s.enemy_bar_scale, 50, 200, "%d%%", nullptr, 10);
+    SliderRow("Opacity of bars and numbers", s.enemy_bar_opacity, 20, 100, "%d%%", nullptr, 5);
+    ImGui::EndTable();
+    HealthSample();
+}
+
+void GameTab(int part) {
     auto& s = SpartanSettings::Get();
-    if (BeginRows("##language")) {
-        LanguageRow();
-        CheckRow("Pause the game", s.pause_game, "The game stops while this menu or the trophy list is open.");
-        ImGui::EndTable();
-    }
-    Separator("Cheats");
-    if (BeginRows("##cheats")) {
-        static const char* const helps[] = {
-            "Health stays full. Only Kratos is protected. Turning it off does not undo past refills.",
-            "Magic stays full.", "The item meter (bow, Helios' head, boots) stays full.",
-            "Rage of Sparta stays full.", "Red orbs stay at the maximum.",
-            "Enable before opening New Game. Does not change an existing save difficulty.",
-            "Repeat air jumps without landing. Turn off for normal movement."};
-        for (unsigned cheat = 0; cheat < SPARTAN_CHEAT_COUNT; ++cheat) {
-            const bool available = (s.cheats_supported.load() & (1u << cheat)) != 0;
-            ImGui::BeginDisabled(!available);
-            CheckRow(kCheatNames[cheat], s.cheats[cheat], available ? helps[cheat] : Unsupported);
-            ImGui::EndDisabled();
-        }
-        ImGui::BeginDisabled(!s.qte_supported.load());
-        CheckRow(kCheatNames[SPARTAN_CHEAT_COUNT], s.auto_qte,
-                 s.qte_supported.load() ? "Quick-time prompts answer themselves: single presses, repeated "
-                                          "presses, holds and stick rotations."
-                                        : Unsupported);
-        ImGui::EndDisabled();
-        ImGui::EndTable();
-    }
-
-    Separator("Controller");
-    if (BeginRows("##controller")) {
-        SliderRow("Vibration", s.vibration, 0, 100, "%d%%",
-                  "Strength of the controller's vibration. 0% turns it off.");
-        SliderRow("Light bar brightness", s.light_bar_brightness, 0, 100, "%d%%",
-                  "Brightness of the controller's light bar (DualShock 4 and DualSense). 0% turns it off.");
-        static const char* const confirm_styles[] = {"Cross confirms, Circle cancels", "Circle confirms, Cross cancels"};
-        ChoiceRow("Menu confirm button", s.menu_confirm_swap, confirm_styles, nullptr, 2,
-                  "Which controller button confirms choices in save/load lists and confirmation dialogs.");
-        SliderRow("Mouse prompt distance", s.mouse_prompt_distance, 16, 200, "%d px",
-                  "With Joystick prompts on Adaptive mouse: how far the mouse moves for one step of a rotation.");
-        static const char* const aim_styles[] = {"Relative", "Absolute"};
-        ChoiceRow("Right stick style", s.mouse_aim_style, aim_styles, nullptr, 2,
-                  "L2 aim with the mouse (Head of Helios, Bow of Apollo). Relative: the stick follows the "
-                  "movement and goes back to neutral when the mouse stops. Absolute: the stick points from "
-                  "where the mouse was when L2 was pressed to where it is.");
-        SliderRow("Right stick sensitivity", s.mouse_aim_sensitivity, 10, 200, "%d%%",
-                  "L2 aim with the mouse: lower needs more mouse movement for the same stick, higher less.");
-        CheckRow("Keep mouse in window", s.mouse_lock,
-                 "While you play, the mouse stays in the game window; this menu and other windows get it back.");
-        ImGui::BeginDisabled(!s.free_camera_supported.load());
-        CheckRow("Free camera (experimental)", s.free_camera,
-                 s.free_camera_supported.load()
-                     ? "The right stick or the mouse turns the camera around Kratos (L1 + right stick evades). In "
-                       "play, G on the keyboard or a tap of R3 switches it off and on (the game's camera, for "
-                       "boss fights); QTEs and cuts go back to the game's camera."
-                     : Unsupported);
-        ImGui::EndDisabled();
-        ImGui::EndTable();
-    }
-
-    if (DualSenseConnected()) {
-        Separator("DualSense");
-        if (BeginRows("##dualsense")) {
-            CheckRow("Speaker", s.dualsense_speaker,
-                     "The sounds the game makes for the controller's speaker play on the DualSense's own speaker "
-                     "(USB only; a headset in the controller's jack gets them instead). Takes effect at the next start.");
-            ImGui::BeginDisabled(!s.dualsense_speaker.load());
-            SliderRow("Speaker gain", s.dualsense_speaker_gain, 0, 7, "%d",
-                      "The DualSense speaker's own level, which the Windows volume does not reach. The controller beeps "
-                      "at the new level when it changes.");
-            ImGui::EndDisabled();
-            CheckRow("Trigger click", s.dualsense_triggers,
-                     "R2 gets a wall that gives way near the end of its travel.");
-            CheckRow("Hit flash", s.dualsense_hitflash,
-                     "The light bar flashes red when Kratos loses health.");
-            CheckRow("QTE light bar", s.dualsense_qte,
-                     "While a QTE prompt is up, the light bar blinks in the colour of its button, with a short "
-                     "rumble at each new prompt.");
-            CheckRow("Motion sensors", s.dualsense_motion,
-                     "The controller's gyro and accelerometer are passed to the game.");
-            CheckRow("Gyro aim", s.dualsense_gyroaim,
-                     "While L2 is held, turning and tilting the controller moves the view. Includes Motion sensors.");
+    if (part == 3) {
+        if (BeginRows("##language")) {
+            LanguageRow();
             ImGui::EndTable();
         }
     }
-
-    Separator("Audio");
-    if (BeginRows("##audio")) {
-        SliderRow("Volume", s.master_volume, SpartanSettings::MasterVolumeMin, SpartanSettings::MasterVolumeMax, "%d%%",
-                  "Master volume of the game's audio. 100% is the game's own mix; more is louder, with a soft "
-                  "limiter so loud scenes do not clip.");
-        static const char* const speakers[] = {"Automatic", "Stereo", "5.1 surround", "7.1 surround"};
-        ChoiceRow("Speakers", s.audio_channels, speakers, nullptr, SpartanSettings::AudioChannelsCount,
-                  "Layout the game's 7.1 mix is sent in. Automatic follows your sound device: stereo, 5.1 or 7.1. "
-                  "Applies from the next start.");
-        ImGui::EndTable();
-    }
-
-    Separator("Multipliers");
-    if (Button("Reset all to 1x")) {
-        for (auto* m : {&s.red_orb_multiplier, &s.green_orb_multiplier, &s.blue_orb_multiplier,
-                        &s.gold_orb_multiplier, &s.damage_dealt, &s.damage_taken}) {
-            *m = 1.0f;
+    if (part == 6) {
+        if (BeginRows("##cheats")) {
+            static const char* const helps[] = {
+                "Health stays full. Only Kratos is protected. Turning it off does not undo past refills.",
+                "Magic stays full.", "The item meter (bow, Helios' head, boots) stays full.",
+                "Rage of Sparta stays full.", "Red orbs stay at the maximum.",
+                "Enable before opening New Game. Does not change an existing save difficulty.",
+                "Repeat air jumps without landing. Turn off for normal movement."};
+            for (unsigned cheat = 0; cheat < SPARTAN_CHEAT_COUNT; ++cheat) {
+                const bool available = (s.cheats_supported.load() & (1u << cheat)) != 0;
+                ImGui::BeginDisabled(!available);
+                CheckRow(kCheatNames[cheat], s.cheats[cheat], available ? helps[cheat] : Unsupported);
+                ImGui::EndDisabled();
+            }
+            ImGui::BeginDisabled(!s.qte_supported.load());
+            CheckRow(kCheatNames[SPARTAN_CHEAT_COUNT], s.auto_qte,
+                     s.qte_supported.load() ? "Quick-time prompts answer themselves: single presses, repeated "
+                                              "presses, holds and stick rotations."
+                                            : Unsupported);
+            ImGui::EndDisabled();
+            ImGui::EndTable();
         }
-        dirty = true;
-    }
-    Help("Every multiplier back to 1x (the game's normal values).");
-    if (BeginRows("##multipliers")) {
-        const bool max_orbs = (s.cheats_supported.load() & (1u << 4)) && s.cheats[4].load();
-        ImGui::BeginDisabled(!s.red_orbs_supported.load() || max_orbs);
-        MultiplierRow("Red orbs", s.red_orb_multiplier,
-                      !s.red_orbs_supported.load() ? Unsupported
-                      : max_orbs ? "Turn off Max red orbs to use the multiplier."
-                                 : "Red orbs gained. Orbs you have and prices stay the same.");
-        ImGui::EndDisabled();
-        ImGui::BeginDisabled(!s.orb_pickup_supported.load());
-        const char* pickup = s.orb_pickup_supported.load() ? nullptr : Unsupported;
-        MultiplierRow("Green orbs (health)", s.green_orb_multiplier,
-                      pickup ? pickup : "Health from each green orb. The bar stays within its maximum.");
-        MultiplierRow("Blue orbs (magic)", s.blue_orb_multiplier,
-                      pickup ? pickup : "Magic from each blue orb. The bar stays within its maximum.");
-        MultiplierRow("Gold orbs (Rage of Sparta)", s.gold_orb_multiplier,
-                      pickup ? pickup : "Rage of Sparta from each gold orb. The bar stays within its maximum.");
-        ImGui::EndDisabled();
-        ImGui::BeginDisabled(!s.damage_supported.load());
-        const char* damage = s.damage_supported.load() ? nullptr : Unsupported;
-        MultiplierRow("Damage dealt", s.damage_dealt, damage ? damage : "Damage Kratos does to enemies.");
-        MultiplierRow("Damage taken", s.damage_taken, damage ? damage : "Damage Kratos takes.");
-        ImGui::EndDisabled();
-        ImGui::EndTable();
-    }
 
-    Separator("HUD");
-    if (BeginRows("##hud")) {
-        CheckRow("Hide HUD (F7)", s.hud_hidden,
-                 "Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a "
-                 "menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.");
-        ImGui::BeginDisabled(!s.actor_watch_supported.load());
-        CheckRow("Enemy health bar", s.enemy_health_bar,
-                 s.actor_watch_supported.load() ? "A bar at the top for the last enemy hit." : Unsupported);
-        ImGui::EndDisabled();
-        ImGui::EndTable();
+    }
+    if (part == 4) {
+        Separator("Controller");
+        if (BeginRows("##controller")) {
+            static const char* const glyph_labels[] = {"PlayStation", "Xbox", "Nintendo", "Keyboard", "Automatic"};
+            ChoiceRow("Button icons", s.glyph_style, glyph_labels, nullptr, 5,
+                      "The button icons the game shows. Automatic follows the last device used. Applied on restart.");
+            SliderRow("Vibration", s.vibration, 0, 100, "%d%%",
+                      "Strength of the controller's vibration. 0% turns it off.");
+            SliderRow("Light bar brightness", s.light_bar_brightness, 0, 100, "%d%%",
+                      "Brightness of the controller's light bar (DualShock 4 and DualSense). 0% turns it off.");
+            static const char* const confirm_styles[] = {"Cross confirms, Circle cancels", "Circle confirms, Cross cancels"};
+            ChoiceRow("Menu confirm button", s.menu_confirm_swap, confirm_styles, nullptr, 2,
+                      "Which controller button confirms choices in save/load lists and confirmation dialogs.");
+            SliderRow("Mouse prompt distance", s.mouse_prompt_distance, 16, 200, "%d px",
+                      "With Joystick prompts on Adaptive mouse: how far the mouse moves for one step of a rotation.");
+            static const char* const aim_styles[] = {"Relative", "Absolute"};
+            ChoiceRow("Right stick style", s.mouse_aim_style, aim_styles, nullptr, 2,
+                      "L2 aim with the mouse (Head of Helios, Bow of Apollo). Relative: the stick follows the "
+                      "movement and goes back to neutral when the mouse stops. Absolute: the stick points from "
+                      "where the mouse was when L2 was pressed to where it is.");
+            SliderRow("Right stick sensitivity", s.mouse_aim_sensitivity, 10, 200, "%d%%",
+                      "L2 aim with the mouse: lower needs more mouse movement for the same stick, higher less.");
+            CheckRow("Keep mouse in window", s.mouse_lock,
+                     "While you play, the mouse stays in the game window; this menu and other windows get it back.");
+            ImGui::BeginDisabled(!s.free_camera_supported.load());
+            CheckRow("Free camera", s.free_camera,
+                     s.free_camera_supported.load()
+                         ? "The right stick or the mouse turns the camera around Kratos (L1 + right stick evades). In "
+                           "play, G on the keyboard or a tap of L3 switches it off and on (the game's camera, for "
+                           "boss fights); QTEs and cuts go back to the game's camera."
+                         : Unsupported);
+            CheckRow("Over The Shoulder camera", s.shoulder_camera,
+                     s.free_camera_supported.load()
+                         ? "The camera stays close behind Kratos, over his shoulder, and the right stick or the mouse "
+                           "turns it freely. G or a tap of L3 switches it off and on; QTEs, cutscenes and the largest "
+                           "fights use the game's camera."
+                         : Unsupported);
+            CheckRow("Target lock", s.target_lock,
+                     s.free_camera_supported.load()
+                         ? "With the Over The Shoulder camera, T or a tap of R3 keeps the camera on an enemy; the right stick or "
+                           "the mouse goes to the next one at that side."
+                         : Unsupported);
+            ImGui::EndDisabled();
+            ImGui::EndTable();
+        }
+
+        if (DualSenseConnected()) {
+            Separator("DualSense");
+            if (BeginRows("##dualsense")) {
+                CheckRow("Speaker", s.dualsense_speaker,
+                         "The sounds the game makes for the controller's speaker play on the DualSense's own speaker "
+                         "(USB only; a headset in the controller's jack gets them instead). Takes effect at the next start.");
+                ImGui::BeginDisabled(!s.dualsense_speaker.load());
+                SliderRow("Speaker gain", s.dualsense_speaker_gain, 0, 7, "%d",
+                          "The DualSense speaker's own level, which the Windows volume does not reach. The controller beeps "
+                          "at the new level when it changes.");
+                ImGui::EndDisabled();
+                CheckRow("Trigger click", s.dualsense_triggers,
+                         "R2 gets a wall that gives way near the end of its travel.");
+                CheckRow("Hit flash", s.dualsense_hitflash,
+                         "The light bar flashes red when Kratos loses health.");
+                CheckRow("QTE light bar", s.dualsense_qte,
+                         "While a QTE prompt is up, the light bar blinks in the colour of its button, with a short "
+                         "rumble at each new prompt.");
+                CheckRow("Motion sensors", s.dualsense_motion,
+                         "The controller's gyro and accelerometer are passed to the game.");
+                CheckRow("Gyro aim", s.dualsense_gyroaim,
+                         "While L2 is held, turning and tilting the controller moves the view. Includes Motion sensors.");
+                ImGui::EndTable();
+            }
+        }
+
+    }
+    if (part == 5) {
+        Separator("Audio");
+        if (BeginRows("##audio")) {
+            SliderRow("Volume", s.master_volume, SpartanSettings::MasterVolumeMin, SpartanSettings::MasterVolumeMax, "%d%%",
+                      "Master volume of the game's audio. 100% is the game's own mix; more is louder, with a soft "
+                      "limiter so loud scenes do not clip.");
+            static const char* const speakers[] = {"Automatic", "Stereo", "5.1 surround", "7.1 surround"};
+            ChoiceRow("Speakers", s.audio_channels, speakers, nullptr, SpartanSettings::AudioChannelsCount,
+                      "Layout the game's 7.1 mix is sent in. Automatic follows your sound device: stereo, 5.1 or 7.1. "
+                      "Applies from the next start.");
+            ImGui::EndTable();
+        }
+
+    }
+    if (part == 6) {
+        Separator("Multipliers");
+        if (ActionRow("Reset all to 1x", "Reset", "Every multiplier back to 1x (the game's normal values).")) {
+            for (auto* m : {&s.red_orb_multiplier, &s.green_orb_multiplier, &s.blue_orb_multiplier,
+                            &s.gold_orb_multiplier, &s.damage_dealt, &s.damage_taken}) {
+                *m = 1.0f;
+            }
+            dirty = true;
+        }
+        if (BeginRows("##multipliers")) {
+            const bool max_orbs = (s.cheats_supported.load() & (1u << 4)) && s.cheats[4].load();
+            ImGui::BeginDisabled(!s.red_orbs_supported.load() || max_orbs);
+            MultiplierRow("Red orbs", s.red_orb_multiplier,
+                          !s.red_orbs_supported.load() ? Unsupported
+                          : max_orbs ? "Turn off Max red orbs to use the multiplier."
+                                     : "Red orbs gained. Orbs you have and prices stay the same.");
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!s.orb_pickup_supported.load());
+            const char* pickup = s.orb_pickup_supported.load() ? nullptr : Unsupported;
+            MultiplierRow("Green orbs (health)", s.green_orb_multiplier,
+                          pickup ? pickup : "Health from each green orb. The bar stays within its maximum.");
+            MultiplierRow("Blue orbs (magic)", s.blue_orb_multiplier,
+                          pickup ? pickup : "Magic from each blue orb. The bar stays within its maximum.");
+            MultiplierRow("Gold orbs (Rage of Sparta)", s.gold_orb_multiplier,
+                          pickup ? pickup : "Rage of Sparta from each gold orb. The bar stays within its maximum.");
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!s.damage_supported.load());
+            const char* damage = s.damage_supported.load() ? nullptr : Unsupported;
+            MultiplierRow("Damage dealt", s.damage_dealt, damage ? damage : "Damage Kratos does to enemies.");
+            MultiplierRow("Damage taken", s.damage_taken, damage ? damage : "Damage Kratos takes.");
+            ImGui::EndDisabled();
+            ImGui::EndTable();
+        }
+
+    }
+    if (part == 3) {
+        Separator("HUD");
+        if (BeginRows("##hud")) {
+            CheckRow("Hide HUD (F7)", s.hud_hidden,
+                     "Hides the game's HUD while you play, for screenshots and video. Comes back by itself while a "
+                     "menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept for the next start.");
+            ImGui::EndTable();
+        }
+        HealthRows(s);
     }
 }
 
@@ -686,31 +988,23 @@ void GameTab() {
 // format and tooltip, as RenoDX's own menus show it.
 void HdrSettingRow(SpartanHdrSettings::Values& values, SpartanHdrSettings::Id id) {
     const auto& setting = SpartanHdrSettings::Settings[id];
-    Row(setting.label);
+    const char* help = setting.tooltip[0] ? setting.tooltip : nullptr;
     if (setting.IsChoice()) {
         const int count = setting.ChoiceCount();
-        const int current = std::clamp(int(std::lround(values[id])), 0, count - 1);
-        if (ImGui::BeginCombo("##value", Tr(setting.labels[current]))) {
-            for (int i = 0; i < count; ++i) {
-                if (ImGui::Selectable(Tr(setting.labels[i]), i == current)) {
-                    values.value[id] = float(i);
-                    dirty = true;
-                }
-            }
-            ImGui::EndCombo();
+        int current = std::clamp(int(std::lround(values[id])), 0, count - 1);
+        if (IndexRow(setting.label, current, setting.labels.data(), count, help)) {
+            values.value[id] = float(current);
+            dirty = true;
         }
     } else {
         float v = values[id];
-        // A typed "nan" passes ImGui's clamp, so a value that is not finite keeps the current setting.
-        if (ImGui::SliderFloat("##value", &v, setting.min, setting.max, setting.format,
-                               ImGuiSliderFlags_AlwaysClamp) &&
-            std::isfinite(v)) {
+        char text[48];
+        std::snprintf(text, sizeof(text), setting.format, v);
+        if (FloatRow(setting.label, v, setting.min, setting.max, (setting.max - setting.min) / 50.0f, text, help)) {
             values.value[id] = SpartanHdrSettings::Clamp(setting, v);
             dirty = true;
         }
     }
-    Help(setting.tooltip[0] ? setting.tooltip : nullptr);
-    ImGui::PopID();
 }
 
 // spartanport: everything HDR on one page (docs/HDR.md): the output, its brightness, and native HDR's
@@ -737,12 +1031,12 @@ void HdrTab() {
         ImGui::BeginDisabled(s.hdr_auto && s.hdr_peak_known);
         SliderRow("HDR peak brightness", s.hdr_peak, G::HdrPeakMin, G::HdrPeakMax, "%d nits",
                   "Set it to your display's peak brightness, so the brightest parts keep their detail. "
-                  "Seen when this menu closes, or at once with Pause game off.");
+                  "Seen when this menu closes, or at once with Keep the game running on.");
         ImGui::EndDisabled();
         ImGui::BeginDisabled(s.hdr_auto && s.hdr_paper_white_known);
         SliderRow("HDR brightness", s.hdr_paper_white, G::HdrPaperWhiteMin, G::HdrPaperWhiteMax, "%d nits",
                   "Where the game's white is shown, in nits: higher is brighter. 200 suits most rooms. "
-                  "Seen when this menu closes, or at once with Pause game off.");
+                  "Seen when this menu closes, or at once with Keep the game running on.");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::EndTable();
@@ -752,7 +1046,7 @@ void HdrTab() {
         const Off off = SpartanHdr::TargetsOffReason();
         if (off == Off::Upscaler) {
             DisabledText("Native HDR: highlights are limited to white while an upscaler runs. For full HDR set "
-                         "Upscaler to Off (Image page).");
+                         "Upscaler to Off (Graphics tab).");
         } else if (off == Off::ReducedScene) {
             DisabledText("Native HDR: highlights are limited to white below the native render resolution.");
         }
@@ -782,36 +1076,55 @@ void HdrTab() {
         }
         ImGui::PopID();
     }
-    if (Button("Reset")) {
+    if (ActionRow("HDR defaults", "Reset", "Every HDR setting back to its default, except HDR brightness and peak brightness.")) {
         // As RenoDX's reset: brightness and peak stay the player's (they are on their own sliders above).
         s.hdr_values.Reset();
         dirty = true;
     }
-    Help("Every setting on this page back to its default, except HDR brightness and peak brightness.");
 }
 
-void ImageTab() {
+void ImageTab(int part) {
     namespace G = SpartanGraphics;
     auto& s = SpartanSettings::Get();
-    Separator("Display");
-    if (BeginRows("##display")) {
-        ChoiceRow("Display mode", s.display_mode, G::DisplayModeNames.data(), nullptr, G::DisplayModeCount,
-                  "Windowed, borderless window or exclusive fullscreen.");
-        CheckRow("VSync", s.vsync, "Waits for the monitor: no tearing, a little more input delay.");
-        ImGui::EndTable();
+    if (part == 0) {
+        if (BeginRows("##display")) {
+            ChoiceRow("Display mode", s.display_mode, G::DisplayModeNames.data(), nullptr, G::DisplayModeCount,
+                      "Windowed, borderless window or exclusive fullscreen.");
+            CheckRow("VSync", s.vsync, "Waits for the monitor: no tearing, a little more input delay.");
+            // Monitor: automatic, then each screen SDL found (applied on restart).
+            std::vector<int> monitors{-1};
+            monitors.insert(monitors.end(), s.monitors.begin(), s.monitors.end());
+            std::vector<std::string> monitor_names{Tr("Automatic")};
+            for (std::size_t i = 1; i < monitors.size(); ++i) monitor_names.push_back(std::string(Tr("Monitor")) + " " + std::to_string(i));
+            std::vector<const char*> monitor_labels;
+            for (const auto& name : monitor_names) monitor_labels.push_back(name.c_str());
+            ChoiceRow("Monitor", s.monitor, monitor_labels.data(), monitors.data(), int(monitors.size()),
+                      "The screen the game opens on. Applied on restart.");
+            // Aspect ratio: moves the render resolution to the nearest size of that shape (applied on restart).
+            const std::vector<std::string> names = G::ResolutionNames();
+            const int resolution = std::clamp(s.render_resolution.load(), 0, int(names.size()) - 1);
+            std::vector<std::string> aspects;
+            for (const auto& name : names) {
+                const std::string a = G::AspectLabel(name);
+                if (std::find(aspects.begin(), aspects.end(), a) == aspects.end()) aspects.push_back(a);
+            }
+            std::vector<const char*> aspect_labels;
+            for (const auto& a : aspects) aspect_labels.push_back(a.c_str());
+            int aspect = int(std::find(aspects.begin(), aspects.end(), G::AspectLabel(names[resolution])) - aspects.begin());
+            if (IndexRow("Aspect ratio", aspect, aspect_labels.data(), int(aspect_labels.size()),
+                         "The shape of the picture: picks the render resolution of that shape nearest to the one "
+                         "chosen now. Applied on restart.")) {
+                Store(s.render_resolution, G::NearestOfAspect(names, resolution, aspects[aspect]), true);
+            }
+            ImGui::EndTable();
+        }
+        Separator("Picture");
+        if (BeginRows("##picture")) {
+            PictureRows(s);
+            ImGui::EndTable();
+        }
+        PictureResetButton(s);
     }
-    Separator("Picture");
-    if (BeginRows("##picture")) {
-        PictureRows(s);
-        ImGui::EndTable();
-    }
-    PictureResetButton(s);
-    // HDR output's paper white and peak: greyed out unless the picture is being shown in HDR10. With
-    // Match Windows HDR settings the presenter put the display's values into the sliders at start;
-    // each slider is greyed out while it is on and Windows reported its value, and turning it off
-    // starts from them.
-    Separator("HDR");
-    DisabledText("HDR output and its settings are on the HDR page.");
     const int iw = s.image_width, ih = s.image_height, ww = s.window_width, wh = s.window_height;
     const bool downscaling = iw > ww || ih > wh;
     // With an upscaler the switch also controls the upscaler's own sharpening, so it stays usable; the
@@ -821,195 +1134,229 @@ void ImageTab() {
     const bool own_sharpening = SpartanSettings::OwnSharpening(s.upscaler);
     const bool rcas_host_blocked = s.rcas && !s.rcas_applied;
     const bool rcas_blocked = rcas_host_blocked && !own_sharpening;
-    if (SpartanSettings::IsTaa(s.upscaler)) {
-        DisabledText(s.temporal_applied ? "Temporal anti-aliasing is running."
-                                        : "Temporal anti-aliasing is selected but not running (see last_run.log).");
-    }
-    Separator("Anti-aliasing");
-    if (BeginRows("##anti_aliasing")) {
-        ChoiceRow("Anti-aliasing", s.anti_aliasing, G::AntiAliasingNames.data(), nullptr, G::AntiAliasingCount,
-                  "Smooths jagged edges. FXAA is cheap and a little soft; SMAA keeps the picture sharper and "
-                  "costs a bit more. Both also touch the HUD slightly.");
-        ImGui::EndTable();
-    }
-    if (s.anti_aliasing != G::AaOff && !s.aa_applied) {
-        DisabledText("Anti-aliasing is not active: this graphics card could not set it up.");
-    }
-    if (SpartanSettings::IsTaa(s.upscaler)) {
-        const bool xess = s.upscaler == SpartanSettings::UpscalerXess;
-        Separator(xess ? "XeSS (God of War III)" : "TAA look (God of War III)");
-        if (xess) {
-            if (BeginRows("##xess_look")) {
-                if (const char* problem = s.xess_problem) InfoRow("XeSS status", problem);
+    if (part == 1) {
+        Separator("Anti-aliasing");
+        if (BeginRows("##anti_aliasing")) {
+            ChoiceRow("Anti-aliasing", s.anti_aliasing, G::AntiAliasingNames.data(), nullptr, G::AntiAliasingCount,
+                      s.anti_aliasing != G::AaOff && !s.aa_applied
+                          ? "Anti-aliasing is not active: this graphics card could not set it up."
+                          : "Smooths jagged edges. FXAA is cheap and a little soft; SMAA keeps the picture sharper and "
+                      "costs a bit more. Both also touch the HUD slightly.");
+            ImGui::EndTable();
+        }
+        Separator("Sharpening");
+        if (BeginRows("##scaling")) {
+            ImGui::BeginDisabled(rcas_blocked);
+            CheckRow("Sharpening (RCAS)", s.rcas,
+                     rcas_blocked && downscaling ? "No effect: the game's image is larger than the window."
+                     : rcas_blocked              ? "No effect: the game's image is smaller than the window."
+                                                 : "Sharpens the final image.");
+            ImGui::EndDisabled();
+            // The strength also sets FSR's own sharpening (not the TAA's: it has its own slider below).
+            const bool strength_usable = s.rcas && (!rcas_host_blocked || s.upscaler == SpartanSettings::UpscalerFsr3Ui);
+            ImGui::BeginDisabled(!strength_usable);
+            SliderRow("Sharpening strength", s.rcas_strength, 0, 100, "%d%%",
+                      "How strong the sharpening is.");
+            ImGui::EndDisabled();
+            ImGui::EndTable();
+        }
+        Separator("Upscaling (applied on restart)");
+        if (BeginRows("##upscaling")) {
+            // The launcher's choices and order (options.rs UPSCALERS, PRESETS); the same values as the
+            // Display menu's rows.
+    #ifdef _WIN32
+            static const char* const upscaler_labels[] = {"Off", "FSR 3.1", "FSR 3.1 (native HUD)", "FSR 4", "FSR 4.1", "TAA", "XeSS"};
+            static const int upscaler_values[] = {SpartanSettings::UpscalerOff, SpartanSettings::UpscalerFsr3,
+                                                  SpartanSettings::UpscalerFsr3Ui, SpartanSettings::UpscalerFsr4,
+                                                  SpartanSettings::UpscalerFsr411,
+                                                  SpartanSettings::UpscalerTaa, SpartanSettings::UpscalerXess};
+    #else
+            static const char* const upscaler_labels[] = {"Off", "FSR 3.1", "FSR 3.1 (native HUD)", "FSR 4", "TAA"};
+            static const int upscaler_values[] = {SpartanSettings::UpscalerOff, SpartanSettings::UpscalerFsr3,
+                                                  SpartanSettings::UpscalerFsr3Ui, SpartanSettings::UpscalerFsr4,
+                                                  SpartanSettings::UpscalerTaa};
+    #endif
+            ChoiceRow("Upscaler", s.upscaler, upscaler_labels, upscaler_values, int(std::size(upscaler_values)),
+                      SpartanSettings::IsFsr4(s.upscaler) && s.fsr4_problem.load()
+                          ? "Unavailable; using FSR 3.1"
+                          : "FSR 3.1 (native HUD) keeps the game at 1920x1080 so the HUD, text and loading screens are "
+                      "not stretched, and has the port's own sharpening. FSR 4.1 needs an AMD Radeon with "
+                      "Adrenalin 26.10.1 or newer.");
+            // Each preset's render size at the chosen Render resolution, before the restart too.
+            // Low to high, so right raises the quality like every other row.
+            static const int preset_values[] = {SpartanSettings::UltraPerformance, SpartanSettings::Performance,
+                                                SpartanSettings::Balanced, SpartanSettings::Quality,
+                                                SpartanSettings::UltraQuality, SpartanSettings::NativeAA};
+            const auto names = G::ResolutionNames();
+            const auto& name = names[std::clamp(s.render_resolution.load(), 0, int(names.size()) - 1)];
+            const auto [ow, oh] = name == "native" ? std::pair{1920, 1080} : G::ResolutionSize(name);
+            static std::string preset_text[std::size(preset_values)];
+            static const char* preset_labels[std::size(preset_values)];
+            for (size_t i = 0; i < std::size(preset_values); ++i) {
+                const auto [w, h] = SpartanSettings::UpscaleRenderSize(preset_values[i], ow, oh);
+                preset_text[i] = std::string(SpartanSettings::PresetName(preset_values[i])) + " (" +
+                                 std::to_string(w) + "x" + std::to_string(h) + ")";
+                preset_labels[i] = preset_text[i].c_str();
+            }
+            ImGui::BeginDisabled(s.upscaler == SpartanSettings::UpscalerOff);
+            // These run at the game's own size (RenderPreset).
+            ImGui::BeginDisabled(SpartanSettings::NeedsLivePath(s.upscaler));
+            ChoiceRow("Quality preset", s.preset, preset_labels, preset_values, int(std::size(preset_values)),
+                      "Share of the Render resolution the game renders at; the upscaler rebuilds the full "
+                      "Render resolution. Lower renders faster.");
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            // AMD FSR frame generation switches live and works from the frame shown, with or without an upscaler.
+            const char* fg_labels[SpartanSettings::FrameGenerationChoiceCount];
+            for (int i = 0; i < SpartanSettings::FrameGenerationChoiceCount; ++i) {
+                fg_labels[i] = SpartanSettings::FrameGenerationChoices[i].label;
+            }
+            const int fg_shown = SpartanSettings::FrameGenerationIndex(s.frame_generation, s.frame_generation_frames);
+            static std::atomic<int> fg_choice;
+            fg_choice = fg_shown;
+            ChoiceRow("Frame generation", fg_choice, fg_labels, nullptr, SpartanSettings::FrameGenerationChoiceCount,
+                      "Generated frames between the game's own: 2x, 3x or 4x the frames on screen. "
+                      "AMD FSR: any graphics card, applied at once.");
+            if (fg_choice != fg_shown) {
+                const auto& choice = SpartanSettings::FrameGenerationChoices[fg_choice];
+                s.frame_generation = choice.mode;
+                s.frame_generation_frames = choice.frames;
+            }
+            ImGui::EndTable();
+        }
+        Separator("Effects");
+        if (BeginRows("##effects")) {
+            CheckRow("Motion blur", s.motion_blur,
+                     "The game's own motion blur on fast moving objects and the camera. Off removes it.");
+            CheckRow("Depth of field", s.depth_of_field,
+                     "The game's own blur of distant objects, strongest in cutscenes. Off keeps the whole picture sharp.");
+            const uint32_t supported = s.graphics_supported.load();
+            ImGui::BeginDisabled(!(supported & (1u << SPARTAN_GRAPHICS_BLOOM)));
+            CheckRow("Bloom", s.bloom, supported & (1u << SPARTAN_GRAPHICS_BLOOM)
+                                           ? "The game's glow around bright lights and fire. Off gives a flatter, sharper picture."
+                                           : Unsupported);
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!(supported & (1u << SPARTAN_GRAPHICS_SHADOWS)));
+            CheckRow("Shadows", s.shadows, supported & (1u << SPARTAN_GRAPHICS_SHADOWS)
+                                               ? "The game's shadows. Off is faster on weak graphics cards."
+                                               : Unsupported);
+            ImGui::EndDisabled();
+            // Stored 0 = High; shown low to high so right raises the quality like every other row.
+            static const char* const quality_labels[] = {"Very Low", "Low", "Medium", "High"};
+            static const int quality_values[] = {3, 2, 1, 0};
+            static_assert(std::size(quality_values) == SpartanSettings::TextureQualityCount);
+            ChoiceRow("Texture quality", s.texture_quality, quality_labels, quality_values,
+                      SpartanSettings::TextureQualityCount,
+                      "High is the game's own. Each step lower reads textures one size smaller: less video memory, "
+                      "blurrier surfaces.");
+            ImGui::EndTable();
+        }
+        Separator("Textures (applied on restart)");
+        if (BeginRows("##textures")) {
+            static const char* const anisotropy_labels[] = {"Game default", "2x", "4x", "8x", "16x"};
+            ChoiceRow("Anisotropic filtering", s.anisotropy, anisotropy_labels, G::Anisotropies.data(),
+                      int(G::Anisotropies.size()),
+                      "Sharper floors and walls seen at an angle. Little cost on most GPUs.");
+            ImGui::EndTable();
+        }
+        Separator("Camera");
+        if (BeginRows("##camera")) {
+            SliderRow("Field of view", s.fov_scale, G::FovScaleMin, G::FovScaleMax, "%d%%",
+                      "Widens or narrows the world's view at any render size, on the next frame. The HUD keeps its size. 100% is the game's own.");
+            ImGui::EndTable();
+        }
+        Separator("HUD (applied on restart)");
+        if (BeginRows("##hud")) {
+            SliderRow("HUD scale", s.hud_scale, G::HudScaleMin, G::HudScaleMax, "%d%%",
+                      "Size of the combat HUD and the button prompts, kept in the screen's corners. 100% is the game's own.");
+            CheckRow("Centered HUD", s.hud_centered,
+                     "Wider than 16:9: the combat HUD stays in the 16:9 middle of the screen instead of the far corners.");
+            ImGui::EndTable();
+        }
+        // Last in the tab: they come and go with the upscaler, and must not move its row.
+        if (SpartanSettings::IsTaa(s.upscaler)) {
+            const bool xess = s.upscaler == SpartanSettings::UpscalerXess;
+            Separator(xess ? "XeSS" : "TAA look");
+            DisabledText(s.temporal_applied ? "Temporal anti-aliasing is running."
+                                            : "Temporal anti-aliasing is selected but not running (see last_run.log).");
+            if (xess) {
+                if (BeginRows("##xess_look")) {
+                    if (const char* problem = s.xess_problem) InfoRow("XeSS status", problem);
+                    SliderRow("Texture detail", s.taa_lod, 0, 150, "%d%%",
+                              "Sharper textures (a negative mip bias, in percent of one level): XeSS turns the "
+                              "extra detail into a clean picture. Higher: more detail, more shimmer. Default 80%.");
+                    SliderRow("Moving objects", s.xess_objects, 0, 100, "%d%%",
+                              "How much XeSS distrusts its history on characters and objects (a mask from the "
+                              "game's stencil). Higher: less ghosting behind them, rougher edges. 0% = off. "
+                              "Default 95%.");
+                    SliderRow("Sharpening", s.xess_sharpen, 0, 200, "%d%%",
+                              "Sharpening after XeSS, separate from the Sharpening (RCAS) switch above. 0% = off. "
+                              "Default 145%.");
+                    ImGui::EndTable();
+                }
+            }
+            if (!xess && BeginRows("##taa_look")) {
+                SliderRow("History on still picture", s.taa_static, 0, 99, "%d%%",
+                          "Higher: smoother edges on a still picture, a little more trail. Default 99%.");
+                SliderRow("History on moving picture", s.taa_moving, 0, 99, "%d%%",
+                          "Higher: smoother while the camera moves, more blur and trail. Default 55%.");
+                SliderRow("Colour tolerance", s.taa_tolerance, 30, 300, "%d%%",
+                          "Lower: less trail and ghosting, more flicker. Default 175%.");
+                SliderRow("Moving objects", s.taa_objects, 0, 100, "%d%%",
+                          "How much history a moving character or object loses. Higher: less ghosting there, "
+                          "rougher edges. Default 55%.");
                 SliderRow("Texture detail", s.taa_lod, 0, 150, "%d%%",
-                          "Sharper textures (a negative mip bias, in percent of one level): XeSS turns the "
-                          "extra detail into a clean picture. Higher: more detail, more shimmer. Default 80%.");
-                SliderRow("Moving objects", s.xess_objects, 0, 100, "%d%%",
-                          "How much XeSS distrusts its history on characters and objects (a mask from the "
-                          "game's stencil). Higher: less ghosting behind them, rougher edges. 0% = off. "
-                          "Default 95%.");
-                SliderRow("Sharpening", s.xess_sharpen, 0, 200, "%d%%",
-                          "Sharpening after XeSS, separate from the Sharpening (RCAS) switch below. 0% = off. "
-                          "Default 145%.");
+                          "Sharper textures (a negative mip bias, in percent of one level): the accumulation "
+                          "turns the extra detail into a clean picture. Higher: more detail, more shimmer. "
+                          "Default 80%.");
+                SliderRow("Moving object edges", s.taa_spatial, 0, 100, "%d%%",
+                          "Smooths the stair-stepped edges of moving characters, where the history is refused: "
+                          "a spatial filter on those pixels only. Higher: smoother, slightly softer. Default 55%.");
+                CheckRow("Debug view (history)", s.taa_debug,
+                         "Shows where the history is used: red = rejected by depth, green = lost to colour "
+                         "change, blue = history weight used. For bug reports; not saved.");
+                SliderRow("TAA sharpening", s.taa_sharpen, 0, 200, "%d%%",
+                          "Sharpening after the accumulation, separate from the Sharpening (RCAS) switch above. 0% = off. Default 130%.");
                 ImGui::EndTable();
             }
         }
-        if (!xess && BeginRows("##taa_look")) {
-            SliderRow("History on still picture", s.taa_static, 0, 99, "%d%%",
-                      "Higher: smoother edges on a still picture, a little more trail. Default 99%.");
-            SliderRow("History on moving picture", s.taa_moving, 0, 99, "%d%%",
-                      "Higher: smoother while the camera moves, more blur and trail. Default 55%.");
-            SliderRow("Colour tolerance", s.taa_tolerance, 30, 300, "%d%%",
-                      "Lower: less trail and ghosting, more flicker. Default 175%.");
-            SliderRow("Moving objects", s.taa_objects, 0, 100, "%d%%",
-                      "How much history a moving character or object loses. Higher: less ghosting there, "
-                      "rougher edges. Default 55%.");
-            SliderRow("Texture detail", s.taa_lod, 0, 150, "%d%%",
-                      "Sharper textures (a negative mip bias, in percent of one level): the accumulation "
-                      "turns the extra detail into a clean picture. Higher: more detail, more shimmer. "
-                      "Default 80%.");
-            SliderRow("Moving object edges", s.taa_spatial, 0, 100, "%d%%",
-                      "Smooths the stair-stepped edges of moving characters, where the history is refused: "
-                      "a spatial filter on those pixels only. Higher: smoother, slightly softer. Default 55%.");
-            CheckRow("Debug view (history)", s.taa_debug,
-                     "Shows where the history is used: red = rejected by depth, green = lost to colour "
-                     "change, blue = history weight used. For bug reports; not saved.");
-            SliderRow("TAA sharpening", s.taa_sharpen, 0, 200, "%d%%",
-                      "Sharpening after the accumulation, separate from the Sharpening (RCAS) switch below. 0% = off. Default 130%.");
+        if (s.upscaler == SpartanSettings::UpscalerFsr3Ui) {
+            Separator("FSR 3.1 look");
+            if (BeginRows("##fsr_look")) {
+                SliderRow("Texture detail", s.fsr_lod, 0, 150, "%d%%",
+                          "Sharper textures (a negative mip bias, in percent of one level) on top of FSR's own: "
+                          "the accumulation turns the extra detail into a clean picture. Higher: more detail, "
+                          "more shimmer. Default 0%.");
+                SliderRow("Moving objects", s.fsr_objects, 0, 100, "%d%%",
+                          "How much FSR distrusts its history on characters and objects. Higher: less ghosting "
+                          "behind them, rougher edges. Lower: smoother but more trails. Default 100%.");
+                ImGui::EndTable();
+            }
+        }
+        DisabledText("F12 saves a screenshot to the user\\screenshots folder.");
+    }
+    if (part == 2) {
+        Separator("Information");
+        if (BeginRows("##image_info")) {
+            char text[96];
+            // The game's own render size: smaller than the game image when an upscaler preset scales it.
+            const auto [rw, rh] = SpartanSettings::PictureSize();
+            std::snprintf(text, sizeof(text), "%d x %d", rw, rh);
+            InfoRow("Render resolution", text);
+            InfoRow("Upscaler", s.upscaler ? UpscalerLabel(s.upscaler) : "Off");
+            if (const char* problem = s.fsr4_problem.load()) InfoRow("Upscaler status", problem);
+            if (s.frame_generation == 0) InfoRow("Frame generation", "Off");
+            else if (const char* problem = s.fg_problem.load()) InfoRow("Frame generation", problem);
+            else if (const char* status = s.fg_status.load()) InfoRow("Frame generation", status);
+            std::snprintf(text, sizeof(text), "%d x %d", iw, ih);
+            InfoRow("Game image", text);
+            std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
+            InfoRow("Window", text);
+            const bool upscaler_sharpens = s.rcas && own_sharpening;
+            InfoRow("Sharpening", s.rcas_applied ? "applied"
+                                  : upscaler_sharpens ? "applied by the upscaler" : "not applied");
             ImGui::EndTable();
         }
-    }
-    if (s.upscaler == SpartanSettings::UpscalerFsr3Ui) {
-        Separator("FSR 3.1 look (God of War III)");
-        if (BeginRows("##fsr_look")) {
-            SliderRow("Texture detail", s.fsr_lod, 0, 150, "%d%%",
-                      "Sharper textures (a negative mip bias, in percent of one level) on top of FSR's own: "
-                      "the accumulation turns the extra detail into a clean picture. Higher: more detail, "
-                      "more shimmer. Default 0%.");
-            SliderRow("Moving objects", s.fsr_objects, 0, 100, "%d%%",
-                      "How much FSR distrusts its history on characters and objects. Higher: less ghosting "
-                      "behind them, rougher edges. Lower: smoother but more trails. Default 100%.");
-            ImGui::EndTable();
-        }
-    }
-    Separator("Sharpening");
-    if (BeginRows("##scaling")) {
-        ImGui::BeginDisabled(rcas_blocked);
-        CheckRow("Sharpening (RCAS)", s.rcas,
-                 rcas_blocked && downscaling ? "No effect: the game's image is larger than the window."
-                 : rcas_blocked              ? "No effect: the game's image is smaller than the window."
-                                             : "Sharpens the final image.");
-        ImGui::EndDisabled();
-        // The strength also sets FSR's own sharpening (not the TAA's: it has its own slider above).
-        const bool strength_usable = s.rcas && (!rcas_host_blocked || s.upscaler == SpartanSettings::UpscalerFsr3Ui);
-        ImGui::BeginDisabled(!strength_usable);
-        SliderRow("Sharpening strength", s.rcas_strength, 0, 100, "%d%%",
-                  "How strong the sharpening is.");
-        ImGui::EndDisabled();
-        ImGui::EndTable();
-    }
-    Separator("Upscaling (applied on restart)");
-    if (BeginRows("##upscaling")) {
-        // The launcher's choices and order (options.rs UPSCALERS, PRESETS); the same values as the
-        // Display menu's rows.
-#ifdef _WIN32
-        static const char* const upscaler_labels[] = {"Off", "FSR 3.1", "FSR 3.1 (native HUD)", "FSR 4", "FSR 4.1", "TAA", "XeSS"};
-        static const int upscaler_values[] = {SpartanSettings::UpscalerOff, SpartanSettings::UpscalerFsr3,
-                                              SpartanSettings::UpscalerFsr3Ui, SpartanSettings::UpscalerFsr4,
-                                              SpartanSettings::UpscalerFsr411,
-                                              SpartanSettings::UpscalerTaa, SpartanSettings::UpscalerXess};
-#else
-        static const char* const upscaler_labels[] = {"Off", "FSR 3.1", "FSR 3.1 (native HUD)", "FSR 4", "TAA"};
-        static const int upscaler_values[] = {SpartanSettings::UpscalerOff, SpartanSettings::UpscalerFsr3,
-                                              SpartanSettings::UpscalerFsr3Ui, SpartanSettings::UpscalerFsr4,
-                                              SpartanSettings::UpscalerTaa};
-#endif
-        ChoiceRow("Upscaler", s.upscaler, upscaler_labels, upscaler_values, int(std::size(upscaler_values)),
-                  "FSR 3.1 (native HUD) keeps the game at 1920x1080 so the HUD, text and loading screens are "
-                  "not stretched, and has the port's own sharpening. FSR 4.1 needs an AMD Radeon with "
-                  "Adrenalin 26.10.1 or newer.");
-        // Each preset's render size at the chosen Render resolution, before the restart too.
-        static const int preset_values[] = {SpartanSettings::NativeAA, SpartanSettings::UltraQuality,
-                                            SpartanSettings::Quality, SpartanSettings::Balanced,
-                                            SpartanSettings::Performance, SpartanSettings::UltraPerformance};
-        const auto names = G::ResolutionNames();
-        const auto& name = names[std::clamp(s.render_resolution.load(), 0, int(names.size()) - 1)];
-        const auto [ow, oh] = name == "native" ? std::pair{1920, 1080} : G::ResolutionSize(name);
-        static std::string preset_text[std::size(preset_values)];
-        static const char* preset_labels[std::size(preset_values)];
-        for (size_t i = 0; i < std::size(preset_values); ++i) {
-            const auto [w, h] = SpartanSettings::UpscaleRenderSize(preset_values[i], ow, oh);
-            preset_text[i] = std::string(SpartanSettings::PresetName(preset_values[i])) + " (" +
-                             std::to_string(w) + "x" + std::to_string(h) + ")";
-            preset_labels[i] = preset_text[i].c_str();
-        }
-        ImGui::BeginDisabled(s.upscaler == SpartanSettings::UpscalerOff);
-        ChoiceRow("Quality preset", s.preset, preset_labels, preset_values, int(std::size(preset_values)),
-                  "Share of the Render resolution the game renders at; the upscaler rebuilds the full "
-                  "Render resolution. Lower renders faster.");
-        // AMD FSR frame generation switches live.
-        static const int fg_values[] = {0, 1};
-        static const char* const fg_labels[] = {"Off", "AMD FSR"};
-        ChoiceRow("Frame generation", s.frame_generation, fg_labels, fg_values, 2,
-                  "A generated frame between game frames: up to twice the frames on screen. Needs "
-                  "an upscaler. AMD FSR: any graphics card, applied at once.");
-        ImGui::EndDisabled();
-        ImGui::EndTable();
-    }
-    Separator("Effects");
-    if (BeginRows("##effects")) {
-        CheckRow("Motion blur", s.motion_blur,
-                 "The game's own motion blur on fast moving objects and the camera. Off removes it.");
-        CheckRow("Depth of field", s.depth_of_field,
-                 "The game's own blur of distant objects, strongest in cutscenes. Off keeps the whole picture sharp.");
-        ImGui::EndTable();
-    }
-    Separator("Textures (applied on restart)");
-    if (BeginRows("##textures")) {
-        static const char* const anisotropy_labels[] = {"Game default", "2x", "4x", "8x", "16x"};
-        ChoiceRow("Anisotropic filtering", s.anisotropy, anisotropy_labels, G::Anisotropies.data(),
-                  int(G::Anisotropies.size()),
-                  "Sharper floors and walls seen at an angle. Little cost on most GPUs.");
-        ImGui::EndTable();
-    }
-    Separator("Camera");
-    if (BeginRows("##camera")) {
-        SliderRow("Field of view", s.fov_scale, G::FovScaleMin, G::FovScaleMax, "%d%%",
-                  "Widens or narrows the world's view at any render size, on the next frame. The HUD keeps its size. 100% is the game's own.");
-        ImGui::EndTable();
-    }
-    Separator("HUD (applied on restart)");
-    if (BeginRows("##hud")) {
-        SliderRow("HUD scale", s.hud_scale, G::HudScaleMin, G::HudScaleMax, "%d%%",
-                  "Size of the combat HUD and the button prompts, kept in the screen's corners. 100% is the game's own.");
-        ImGui::EndTable();
-    }
-    DisabledText("F12 saves a screenshot to the user\\screenshots folder.");
-    Separator("Information");
-    if (BeginRows("##image_info")) {
-        char text[96];
-        // The game's own render size: smaller than the game image when an upscaler preset scales it.
-        static const char* render = std::getenv("SPARTAN_RENDER_RES");
-        int rw = 0, rh = 0;
-        if (!render || std::sscanf(render, "%dx%d", &rw, &rh) != 2) {
-            rw = 1920;
-            rh = 1080;
-        }
-        std::snprintf(text, sizeof(text), "%d x %d", rw, rh);
-        InfoRow("Render resolution", text);
-        InfoRow("Upscaler", UpscalerLabel(s.upscaler));
-        if (const char* problem = s.fsr4_problem.load()) InfoRow("Upscaler status", problem);
-        if (s.frame_generation == 0) InfoRow("Frame generation", "Off");
-        else if (const char* problem = s.fg_problem.load()) InfoRow("Frame generation", problem);
-        else if (const char* status = s.fg_status.load()) InfoRow("Frame generation", status);
-        std::snprintf(text, sizeof(text), "%d x %d", iw, ih);
-        InfoRow("Game image", text);
-        std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
-        InfoRow("Window", text);
-        const bool upscaler_sharpens = s.rcas && own_sharpening;
-        InfoRow("Sharpening", s.rcas_applied ? "applied"
-                              : upscaler_sharpens ? "applied by the upscaler" : "not applied");
-        ImGui::EndTable();
     }
 }
 
@@ -1018,25 +1365,28 @@ void PerformanceTab() {
     auto& s = SpartanSettings::Get();
     Separator("Live");
     if (BeginRows("##live")) {
+        // Unlimited: the limit and the engine rate follow the real frame rate, so both are locked.
+        const bool unlimited = SpartanSettings::EngineFpsUnlimited();
+        if (unlimited) ImGui::BeginDisabled();
         static const char* const fps_labels[] = {"30", "60", "100", "120", "144", "180", "240", "Unlimited"};
         ChoiceRow("Frame rate limit", s.fps_limit, fps_labels, G::FpsLimits.data(), int(G::FpsLimits.size()),
                   "Caps the frame rate. The engine frame rate (below) is the highest it can go.");
         EngineFpsRow(s.engine_fps,
-                     "The highest frame rate the game itself runs at, from 30 to 240. 60 for spots that break above "
+                     s.applied_engine_fps <= 60 && s.engine_fps > 60
+                         ? "60 FPS: the frame rate patch is not available for this game build"
+                         : "The highest frame rate the game itself runs at, from 30 to 240. 60 for spots that break above "
                      "it (a ledge Kratos cannot cross, a button-mash prompt). Hold R3 and press R1 or L1, or hold F9 "
                      "and press Right or Left: 5 FPS up or down.");
+        if (unlimited) ImGui::EndDisabled();
         CheckRow("High Frame Rate Physics Fix", s.auto_safe_fps,
                  "At high frame rates the engine runs at 60 while a quick-time prompt is on screen or during "
                  "the Cronos blade pull, then goes back to the engine frame rate. The saved rate does not change.");
-        const int effective = G::EffectiveFps(s.fps_limit, SpartanSettings::EngineFpsNow());
-        if (s.fps_limit == 0 || effective < s.fps_limit) {
-            char text[48];
-            std::snprintf(text, sizeof(text), Tr("%d FPS (engine frame rate)"), effective);
-            InfoRow("Effective limit", text);
-        }
-        if (s.applied_engine_fps <= 60 && s.engine_fps > 60) {
-            InfoRow("Engine frame rate", "60 FPS: the frame rate patch is not available for this game build");
-        }
+        const int limit = unlimited ? 0 : s.fps_limit.load(); // unlimited locks the limit to none
+        const int effective = G::EffectiveFps(limit, SpartanSettings::EngineFpsNow());
+        char effective_text[48]; // always shown: a row that comes and goes moves the ones after it
+        std::snprintf(effective_text, sizeof(effective_text),
+                      limit == 0 || effective < limit ? Tr("%d FPS (engine frame rate)") : "%d FPS", effective);
+        InfoRow("Effective limit", effective_text);
         static const char* const queued_labels[] = {"1 (lowest latency)", "2", "Unlimited"};
         ChoiceRow("Frames queued", s.frames_queued, queued_labels, G::FramesQueued.data(),
                   int(G::FramesQueued.size()), "More frames queued: steadier FPS, slower response to input.");
@@ -1075,100 +1425,118 @@ void PerformanceTab() {
                  "Big FPS gain. Switch it off if lighting or objects look wrong.");
         CheckRow("Deferred GPU readbacks", s.deferred_readback,
                  "Fewer waits for the GPU. Switch it off if textures or shadows look wrong.");
+        CheckRow("Unlimited engine frame rate", s.engine_fps_unlimited,
+                 "The engine frame rate follows the real frame rate, past 240, keeping the game at normal speed. "
+                 "Locks the frame rate limit and the engine frame rate. Needs Apply and restart.");
         ImGui::EndTable();
     }
 }
 
-void OverlayTab() {
+void OverlayTab(int part) {
     namespace P = SpartanPerfStats;
     auto& s = SpartanSettings::Get();
-    if (BeginRows("##overlay_on")) {
-        CheckRow("Show overlay", s.show_fps, "The performance overlay in a corner of the screen.");
-        ImGui::EndTable();
-    }
-    ImGui::BeginDisabled(!s.show_fps);
-    Separator("What to show");
-    if (ImGui::BeginTable("##overlay_items", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableNextColumn();
-        static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (name and use)", "CPU (game)",
-                                            "RAM (game / total)", "VRAM (used / available)", "1% and 0.1% lows",
-                                            "CPU name"};
-        for (unsigned item = 0; item < 9; ++item) {
-            const unsigned bit = 1u << item;
-            bool on = (s.overlay_items & bit) != 0;
-            if (ImGui::Checkbox(Tr(names[item]), &on)) {
-                s.overlay_items = on ? (s.overlay_items | bit) : (s.overlay_items & ~bit);
+    if (part == 2) {
+        if (BeginRows("##overlay_on")) {
+            CheckRow("Show overlay", s.show_fps, "The performance overlay in a corner of the screen.");
+            ImGui::EndTable();
+        }
+        ImGui::BeginDisabled(!s.show_fps);
+        Separator("What to show");
+        if (ImGui::BeginTable("##overlay_items", 2)) {
+            // Fixed shares: a long preview text took the names' width.
+            ImGui::TableSetupColumn("items", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+            ImGui::TableSetupColumn("preview", ImGuiTableColumnFlags_WidthStretch, 0.4f);
+            ImGui::TableNextColumn();
+            const float items_top = ImGui::GetCursorPosY();
+            static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (name and use)", "CPU (name and use)",
+                                                "RAM (game / total)", "VRAM (used / available)", "1% and 0.1% lows",
+                                                "Renderer (native or emulated)"};
+            for (unsigned item = 0; item < std::size(names); ++item) {
+                const unsigned bit = 1u << item;
+                bool on = (s.overlay_items & bit) != 0;
+                if (ToggleRow(names[item], on)) {
+                    s.overlay_items = on ? (s.overlay_items | bit) : (s.overlay_items & ~bit);
+                    dirty = true;
+                }
+            }
+            const float items_h = ImGui::GetCursorPosY() - items_top;
+            ImGui::TableNextColumn();
+            DisabledText("Preview");
+            // As tall as the items beside it, whatever its text and size: the rows below stay put.
+            ImGui::BeginChild("##preview", ImVec2(0, items_h - ImGui::GetTextLineHeightWithSpacing() * 2.0f),
+                              ImGuiChildFlags_Borders);
+            ImGui::SetWindowFontScale(s.overlay_scale / 100.0f);
+            const std::string text = OverlayText();
+            UiText(text.empty() ? "(nothing selected)" : text.c_str());
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::EndChild();
+            ImGui::EndTable();
+        }
+        Separator("Appearance");
+        if (BeginRows("##appearance")) {
+            SliderRow("Font size", s.overlay_scale, 50, 300, "%d%%", "Size of the overlay text.");
+            static const char* const corners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+            ChoiceRow("Corner", s.overlay_corner, corners, nullptr, 4, "Where the overlay sits.");
+            SliderRow("Background opacity", s.overlay_opacity, 0, 100, "%d%%", "0% is no background.");
+            static const char* const layouts[] = {"One line", "One item per line"};
+            ChoiceRow("Layout", s.overlay_layout, layouts, nullptr, 2, "Items side by side or stacked.");
+            float interval = s.overlay_interval;
+            char seconds[16];
+            std::snprintf(seconds, sizeof(seconds), "%.1f s", interval);
+            if (FloatRow("Update interval", interval, SpartanSettings::OverlayIntervalMin, SpartanSettings::OverlayIntervalMax,
+                         0.1f, seconds, "How often the numbers of the overlay change.")) {
+                s.overlay_interval = interval;
                 dirty = true;
             }
+            ImGui::EndTable();
         }
-        ImGui::TableNextColumn();
-        DisabledText("Preview");
-        ImGui::BeginChild("##preview", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-        ImGui::SetWindowFontScale(s.overlay_scale / 100.0f);
-        const std::string text = OverlayText();
-        UiText(text.empty() ? "(nothing selected)" : text.c_str());
-        ImGui::SetWindowFontScale(1.0f);
-        ImGui::EndChild();
-        ImGui::EndTable();
+        ImGui::EndDisabled();
     }
-    Separator("Appearance");
-    if (BeginRows("##appearance")) {
-        SliderRow("Font size", s.overlay_scale, 50, 300, "%d%%", "Size of the overlay text.");
-        static const char* const corners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
-        ChoiceRow("Corner", s.overlay_corner, corners, nullptr, 4, "Where the overlay sits.");
-        SliderRow("Background opacity", s.overlay_opacity, 0, 100, "%d%%", "0% is no background.");
-        static const char* const layouts[] = {"One line", "One item per line"};
-        ChoiceRow("Layout", s.overlay_layout, layouts, nullptr, 2, "Items side by side or stacked.");
-        ImGui::EndTable();
-    }
-    ImGui::EndDisabled();
-    Separator("About");
-    if (BeginRows("##about")) {
-        const auto& elf = Common::ElfInfo::Instance();
-        char text[160];
-        std::snprintf(text, sizeof(text), "%.*s v%.*s", int(elf.GameSerial().size()), elf.GameSerial().data(),
-                      int(elf.AppVer().size()), elf.AppVer().data());
-        InfoRow("Game", text);
-        const u32 total = background_total;
-        if (total) {
-            std::snprintf(text, sizeof(text), Tr("loading %u%%"), u32(u64(background_done) * 100 / total));
-        } else {
-            std::snprintf(text, sizeof(text), "%s", Tr("ready"));
+    if (part == 7) {
+        Separator("About");
+        if (BeginRows("##about")) {
+            const auto& elf = Common::ElfInfo::Instance();
+            char text[160];
+            std::snprintf(text, sizeof(text), "%.*s v%.*s", int(elf.GameSerial().size()), elf.GameSerial().data(),
+                          int(elf.AppVer().size()), elf.AppVer().data());
+            InfoRow("Game", text);
+            const u32 total = background_total;
+            if (total) {
+                std::snprintf(text, sizeof(text), Tr("loading %u%%"), u32(u64(background_done) * 100 / total));
+            } else {
+                std::snprintf(text, sizeof(text), "%s", Tr("ready"));
+            }
+            InfoRow("Shader cache", text);
+            ImGui::EndTable();
         }
-        InfoRow("Shader cache", text);
-        ImGui::EndTable();
-    }
-    Separator("System");
-    if (BeginRows("##system")) {
-        for (const auto& [label, value] : SpartanSystemInfo::Rows(LiveSystemInfo(), Tr)) {
-            InfoRow(label, value.c_str());
+        Separator("System");
+        if (BeginRows("##system")) {
+            for (const auto& [label, value] : SpartanSystemInfo::Rows(LiveSystemInfo(), Tr)) {
+                InfoRow(label, value.c_str());
+            }
+            ImGui::EndTable();
         }
-        ImGui::EndTable();
-    }
-    if (Button("Copy report")) {
-        report_wanted = true;
-    }
-    Help("Hardware, settings and the end of last_run.log, ready to paste in an issue. Your Windows user name is "
-         "left out.");
-    // What the game's code lets the port reach in this game version (a version or region the hooks
-    // do not recognise has fewer): not whether a feature is on, which each tab sets.
-    Separator("Supported features");
-    ImGui::PushTextWrapPos(0.0f);
-    DisabledText("What this game version can use. Each one is turned on or off in its own tab.");
-    ImGui::PopTextWrapPos();
-    if (BeginRows("##features")) {
-        const std::pair<const char*, bool> features[] = {
-            {"Cheats", s.cheats_supported.load() != 0}, {"Red orbs", s.red_orbs_supported.load()},
-            {"Orb pickups", s.orb_pickup_supported.load()}, {"Damage", s.damage_supported.load()},
-            {"Enemy health bar", s.actor_watch_supported.load()}, {"Automatic QTE", s.qte_supported.load()},
-        };
-        for (const auto& [name, on] : features) {
-            Row(name);
-            ImGui::TextColored(on ? Ink::Gold : Ink::Muted, "%s  %s", on ? "\xE2\x9C\x93" : "\xE2\x80\x93",
-                               Tr(on ? "supported" : "not supported"));
-            ImGui::PopID();
+        if (ActionRow("Copy report", "Copy", "Hardware, settings and the end of last_run.log, ready to paste in an issue. Your Windows user name is "
+             "left out.")) {
+            report_wanted = true;
         }
-        ImGui::EndTable();
+        // What the game's code lets the port reach in this game version (a version or region the hooks
+        // do not recognise has fewer): not whether a feature is on, which each tab sets.
+        Separator("Supported features");
+        ImGui::PushTextWrapPos(0.0f);
+        DisabledText("What this game version can use. Each one is turned on or off in its own tab.");
+        ImGui::PopTextWrapPos();
+        if (BeginRows("##features")) {
+            const std::pair<const char*, bool> features[] = {
+                {"Cheats", s.cheats_supported.load() != 0}, {"Red orbs", s.red_orbs_supported.load()},
+                {"Orb pickups", s.orb_pickup_supported.load()}, {"Damage", s.damage_supported.load()},
+                {"Enemy health bar", s.actor_watch_supported.load()}, {"Damage numbers", s.damage_numbers_supported.load()}, {"Automatic QTE", s.qte_supported.load()},
+            };
+            for (const auto& [name, on] : features) {
+                InfoRow(name, on ? "supported" : "not supported");
+            }
+            ImGui::EndTable();
+        }
     }
 }
 
@@ -1179,255 +1547,409 @@ int RestartChanges() {
            (s.monitor != s.startup_monitor) + (s.hdr != s.startup_hdr) +
            (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback) +
            (s.anisotropy != s.startup_anisotropy) + (s.preset != s.startup_preset) +
+           (s.glyph_style != s.startup_glyph_style) + (s.hud_centered != s.startup_hud_centered) +
+           (s.hud_scale != s.startup_hud_scale) + (s.engine_fps_unlimited != s.startup_engine_fps_unlimited) +
            ((s.upscaler == SpartanSettings::UpscalerOff) != (s.startup_upscaler == SpartanSettings::UpscalerOff) ||
             SpartanSettings::NeedsLivePath(s.upscaler) != SpartanSettings::NeedsLivePath(s.startup_upscaler) ||
             SpartanSettings::NeedsXessRestart(s.upscaler, s.startup_upscaler));
 }
 
-// The menu's tabs: words in the title face, the open one in full colour with a red line under it,
-// L1 / R1 (LB / RB, L / R) at both ends. Returns the tab clicked, or -1.
-int MenuTabs(const char* const* tabs, int count, int open) {
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const float s = base_scale, gap = 26.0f * s;
-    const char* left = PadText("L1", "LB", "L");
-    const char* right = PadText("R1", "RB", "R");
-    auto badge = [&](const char* text) {
-        const ImVec2 size = ImGui::CalcTextSize(text);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const ImVec2 box(size.x + 12.0f * s, size.y + 4.0f * s);
-        draw->AddRect(at, ImVec2(at.x + box.x, at.y + box.y), ImGui::GetColorU32(Ink::Line), 4.0f * s, 0, 1.0f * s);
-        draw->AddText(ImVec2(at.x + 6.0f * s, at.y + 2.0f * s), ImGui::GetColorU32(Ink::Muted), text);
-        ImGui::Dummy(box);
-    };
-    int clicked = -1;
-    const float row_top = ImGui::GetCursorScreenPos().y;
-    badge(left);
-    for (int tab = 0; tab < count; ++tab) {
-        ImGui::SameLine(0.0f, tab == 0 ? 18.0f * s : gap);
-        if (title_font) ImGui::PushFont(title_font, kTabSize);
-        const char* label = Tr(tabs[tab]);
-        const ImVec2 size = ImGui::CalcTextSize(label);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::PushID(tab);
-        if (ImGui::InvisibleButton("##tab", ImVec2(size.x, size.y + 8.0f * s))) {
-            clicked = tab;
+// The MENU tab: the menu itself. Keep the game running is Pause the game turned around.
+void MenuTab() {
+    auto& s = SpartanSettings::Get();
+    if (BeginRows("##menu_look")) {
+        bool running = !s.pause_game;
+        if (ToggleRow("Keep the game running", running,
+                      "On: the game keeps going behind this menu and the trophy list. Off: it waits for you.")) {
+            Store(s.pause_game, !running, true);
         }
-        const bool hovered = ImGui::IsItemHovered();
-        ImGui::PopID();
-        const ImVec4 ink = tab == open ? Ink::Text : hovered ? Ink::Text : Ink::Muted;
-        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, ImGui::GetColorU32(ImVec4(ink.x, ink.y, ink.z, tab == open || hovered ? 1.0f : 0.85f)), label);
-        if (tab == open) {
-            draw->AddRectFilled(ImVec2(at.x, at.y + size.y + 4.0f * s), ImVec2(at.x + size.x, at.y + size.y + 7.0f * s),
-                                ImGui::GetColorU32(Ink::AccentHi), 1.5f * s);
-        }
-        if (title_font) ImGui::PopFont();
+        SliderRow("Menu opacity", s.menu_opacity, 30, 100, "%d%%", "How much of the game shows through the menu.", 5);
+        SliderRow("Menu size", s.menu_size, 60, 100, "%d%%", "The whole menu, text included, from the top left corner.", 5);
+        ImGui::EndTable();
     }
-    ImGui::SameLine(0.0f, 18.0f * s);
-    // R1 at the same height as L1
-    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, row_top));
-    badge(right);
-    return clicked;
 }
 
+bool confirming_restart = false; // the Apply and restart question is open: the back button answers it
+
+// The F1 menu over the whole screen: the brand bar with the tabs on top, the open tab's rows on the
+// left (at most half the screen), the keys in the bar below. Menu opacity fades the bars and the
+// panel; menu size scales all of it, text included, from the top left corner.
 void Menu() {
+    static ImTextureData* emblem = LoadArt("spartanport.png");
     auto& s = SpartanSettings::Get();
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float px = base_scale;
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
-                                   viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(820.0f * px, viewport->WorkSize.x * 0.95f),
-                                    std::min(700.0f * px, viewport->WorkSize.y * 0.9f)),
-                             ImGuiCond_Appearing);
+    const float W = viewport->Size.x, H = viewport->Size.y, ox = viewport->Pos.x, oy = viewport->Pos.y;
+    const float size = std::clamp(s.menu_size.load(), 60, 100) / 100.0f;
+    const float a = std::clamp(s.menu_opacity.load(), 30, 100) / 100.0f;
+    const float k = base_scale * size;
+    menu_k = k;
+    const bool swapped = s.menu_confirm_swap.load(std::memory_order_relaxed) != 0;
+
+    constexpr int TabCount = 8;
+    static const char* const tabs[TabCount] = {"Display", "Graphics", "Performance", "Game",
+                                               "Controls", "Audio",    "Cheats",      "Menu"};
     bool keep_open = true;
-    if (!ImGui::Begin("##menu", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::End();
-        return;
-    }
-    footer_help = nullptr;
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-
-    // The heading: the game's own title (param.sfo) in the title face, the keys that open the menu
-    // and a close button on the right, a red rule under them.
-    static const std::string title = [] {
-        const std::string_view name = Common::ElfInfo::Instance().Title();
-        return std::string(name.empty() ? "SpartanPort" : name);
-    }();
-    if (title_font) ImGui::PushFont(title_font, kTitleSize);
-    ImGui::TextColored(Ink::Text, "%s", title.c_str());
-    if (title_font) ImGui::PopFont();
-    const char* keys = PadText("Insert / R3+L2", "Insert / RS+LT", "Insert / RS+ZL");
-    const float close_size = ImGui::GetFrameHeight();
-    const float keys_w = ImGui::CalcTextSize(keys).x;
-    const float heading_h = ImGui::GetItemRectSize().y;
-    const float right = ImGui::GetWindowContentRegionMax().x;
-    ImGui::SameLine(right - keys_w - close_size - 14.0f * px);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (heading_h - ImGui::GetTextLineHeight()) * 0.5f);
-    ImGui::TextColored(Ink::Muted, "%s", keys);
-    ImGui::SameLine(right - close_size);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (heading_h - close_size) * 0.5f - (heading_h - ImGui::GetTextLineHeight()) * 0.5f);
-    {
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        if (ImGui::InvisibleButton("##close", ImVec2(close_size, close_size))) {
-            keep_open = false;
-        }
-        const ImU32 ink = ImGui::GetColorU32(ImGui::IsItemHovered() ? Ink::AccentHi : Ink::Muted);
-        const float c = close_size * 0.5f, k = close_size * 0.22f;
-        draw->AddLine(ImVec2(at.x + c - k, at.y + c - k), ImVec2(at.x + c + k, at.y + c + k), ink, 2.0f * px);
-        draw->AddLine(ImVec2(at.x + c + k, at.y + c - k), ImVec2(at.x + c - k, at.y + c + k), ink, 2.0f * px);
-    }
-    HeadingRule();
-
-    constexpr int TabCount = 5;
-    const ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantTextInput) {
+    if (!ImGui::GetIO().WantTextInput && !confirming_restart) {
         const int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                          : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false)
                              ? -1
                              : 0;
-        if (step) {
-            requested_tab = (s.menu_tab + step + TabCount) % TabCount;
+        if (step) requested_tab = (s.menu_tab + step + TabCount) % TabCount;
+        if (ImGui::IsKeyPressed(swapped ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight, false)) {
+            keep_open = false;
         }
     }
-    static const char* const tabs[TabCount] = {"Game", "Image", "HDR", "Performance", "Overlay"};
     if (requested_tab >= 0) {
         s.menu_tab = requested_tab;
         dirty = true;
         requested_tab = -1;
     }
     const int open = std::clamp(s.menu_tab.load(), 0, TabCount - 1);
-    if (const int clicked = MenuTabs(tabs, TabCount, open); clicked >= 0 && clicked != open) {
-        s.menu_tab = clicked;
-        dirty = true;
-    }
-    ImGui::Dummy(ImVec2(0, 6.0f * px));
 
-    // The open tab, on a panel; the footer keeps its room.
-    const float footer = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() * 2.0f;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * px, 12.0f * px));
-    if (ImGui::BeginChild("##body", ImVec2(0, -footer), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders)) {
-        switch (s.menu_tab.load()) {
-        case 0: GameTab(); break;
-        case 1: ImageTab(); break;
-        case 2: HdrTab(); break;
-        case 3: PerformanceTab(); break;
-        default: OverlayTab(); break;
+    ImGui::SetNextWindowPos(viewport->Pos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    const bool shown = ImGui::Begin("##menu", nullptr,
+                                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                                        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(2);
+    if (!shown) {
+        ImGui::End();
+        return;
+    }
+    footer_help = nullptr;
+    const bool appearing = ImGui::IsWindowAppearing();
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32(0, 0, 0, 0)); // the rows draw their own focus
+    // The text follows the menu size too.
+    ImGui::PushFont(nullptr, ImGui::GetFontSize() / ImGui::GetStyle().FontScaleMain * size);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const auto rgba = [](int r, int g, int b, float alpha) { return IM_COL32(r, g, b, int(alpha * 255.0f)); };
+    ImFont* body = ImGui::GetFont();
+    ImFont* display = title_font && !SpartanUi::cjk ? title_font : body;
+    const ImU32 text = ImGui::GetColorU32(Ink::Text), muted = ImGui::GetColorU32(Ink::Muted),
+                line = ImGui::GetColorU32(Ink::Line), gold = rgba(0xb8, 0x86, 0x2b, 1.0f),
+                red = ImGui::GetColorU32(Ink::AccentHi), bar = rgba(0x0d, 0x0b, 0x0b, a * 0.95f);
+    const float px = std::max(1.0f, k);
+    const float kb = base_scale; // the brand bar keeps its size whatever the menu size
+    const float bar_h = 64.0f * kb, top = oy + bar_h, bottom = oy + H - 52.0f * k;
+
+    // The game behind: darker at the top and the bottom, and all over while it is paused.
+    if (s.pause_game) dl->AddRectFilled(ImVec2(ox, oy), ImVec2(ox + W, oy + H), rgba(6, 5, 5, 0.45f * a));
+    const float fade = H * 0.3f;
+    dl->AddRectFilledMultiColor(ImVec2(ox, oy), ImVec2(ox + W, oy + fade), rgba(13, 11, 11, a * 0.55f),
+                                rgba(13, 11, 11, a * 0.55f), rgba(13, 11, 11, 0.0f), rgba(13, 11, 11, 0.0f));
+    dl->AddRectFilledMultiColor(ImVec2(ox, oy + H - fade), ImVec2(ox + W, oy + H), rgba(13, 11, 11, 0.0f),
+                                rgba(13, 11, 11, 0.0f), rgba(13, 11, 11, a * 0.55f), rgba(13, 11, 11, a * 0.55f));
+
+    // The brand bar: the launcher's icon and SPARTANPORT, then the tabs between the shoulder buttons,
+    // spread to the screen's right edge.
+    const float bpx = std::max(1.0f, kb);
+    dl->AddRectFilled(ImVec2(ox, oy), ImVec2(ox + W, top), bar);
+    dl->AddLine(ImVec2(ox, top), ImVec2(ox + W, top), line, bpx);
+    float x = ox + 28.0f * kb;
+    if (emblem) {
+        const float eh = 40.0f * kb, ew = eh * emblem->Width / emblem->Height;
+        dl->AddImage(emblem->GetTexRef(), ImVec2(x, oy + 12.0f * kb), ImVec2(x + ew, oy + 12.0f * kb + eh));
+        x += ew + 12.0f * kb;
+    }
+    const float brand = 20.0f * kb;
+    dl->AddText(display, brand, ImVec2(x, oy + (bar_h - brand) * 0.5f), text, "SPARTANPORT");
+    x = ox + 300.0f * kb;
+    dl->AddLine(ImVec2(x, oy), ImVec2(x, top), line, bpx);
+    const float icon = 30.0f * kb, mid_y = oy + bar_h * 0.5f, tab_size = 15.0f * kb;
+    const float l1 = PadIcon(dl, body, ImVec2(-1e5f, -1e5f), icon, 4, swapped),
+                r1 = PadIcon(dl, body, ImVec2(-1e5f, -1e5f), icon, 5, swapped);
+    x += 18.0f * kb;
+    PadIcon(dl, body, ImVec2(x + l1 * 0.5f, mid_y), icon, 4, swapped);
+    x += l1 + 12.0f * kb;
+    const float tabs_end = ox + W - 28.0f * kb - r1 - 12.0f * kb;
+    const float tw = std::max(0.0f, tabs_end - x) / TabCount;
+    for (int tab = 0; tab < TabCount; ++tab) {
+        const std::string label = Tr(tabs[tab]); // the title face's small letters are small capitals
+        const float its = SizeInRoom(display, tab_size, label.c_str(), tw - 8.0f * kb);
+        const float lw = display->CalcTextSizeA(its, FLT_MAX, 0.0f, label.c_str()).x;
+        ImGui::SetCursorScreenPos(ImVec2(x, oy));
+        ImGui::PushID(tab);
+        if (ImGui::InvisibleButton("##tab", ImVec2(std::max(tw, 1.0f), bar_h), ImGuiButtonFlags_None)) requested_tab = tab;
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+        if (tab == open) {
+            dl->AddRectFilledMultiColor(ImVec2(x, oy), ImVec2(x + tw, top), rgba(0xa4, 0x16, 0x1a, 0.10f),
+                                        rgba(0xa4, 0x16, 0x1a, 0.10f), rgba(0xa4, 0x16, 0x1a, 0.32f),
+                                        rgba(0xa4, 0x16, 0x1a, 0.32f));
+            dl->AddRectFilled(ImVec2(x, top - 3.0f * kb), ImVec2(x + tw, top), red);
+        }
+        dl->PushClipRect(ImVec2(x, oy), ImVec2(x + tw, top), true);
+        dl->AddText(display, its, ImVec2(x + (tw - lw) * 0.5f, oy + (bar_h - its) * 0.5f + 1.5f * kb),
+                    tab == open || hovered ? text : muted, label.c_str());
+        dl->PopClipRect();
+        x += tw;
+    }
+    PadIcon(dl, body, ImVec2(tabs_end + 12.0f * kb + r1 * 0.5f, mid_y), icon, 5, swapped);
+
+    // The panel: the open tab's name in gold over its rows.
+    const float panel_w = std::min(860.0f * k, W * 0.5f);
+    dl->AddRectFilled(ImVec2(ox, top), ImVec2(ox + panel_w, bottom), rgba(22, 18, 18, a * 0.92f));
+    dl->AddLine(ImVec2(ox + panel_w, top), ImVec2(ox + panel_w, bottom), line, px);
+    const float heading = 19.0f * k, hx = ox + 46.0f * k, hy = top + 22.0f * k;
+    std::string name = Tr(tabs[open]);
+    dl->AddText(display, heading, ImVec2(hx, hy), gold, name.c_str());
+    const float name_w = display->CalcTextSizeA(heading, FLT_MAX, 0.0f, name.c_str()).x;
+    const float rule_y = hy + heading * 0.55f, rule_x = hx + name_w + 16.0f * k, rule_end = ox + panel_w - 30.0f * k;
+    if (rule_end > rule_x) {
+        dl->AddRectFilledMultiColor(ImVec2(rule_x, rule_y), ImVec2(rule_end, rule_y + px), rgba(0xb8, 0x86, 0x2b, 0.6f),
+                                    rgba(0xb8, 0x86, 0x2b, 0.0f), rgba(0xb8, 0x86, 0x2b, 0.0f),
+                                    rgba(0xb8, 0x86, 0x2b, 0.6f));
+    }
+
+    // The bottom of the panel: a change that needs a restart, then the help of the row in focus.
+    const int changes = RestartChanges();
+    // The restart line keeps its place while empty, so the rows above do not move.
+    const float foot_h = 30.0f * k + ImGui::GetTextLineHeightWithSpacing() * 2.0f;
+    const ImVec2 rows_at(hx, hy + heading + 12.0f * k);
+    const ImVec2 rows_size(ox + panel_w - 30.0f * k - hx, bottom - 18.0f * k - foot_h - rows_at.y);
+    ImGui::SetCursorScreenPos(rows_at);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(0, 0, 0, 0));
+    if (ImGui::BeginChild("##rows", rows_size, ImGuiChildFlags_NavFlattened)) {
+        // A tab opens on its first row, as the pad and the arrows expect.
+        static int focused_tab = -1;
+        static float tallest = 0.0f, tallest_k = 0.0f;
+        if (focused_tab != open || appearing) {
+            ImGui::SetKeyboardFocusHere();
+            focused_tab = open;
+            tallest = 0.0f;
+        }
+        switch (open) {
+        case 0: ImageTab(0); HdrTab(); break;
+        case 1: ImageTab(1); break;
+        case 2: PerformanceTab(); OverlayTab(2); ImageTab(2); break;
+        case 3: GameTab(3); break;
+        case 4: GameTab(4); break;
+        case 5: GameTab(5); break;
+        case 6: GameTab(6); break;
+        default: MenuTab(); OverlayTab(7); break;
+        }
+        // Rows that go away at the end of the tab must not pull the scroll back under the player.
+        if (tallest_k != k) tallest = 0.0f;
+        tallest_k = k;
+        tallest = std::max(tallest, ImGui::GetCursorPosY());
+        if (tallest > ImGui::GetCursorPosY()) ImGui::Dummy(ImVec2(0.0f, tallest - ImGui::GetCursorPosY()));
+        // The thin track on the panel's left edge: where the rows are scrolled to.
+        const float scroll_max = ImGui::GetScrollMaxY();
+        if (scroll_max > 0.0f) {
+            ImDrawList* panel = ImGui::GetWindowDrawList();
+            const float view = rows_size.y, total = view + scroll_max;
+            const float thumb = view * view / total, thumb_y = rows_at.y + ImGui::GetScrollY() / scroll_max * (view - thumb);
+            const float track_x = ox + 20.0f * k;
+            panel->PushClipRect(ImVec2(ox, top), ImVec2(ox + panel_w, bottom), false);
+            panel->AddRectFilled(ImVec2(track_x, rows_at.y), ImVec2(track_x + 3.0f * k, rows_at.y + view),
+                                 ImGui::GetColorU32(Ink::Card));
+            panel->AddRectFilled(ImVec2(track_x, thumb_y), ImVec2(track_x + 3.0f * k, thumb_y + thumb),
+                                 ImGui::GetColorU32(Ink::Accent));
+            panel->PopClipRect();
         }
     }
     ImGui::EndChild();
-    ImGui::PopStyleVar();
-
-    ImGui::Dummy(ImVec2(0, 2.0f * px));
-    ImGui::PushTextWrapPos(0.0f);
-    DisabledText(footer_help ? footer_help : PadText("L1 / R1 or Q / E: switch tabs. Settings are saved in spartanport.ini.", "LB / RB or Q / E: switch tabs. Settings are saved in spartanport.ini.", "L / R or Q / E: switch tabs. Settings are saved in spartanport.ini."));
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    ImGui::SetCursorScreenPos(ImVec2(hx, bottom - 18.0f * k - foot_h + 8.0f * k));
+    ImGui::BeginGroup();
+    ImGui::PushItemWidth(rows_size.x);
+    if (changes) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + rows_size.x);
+        ImGui::TextColored(Ink::Gold, Tr("%d change%s need%s a restart (unsaved progress is lost)."), changes,
+                           changes == 1 ? "" : "s", changes == 1 ? "s" : "");
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::SetCursorScreenPos(ImVec2(hx, bottom - 18.0f * k - foot_h + 38.0f * k));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + rows_size.x);
+    DisabledText(footer_help ? footer_help : "Changes are saved instantly.");
     ImGui::PopTextWrapPos();
-    if (const int changes = RestartChanges()) {
-        ImGui::TextColored(Ink::Gold, Tr("%d change%s need%s a restart (unsaved progress is lost)."),
-                           changes, changes == 1 ? "" : "s", changes == 1 ? "s" : "");
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!std::getenv("SPARTAN_RESTART_COMMAND"));
-        if (Button("Apply and restart")) {
+    ImGui::PopItemWidth();
+    ImGui::EndGroup();
+
+    // The keys, from the right: Close, Tab, Change, Move.
+    dl->AddRectFilled(ImVec2(ox, bottom), ImVec2(ox + W, oy + H), bar);
+    dl->AddLine(ImVec2(ox, bottom), ImVec2(ox + W, bottom), line, px);
+    const float hint = 15.0f * k, hint_y = bottom + 26.0f * k, icon_k = 30.0f * k;
+    float right = ox + W - 30.0f * k;
+    // Apply and restart: a small button right of Close, only while a change waits for a restart; asks first.
+    if (changes) {
+        const char* label = Tr("Apply and restart");
+        const float bw = body->CalcTextSizeA(hint, FLT_MAX, 0.0f, label).x + 32.0f * k, bh = 32.0f * k;
+        const ImVec2 b0(right - bw, hint_y - bh * 0.5f), b1(right, hint_y + bh * 0.5f);
+        const bool can = std::getenv("SPARTAN_RESTART_COMMAND") != nullptr;
+        ImGui::SetCursorScreenPos(b0);
+        ImGui::BeginDisabled(!can);
+        if (ImGui::InvisibleButton("##apply_restart", ImVec2(bw, bh), ImGuiButtonFlags_EnableNav)) {
+            ImGui::OpenPopup("##restart_confirm");
+            confirming_restart = true;
+        }
+        const bool hot = can && (ImGui::IsItemHovered() || ImGui::IsItemFocused());
+        ImGui::EndDisabled();
+        dl->AddRectFilled(b0, b1, hot ? red : rgba(0x2a, 0x14, 0x15, 0.92f));
+        dl->AddRect(b0, b1, can ? red : line, 0.0f, 0, px);
+        dl->AddText(body, hint, ImVec2(b0.x + 16.0f * k, hint_y - hint * 0.5f), can ? IM_COL32_WHITE : muted, label);
+        right -= bw + 34.0f * k;
+    }
+    ImGui::SetNextWindowPos(ImVec2(ox + W * 0.5f, oy + H * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("##restart_confirm", nullptr,
+                               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                   ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextUnformatted(Tr("Restart the game now? Unsaved progress is lost."));
+        ImGui::Spacing();
+        if (ImGui::Button(Tr("Restart"))) {
             // The new launch confirms the options once the game shows; run.py restores the
             // previous ones if it never does (restart_unconfirmed).
             s.restart_unconfirmed = true;
             SpartanSettings::Save();
             runtime_restart();
         }
-        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(Tr("Cancel")) ||
+            ImGui::IsKeyPressed(swapped ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight, false)) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SetItemDefaultFocus(); // Cancel: a stray Confirm does not restart
+        ImGui::EndPopup();
     } else {
-        ImGui::NewLine();
+        confirming_restart = false;
     }
-    const float close_width = ImGui::CalcTextSize(Tr("Close")).x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - close_width);
-    ImGui::PushStyleColor(ImGuiCol_Button, Ink::Accent);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Ink::AccentHi);
-    if (Button("Close")) {
-        keep_open = false;
+    const struct {
+        const char* label;
+        int first, second;
+    } hints[] = {{"Close", 2, -1}, {"Tab", 4, 5}, {"Change", 3, -1}, {"Move", 0, -1}};
+    for (const auto& h : hints) {
+        for (int face : {h.second, h.first}) {
+            if (face < 0) continue;
+            const float iw = PadIcon(dl, body, ImVec2(-1e5f, -1e5f), icon_k, face, swapped);
+            PadIcon(dl, body, ImVec2(right - iw * 0.5f, hint_y), icon_k, face, swapped);
+            right -= iw + 4.0f * k;
+        }
+        const char* label = Tr(h.label);
+        const float lw = body->CalcTextSizeA(hint, FLT_MAX, 0.0f, label).x;
+        dl->AddText(body, hint, ImVec2(right - 4.0f * k - lw, hint_y - hint * 0.5f), ImGui::GetColorU32(Ink::Text),
+                    label);
+        right -= lw + 34.0f * k;
     }
-    ImGui::PopStyleColor(2);
+    ImGui::PopFont();
+    ImGui::PopStyleColor();
     ImGui::End();
-    if (!keep_open) {
-        SetOpen(false);
-    }
+    if (!keep_open) SetOpen(false);
 }
 
-// Enemy health bar from the damage hook's records (spartanport_actors.cpp), in the menu's look: a dark
-// plate centered on the screen's top edge, the bar in the menu's red shrinking toward the center, the
-// health just lost in gold draining after it, and the health in numbers below in the title face.
-// Only the copied values are read, never the game's memory: an actor may be gone by now.
+// The damage numbers, the combo's total and the health bars, in the menu's look. SetHealthFrame moves them on
+// for the frame about to be shown and says whether there is anything to draw.
 double health_clock_ms = -1.0; // a fixed clock (tools/overlay_preview.cpp); negative: the real one
-void HealthDisplay() {
-    using Clock = std::chrono::steady_clock;
-    struct Seen {
-        uint32_t seq = 0;
-        Clock::time_point at{};
-    };
-    static Seen seen[2];
+double HealthNow() { return health_clock_ms >= 0.0 ? health_clock_ms : SpartanHealth::Now(); }
+SpartanHealth::Tracker health_tracker;
+SpartanHealthView health_view{};
+float picture_shape = 16.0f / 9.0f; // of the game's picture on the screen (SetHealthFrame)
+bool health_shown = false;  // the numbers and bars have something to draw on this frame
+bool health_away = false;   // a scene, a prompt or a pause: not even the bar at the top
+
+// The bar at the top, from the damage hook's records (spartanport_actors.cpp).
+struct TopBarState {
+    uint32_t seq = 0;
+    double at = -1e9, shown_at = -1e9;
     // The gold part: from where the bar was before the last hit, down to the health now.
-    static uint64_t actor = 0;
-    static float trail_from = 0.0f, last_fraction = 0.0f;
-    static Clock::time_point shown_at{};
-    constexpr std::chrono::milliseconds kShown{4000}, kHold{350};
-    constexpr float kDrainMs = 450.0f, kFadeInMs = 150.0f, kFadeOutMs = 500.0f;
+    uint64_t actor = 0;
+    float trail_from = 0.0f, last_fraction = 0.0f, health = 0.0f, max_health = 0.0f;
+} top_bar;
+constexpr double kBarShownMs = 4000.0, kTrailHoldMs = 350.0, kTrailDrainMs = 450.0;
+
+// How far the gold part has come down `since` a hit, 0 to 1.
+float TrailDrained(double since) {
+    return float(std::clamp((since - kTrailHoldMs) / kTrailDrainMs, 0.0, 1.0));
+}
+
+bool TopBarOn(double now) {
     const auto& s = SpartanSettings::Get();
-    if (!s.actor_watch_supported.load()) {
-        return;
-    }
-    const auto now = health_clock_ms >= 0.0
-                         ? Clock::time_point(std::chrono::microseconds(int64_t(health_clock_ms * 1000.0)))
-                         : Clock::now();
-    const auto ms = [](Clock::duration d) { return std::chrono::duration<float, std::milli>(d).count(); };
-    const auto recent = [&](int i) { return seen[i].seq != 0 && now - seen[i].at < kShown; };
-    SpartanActorSlot slot[2];
-    for (int i = 0; i < 2; ++i) {
-        std::memcpy(&slot[i], const_cast<const SpartanActorSlot*>(&spartanport_actor_slots[i]), sizeof(slot[i]));
-        if (slot[i].seq == seen[i].seq) {
-            continue;
+    if (!s.actor_watch_supported || !s.enemy_health_bar || s.enemy_bar_place != SpartanSettings::BarTop) return false;
+    // Only the copied values are read, never the game's memory: an actor may be gone by now.
+    SpartanActorSlot slot;
+    std::memcpy(&slot, const_cast<const SpartanActorSlot*>(&spartanport_actor_slots[1]), sizeof(slot));
+    TopBarState& bar = top_bar;
+    if (slot.seq != bar.seq) {
+        const float fraction = SpartanActors::Fraction(slot.health, slot.max_health);
+        if (now - bar.at >= kBarShownMs || slot.actor != bar.actor) {
+            bar.shown_at = now; // a new enemy, or the bar had gone: no gold, and it fades in
+            bar.trail_from = fraction;
+        } else {
+            // Hit again while the gold drains: it goes on from where it is.
+            bar.trail_from = std::max(bar.trail_from + (bar.last_fraction - bar.trail_from) * TrailDrained(now - bar.at), fraction);
         }
-        if (i == 1) {
-            const float fraction = SpartanActors::Fraction(slot[1].health, slot[1].max_health);
-            const bool same = recent(1) && slot[1].actor == actor;
-            if (!same) {
-                shown_at = now; // a new enemy, or the bar had gone: no gold, and it fades in
-                trail_from = fraction;
-            } else {
-                // Hit again while the gold drains: it goes on from where it is.
-                const float drain = std::clamp((ms(now - seen[1].at - kHold)) / kDrainMs, 0.0f, 1.0f);
-                trail_from = std::max(trail_from + (last_fraction - trail_from) * drain, fraction);
-            }
-            actor = slot[1].actor;
-            last_fraction = fraction;
-        }
-        seen[i] = {slot[i].seq, now};
+        bar.actor = slot.actor;
+        bar.last_fraction = fraction;
+        bar.seq = slot.seq;
+        bar.at = now;
+        bar.health = slot.health;
+        bar.max_health = slot.max_health;
     }
-    if (!s.enemy_health_bar || s.HudHidden() || !recent(1) || !SpartanActors::Valid(slot[1].health, slot[1].max_health)) {
-        return;
+    return bar.seq != 0 && now - bar.at < kBarShownMs && !s.HudHidden() && !health_away &&
+           SpartanActors::Valid(bar.health, bar.max_health);
+}
+
+// The colours of the bars: the bright and the deep end, and what the health just lost is drawn in.
+struct BarInk {
+    ImVec4 bright, deep, lost;
+};
+BarInk BarColours() {
+    const auto deep = [](ImVec4 c) { return ImVec4(c.x * 0.7f, c.y * 0.7f, c.z * 0.7f, c.w); };
+    switch (SpartanSettings::Get().enemy_bar_colour) {
+    case 1: return {Ink::Gold, deep(Ink::Gold), Ink::Text};
+    case 2: return {Ink::Bronze, deep(Ink::Bronze), Ink::Text};
+    case 3: return {Ink::Silver, deep(Ink::Silver), Ink::Gold};
+    case 4: return {Ink::Platinum, deep(Ink::Platinum), Ink::Gold};
+    default: return {Ink::AccentHi, Ink::Accent, Ink::Gold};
     }
-    const float since = ms(now - seen[1].at);
-    const float alpha = std::min(std::clamp(ms(now - shown_at) / kFadeInMs, 0.0f, 1.0f),
-                                 std::clamp((ms(kShown) - since) / kFadeOutMs, 0.0f, 1.0f));
-    const auto ink = [&](ImVec4 c, float a = 1.0f) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * a * alpha)); };
-    const float fraction = SpartanActors::Fraction(slot[1].health, slot[1].max_health);
-    const float drain = std::clamp((since - ms(kHold)) / kDrainMs, 0.0f, 1.0f);
-    const float trail = std::max(trail_from + (fraction - trail_from) * drain, fraction);
+}
+float HealthScale() { return base_scale * float(SpartanSettings::Get().enemy_bar_scale) / 100.0f; }
+float HealthOpacity() { return float(SpartanSettings::Get().enemy_bar_opacity) / 100.0f; }
+ImU32 Faded(ImVec4 c, float alpha) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * alpha)); }
+
+// The health in words, as chosen: "250 / 1000", "25%" or nothing.
+std::string HealthText(float health, float max_health) {
+    char text[48] = "";
+    switch (SpartanSettings::Get().enemy_bar_value) {
+    case SpartanSettings::ValueNumber: std::snprintf(text, sizeof(text), "%.0f / %.0f", std::ceil(health), max_health); break;
+    case SpartanSettings::ValuePercent:
+        std::snprintf(text, sizeof(text), "%.0f%%", std::ceil(SpartanActors::Fraction(health, max_health) * 100.0f));
+        break;
+    }
+    return text;
+}
+
+void TopBar(double now) {
+    const TopBarState& bar = top_bar;
+    constexpr double kFadeInMs = 150.0, kFadeOutMs = 500.0;
+    const double since = now - bar.at;
+    const float alpha = float(std::min(std::clamp((now - bar.shown_at) / kFadeInMs, 0.0, 1.0),
+                                       std::clamp((kBarShownMs - since) / kFadeOutMs, 0.0, 1.0))) * HealthOpacity();
+    const auto ink = [&](ImVec4 c, float a = 1.0f) { return Faded(c, a * alpha); };
+    const BarInk colours = BarColours();
+    const float fraction = SpartanActors::Fraction(bar.health, bar.max_health);
+    const float trail = std::max(bar.trail_from + (fraction - bar.trail_from) * TrailDrained(since), fraction);
 
     ImDrawList* draw = ImGui::GetForegroundDrawList();
-    const float px = base_scale;
+    const float px = HealthScale();
     const float center = ImGui::GetIO().DisplaySize.x * 0.5f;
     ImFont* font = title_font ? title_font : ImGui::GetFont();
     const float font_size = 16.0f * px;
-    char text[48];
-    std::snprintf(text, sizeof(text), "%.0f / %.0f", std::ceil(slot[1].health), slot[1].max_health);
-    const ImVec2 text_size = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text);
+    const std::string text = HealthText(bar.health, bar.max_health);
+    const ImVec2 text_size = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text.c_str());
 
     // The plate, with the red rule of the menu's headings on its top edge, bright in the middle.
-    const float width = 360.0f * px, pad = 12.0f * px, bar_height = 8.0f * px, top = 28.0f * px;
-    const float height = pad * 0.9f + bar_height + 5.0f * px + text_size.y + pad * 0.6f;
+    const float width = 360.0f * px, pad = 12.0f * px, bar_height = 8.0f * px, top = 28.0f * base_scale;
+    const float height = pad * 0.9f + bar_height + (text.empty() ? 0.0f : 5.0f * px + text_size.y) + pad * 0.6f;
     const ImVec2 p0(center - width * 0.5f, top), p1(center + width * 0.5f, top + height);
     const float rounding = 6.0f * px;
     draw->AddRectFilled(p0, p1, ink(Ink::Bg, 0.82f), rounding);
     draw->AddRect(p0, p1, ink(Ink::Line), rounding, 0, 1.0f * px);
-    const ImU32 clear = ink(Ink::Accent, 0.0f), red = ink(Ink::AccentHi);
+    const ImU32 clear = ink(colours.deep, 0.0f), red = ink(colours.bright);
     const float rule = top + 1.0f * px, half = width * 0.5f - rounding;
     draw->AddRectFilledMultiColor(ImVec2(center - half, rule), ImVec2(center, rule + 2.0f * px), clear, red, red, clear);
     draw->AddRectFilledMultiColor(ImVec2(center, rule), ImVec2(center + half, rule + 2.0f * px), red, clear, clear, red);
@@ -1437,12 +1959,12 @@ void HealthDisplay() {
     draw->AddRectFilled(ImVec2(center - bar_half, bar_top), ImVec2(center + bar_half, bar_bottom), ink(Ink::Panel), 2.0f * px);
     if (trail > fraction) {
         draw->AddRectFilled(ImVec2(center - bar_half * trail, bar_top), ImVec2(center + bar_half * trail, bar_bottom),
-                            ink(Ink::Gold, 0.9f), 2.0f * px);
+                            ink(colours.lost, 0.9f), 2.0f * px);
     }
     if (fraction > 0.0f) {
         const float x = std::max(bar_half * fraction, 1.0f * px);
-        draw->AddRectFilledMultiColor(ImVec2(center - x, bar_top), ImVec2(center + x, bar_bottom), ink(Ink::AccentHi),
-                                      ink(Ink::AccentHi), ink(Ink::Accent), ink(Ink::Accent));
+        draw->AddRectFilledMultiColor(ImVec2(center - x, bar_top), ImVec2(center + x, bar_bottom), ink(colours.bright),
+                                      ink(colours.bright), ink(colours.deep), ink(colours.deep));
         draw->AddLine(ImVec2(center - x, bar_top + 0.5f * px), ImVec2(center + x, bar_top + 0.5f * px),
                       ink(ImVec4(1, 1, 1, 1), 0.18f), 1.0f * px);
     }
@@ -1450,8 +1972,303 @@ void HealthDisplay() {
                   1.0f * px);
 
     const ImVec2 at(center - text_size.x * 0.5f, bar_bottom + 5.0f * px);
-    draw->AddText(font, font_size, ImVec2(at.x + px, at.y + px), ink(ImVec4(0, 0, 0, 1), 0.6f), text);
-    draw->AddText(font, font_size, at, ink(Ink::Text), text);
+    draw->AddText(font, font_size, ImVec2(at.x + px, at.y + px), ink(ImVec4(0, 0, 0, 1), 0.6f), text.c_str());
+    draw->AddText(font, font_size, at, ink(Ink::Text), text.c_str());
+}
+
+// Text over the game's picture: dark all around, so it is read on snow and on fire.
+void PictureText(ImDrawList* draw, ImFont* font, float size, ImVec2 at, ImVec4 colour, float alpha, const char* text) {
+    const float edge = std::max(1.0f, size * 0.06f);
+    const ImU32 dark = Faded(Ink::Bg, alpha * 0.7f);
+    for (const ImVec2 side : {ImVec2(-edge, 0), ImVec2(edge, 0), ImVec2(0, -edge), ImVec2(edge, edge * 1.5f)})
+        draw->AddText(font, size, ImVec2(at.x + side.x, at.y + side.y), dark, text);
+    draw->AddText(font, size, at, Faded(colour, alpha), text);
+}
+
+// The picture of the game in the window, as the presenter fits it.
+struct PictureRect {
+    ImVec2 min, size;
+    ImVec2 At(float right, float up) const {
+        return ImVec2(min.x + (right + 1.0f) * 0.5f * size.x, min.y + (1.0f - up) * 0.5f * size.y);
+    }
+};
+PictureRect GamePicture() {
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float wide = std::min(screen.x, screen.y * picture_shape), high = wide / picture_shape;
+    return {ImVec2((screen.x - wide) * 0.5f, (screen.y - high) * 0.5f), ImVec2(wide, high)};
+}
+
+// A blow's number, `age` (0 to 1) of the way through its life, rising from where the blow was.
+void DamageNumber(ImDrawList* draw, ImVec2 from, float amount, bool strong, int lane, float age) {
+    const float px = HealthScale(), out = 1.0f - (1.0f - age) * (1.0f - age);
+    const float alpha = std::min(std::min(age / 0.06f, (1.0f - age) / 0.3f), 1.0f) * HealthOpacity();
+    ImFont* font = title_font ? title_font : ImGui::GetFont();
+    const float size = (strong ? 34.0f : 25.0f) * px;
+    char text[24];
+    std::snprintf(text, sizeof(text), "%.0f", std::max(1.0f, std::round(amount)));
+    const float width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+    PictureText(draw, font, size, ImVec2(from.x - width * 0.5f + float(lane) * (22.0f + 26.0f * out) * px, from.y - size - 52.0f * px * out),
+                strong ? Ink::Gold : Ink::Text, alpha, text);
+}
+
+// The combo's damage so far, ending at `right`: the sum over the menu's fading red rule and its name.
+void ComboTotal(ImDrawList* draw, ImVec2 right, float total) {
+    const float px = HealthScale(), alpha = HealthOpacity(), size = 40.0f * px, small = 17.0f * px;
+    ImFont* font = title_font ? title_font : ImGui::GetFont();
+    char text[24];
+    std::snprintf(text, sizeof(text), "%.0f", total);
+    const float width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+    PictureText(draw, font, size, ImVec2(right.x - width, right.y), Ink::Text, alpha, text);
+    const char* name = Tr("Combo damage");
+    const float name_width = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, name).x;
+    const float rule = right.y + size + 3.0f * px, long_ = std::max(width, name_width) + 20.0f * px;
+    const ImU32 red = Faded(Ink::AccentHi, alpha), clear = Faded(Ink::AccentHi, 0.0f);
+    draw->AddRectFilledMultiColor(ImVec2(right.x - long_, rule), ImVec2(right.x, rule + 2.0f * px), clear, red, red, clear);
+    PictureText(draw, ImGui::GetFont(), small, ImVec2(right.x - name_width, rule + 6.0f * px), Ink::Gold, alpha, name);
+}
+
+// Divides a bar into `parts` equal ones.
+void BarMarks(ImDrawList* draw, ImVec2 p0, ImVec2 p1, int parts, float alpha, float px) {
+    for (int i = 1; i < parts; ++i) {
+        const float x = std::round(p0.x + (p1.x - p0.x) * float(i) / float(parts));
+        draw->AddRectFilled(ImVec2(x, p0.y), ImVec2(x + std::max(1.0f, 1.5f * px), p1.y), Faded(Ink::Bg, alpha));
+    }
+}
+
+// Where something happens to who has the bar: another phase, a scene. Read on the full part and on the empty one.
+void EventMarks(ImDrawList* draw, ImVec2 p0, ImVec2 p1, std::span<const float> marks, float alpha, float px) {
+    if (SpartanSettings::Get().enemy_bar_style == SpartanSettings::StyleNotched) return;
+    const float line = std::max(1.0f, std::round(px));
+    for (const float mark : marks) {
+        const float x = std::round(p0.x + (p1.x - p0.x) * mark);
+        draw->AddRectFilled(ImVec2(x - line, p0.y), ImVec2(x + 2.0f * line, p1.y), Faded(Ink::Bg, alpha * 0.8f));
+        draw->AddRectFilled(ImVec2(x, p0.y), ImVec2(x + line, p1.y), Faded(Ink::Text, alpha));
+    }
+}
+
+// The body of a bar: its health from the left, what was just lost after it, in the chosen style.
+void BarBody(ImDrawList* draw, ImVec2 p0, ImVec2 p1, float fraction, float trail, float alpha, float px) {
+    const int style = SpartanSettings::Get().enemy_bar_style;
+    const auto ink = [&](ImVec4 c, float a = 1.0f) { return Faded(c, a * alpha); };
+    const BarInk colours = BarColours();
+    const float line = std::max(1.0f, px), rounding = style == SpartanSettings::StyleSlim ? 0.0f : 2.0f * px;
+    if (style == SpartanSettings::StyleSlim) {
+        draw->AddRectFilled(ImVec2(p0.x - line, p0.y - line), ImVec2(p1.x + line, p1.y + line), ink(Ink::Bg, 0.8f));
+    } else {
+        const float pad = 3.0f * px;
+        const ImVec2 q0(p0.x - pad, p0.y - pad), q1(p1.x + pad, p1.y + pad);
+        draw->AddRectFilled(q0, q1, ink(Ink::Bg, 0.82f), rounding + pad);
+        draw->AddRect(q0, q1, ink(Ink::Line), rounding + pad, 0, line);
+        draw->AddRectFilled(p0, p1, ink(Ink::Panel), rounding);
+    }
+    const float width = p1.x - p0.x;
+    if (trail > fraction) draw->AddRectFilled(p0, ImVec2(p0.x + width * trail, p1.y), ink(colours.lost, 0.9f), rounding);
+    if (fraction > 0.0f) {
+        const float x = p0.x + std::max(width * fraction, line);
+        draw->AddRectFilledMultiColor(p0, ImVec2(x, p1.y), ink(colours.bright), ink(colours.bright), ink(colours.deep), ink(colours.deep));
+        draw->AddLine(ImVec2(p0.x, p0.y + 0.5f * px), ImVec2(x, p0.y + 0.5f * px), ink(ImVec4(1, 1, 1, 1), 0.18f), line);
+    }
+    if (style == SpartanSettings::StyleNotched) BarMarks(draw, p0, p1, 10, alpha, px);
+}
+
+// The face a name can be written with: the title's, the menu's, or none.
+ImFont* NameFace(const std::string& name) {
+    for (ImFont* font : {title_font, ImGui::GetFont()}) {
+        bool all = font != nullptr && !name.empty();
+        for (const char *at = name.c_str(), *end = at + name.size(); all && at < end;) {
+            unsigned int letter = 0;
+            const int bytes = ImTextCharFromUtf8(&letter, at, end);
+            all = bytes > 0 && letter < 0x10000 && font->IsGlyphInFont(ImWchar(letter));
+            at += std::max(bytes, 1);
+        }
+        if (all) return font;
+    }
+    return nullptr;
+}
+// What an enemy is called: in the game's words, or the port's where the game has none, or in a language it
+// does not come in. Empty: nobody knows.
+std::string EnemyName(const char* object, int boss) {
+    const std::string_view code = SpartanUi::Languages[SpartanUi::language].code;
+    const char* family = boss != SPARTAN_BOSS_NONE ? SpartanHealth::BossName(boss) : SpartanHealth::FamilyName(object);
+    const std::string own = family ? Tr(family) : "";
+    const std::string game = SpartanHealth::NameOf(object, boss);
+    const bool foreign = code == "cs" || code == "id" || code == "zh";
+    if (foreign && NameFace(own)) return own;
+    return NameFace(game) ? game : NameFace(own) ? own : "";
+}
+
+// The bar of an enemy, its middle low at `foot`: what is over and under it, and its size.
+struct BarShape {
+    float px, width, height, text, under, over;
+    explicit BarShape(float size, bool named = false)
+        : px(HealthScale()), width((size > 1.2f ? 160.0f : 112.0f) * px),
+          height((SpartanSettings::Get().enemy_bar_style == SpartanSettings::StyleSlim ? 4.0f : 7.0f) * px),
+          text(std::max(11.0f, 14.0f * px)),
+          under(SpartanSettings::Get().enemy_bar_value == SpartanSettings::ValueNone ? 0.0f : text + 5.0f * px),
+          over(named ? std::max(12.0f, 15.0f * px) + 6.0f * px : 0.0f) {}
+    SpartanHealth::Plate Plate(ImVec2 foot) const {
+        return {foot.x - width * 0.5f, foot.y - under - height - over, width, over + height + under};
+    }
+};
+void EnemyBar(ImDrawList* draw, const SpartanHealth::Plate& plate, const BarShape& shape, const std::string& name, float health, float most, float trail, float alpha, std::span<const float> marks) {
+    const float px = shape.px, y = plate.y - plate.up + shape.over;
+    alpha *= HealthOpacity();
+    if (ImFont* font = shape.over > 0.0f ? NameFace(name) : nullptr) {
+        const float size = shape.over - 6.0f * px, width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, name.c_str()).x;
+        PictureText(draw, font, size, ImVec2(plate.x + (plate.width - width) * 0.5f, y - shape.over), Ink::Text, alpha, name.c_str());
+    }
+    BarBody(draw, ImVec2(plate.x, y), ImVec2(plate.x + plate.width, y + shape.height), SpartanActors::Fraction(health, most), trail, alpha, px);
+    EventMarks(draw, ImVec2(plate.x, y), ImVec2(plate.x + plate.width, y + shape.height), marks, alpha, px);
+    if (const std::string text = HealthText(health, most); !text.empty()) {
+        ImFont* font = title_font ? title_font : ImGui::GetFont();
+        const float width = font->CalcTextSizeA(shape.text, FLT_MAX, 0.0f, text.c_str()).x;
+        PictureText(draw, font, shape.text, ImVec2(plate.x + (plate.width - width) * 0.5f, y + shape.height + 4.0f * px), Ink::Text, alpha, text.c_str());
+    }
+}
+
+// The bars over the enemies: the nearest keep their place, the others make room for them.
+void EnemyBars(ImDrawList* draw, const PictureRect& picture) {
+    struct Shown {
+        SpartanHealth::Bar* bar;
+        BarShape shape;
+    };
+    std::vector<Shown> shown;
+    std::vector<SpartanHealth::Plate> plates;
+    for (SpartanHealth::Bar& bar : health_tracker.AllBars()) {
+        bar.drawn = {};
+        const SpartanCreature& creature = bar.creature;
+        float right, up;
+        const float* top = creature.top;
+        for (int i = 0; i < std::min(health_view.count, int(SPARTAN_CREATURES)); ++i)
+            if (health_view.creatures[i].number == creature.number) top = health_view.creatures[i].top; // the generated frame's
+        if (bar.shown <= 0 || !SpartanHealth::Project(health_view.matrix, top, right, up) || std::abs(right) > 1.05f || up < -1.0f)
+            continue;
+        const bool large = creature.size > 1.2f;
+        if (up > (large ? 3.0f : 1.1f)) continue;
+        if (SpartanSettings::Get().enemy_names && bar.name_language != SpartanUi::language) {
+            bar.name_language = SpartanUi::language;
+            bar.name = EnemyName(creature.name, bar.boss);
+            if (SpartanHealth::Logging()) std::printf("Health log: name %s: \"%s\"\n", creature.name, bar.name.c_str());
+        }
+        const BarShape shape(creature.size, SpartanSettings::Get().enemy_names && !bar.name.empty());
+        const float room = 2.0f * (shape.over + shape.height + 14.0f * shape.px) / picture.size.y;
+        shown.push_back({&bar, shape});
+        plates.push_back(shape.Plate(picture.At(right, std::min(up, 1.0f - room - 2.0f * shape.under / picture.size.y))));
+        if (ImFont* font = shape.over > 0.0f ? NameFace(bar.name) : nullptr)
+            plates.back().side = std::max(0.0f, (font->CalcTextSizeA(shape.over - 6.0f * shape.px, FLT_MAX, 0.0f, bar.name.c_str()).x - shape.width) * 0.5f);
+    }
+    std::vector<size_t> order(shown.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::ranges::sort(order, {}, [&](size_t i) { return shown[i].bar->creature.away; });
+    std::vector<SpartanHealth::Plate> spread;
+    for (const size_t i : order) spread.push_back(plates[i]);
+    SpartanHealth::Spread(spread, 8.0f * HealthScale());
+    for (size_t i = spread.size(); i-- > 0;) { // the nearest over the others
+        SpartanHealth::Bar& bar = *shown[order[i]].bar;
+        bar.raised += (spread[i].up - bar.raised) * (bar.shown < 0.2f ? 1.0f : std::min(1.0f, ImGui::GetIO().DeltaTime * 12.0f));
+        spread[i].up = bar.raised;
+        bar.drawn = spread[i];
+        float marks[SPARTAN_LIMITS];
+        const int count = std::clamp(bar.creature.limit_count, 0, int(SPARTAN_LIMITS));
+        for (int m = 0; m < count; ++m) marks[m] = SpartanActors::Fraction(bar.creature.limits[m], bar.creature.most);
+        EnemyBar(draw, spread[i], shown[order[i]].shape, bar.name, bar.creature.health, bar.creature.most, bar.trail.At(HealthNow()), bar.shown,
+                 {marks, size_t(count)});
+    }
+}
+
+// The bar of a boss, its middle low at `foot`, `width` wide: his name over it, the menu's face larger.
+void BossBarAt(ImDrawList* draw, ImVec2 foot, float width, const std::string& name, float health, float most, float trail, float alpha,
+               std::span<const float> marks) {
+    const float px = HealthScale(), height = 12.0f * px;
+    const std::string text = HealthText(health, most);
+    const float small = std::max(11.0f, 15.0f * px), under = text.empty() ? 0.0f : small + 7.0f * px;
+    const ImVec2 p0(foot.x - width * 0.5f, foot.y - under - height);
+    alpha *= HealthOpacity();
+    BarBody(draw, p0, ImVec2(p0.x + width, p0.y + height), SpartanActors::Fraction(health, most), trail, alpha, px);
+    EventMarks(draw, p0, ImVec2(p0.x + width, p0.y + height), marks, alpha, px);
+    if (!text.empty()) {
+        ImFont* font = title_font ? title_font : ImGui::GetFont();
+        const float wide = font->CalcTextSizeA(small, FLT_MAX, 0.0f, text.c_str()).x;
+        PictureText(draw, font, small, ImVec2(foot.x - wide * 0.5f, p0.y + height + 5.0f * px), Ink::Text, alpha, text.c_str());
+    }
+    if (ImFont* font = NameFace(name)) {
+        const float size = 26.0f * px, wide = font->CalcTextSizeA(size, FLT_MAX, 0.0f, name.c_str()).x;
+        PictureText(draw, font, size, ImVec2(foot.x - wide * 0.5f, p0.y - size - 9.0f * px), Ink::Gold, alpha, name.c_str());
+    }
+}
+
+// The menu's sample, beside its panel: what is on, over a dark picture, drawn as in the game.
+void HealthSample() {
+    const auto& s = SpartanSettings::Get();
+    if (!s.enemy_health_bar && !s.boss_health_bar && s.damage_numbers == SpartanSettings::NumbersOff) return;
+    const float k = menu_k, size = HealthScale();
+    const ImGuiViewport* screen = ImGui::GetMainViewport();
+    const float panel = std::min(860.0f * k, screen->Size.x * 0.5f), room = screen->Size.x - panel; // as Menu has it
+    const float wide = std::min(room - 40.0f * k, 640.0f * k), high = 320.0f * k;
+    const ImVec2 p0(screen->Pos.x + panel + (room - wide) * 0.5f, screen->Pos.y + (screen->Size.y - high) * 0.5f);
+    const ImVec2 p1(p0.x + wide, p0.y + high);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(p0, p1);
+    draw->AddRectFilledMultiColor(p0, p1, ImGui::GetColorU32(Ink::Raised), ImGui::GetColorU32(Ink::Raised),
+                                  ImGui::GetColorU32(Ink::Bg), ImGui::GetColorU32(Ink::Bg));
+    draw->AddRect(p0, p1, ImGui::GetColorU32(Ink::Line), 0.0f, 0, std::max(1.0f, k));
+    const float middle = (p0.x + p1.x) * 0.5f, low = p1.y - (s.boss_health_bar ? 90.0f * size : 0.0f) - 30.0f * k;
+    static constexpr float horse[] = {0.9f, 0.75f, 0.6f, 0.4f}, centaur[] = {0.792f, 0.205f}; // the game's own
+    if (s.boss_health_bar) BossBarAt(draw, ImVec2(middle, p1.y - 16.0f * k), wide * 0.7f, Tr("Poseidon"), 640.0f, 1000.0f, 0.72f, 1.0f, horse);
+    if (s.enemy_health_bar) {
+        const BarShape shape(0.6f, s.enemy_names);
+        EnemyBar(draw, shape.Plate(ImVec2(middle, low)), shape, Tr("Centaur"), 240.0f, 375.0f, 0.78f, 1.0f, centaur);
+    }
+    if (s.damage_numbers != SpartanSettings::NumbersOff) {
+        const float from = low - (s.enemy_health_bar ? (s.enemy_names ? 58.0f : 34.0f) * size : 0.0f);
+        DamageNumber(draw, ImVec2(middle, from), 48.0f, false, 0, 0.4f);
+        DamageNumber(draw, ImVec2(middle, from), 125.0f, true, 1, 0.4f);
+    }
+    if (s.damage_numbers == SpartanSettings::NumbersCombo) ComboTotal(draw, ImVec2(p1.x - 24.0f * k, p0.y + 24.0f * k), 1240.0f);
+    draw->PopClipRect();
+}
+
+void HealthDisplay() {
+    const double now = HealthNow();
+    if (TopBarOn(now)) TopBar(now);
+    if (!health_shown) return;
+    using SpartanHealth::Tracker;
+    const auto& s = SpartanSettings::Get();
+    const PictureRect picture = GamePicture();
+    ImDrawList* draw = ImGui::GetBackgroundDrawList();
+    draw->PushClipRect(picture.min, ImVec2(picture.min.x + picture.size.x, picture.min.y + picture.size.y)); // not over the black bars
+    EnemyBars(draw, picture);
+    if (const SpartanHealth::BossBar& boss = health_tracker.Boss(); boss.shown > 0) {
+        BossBarAt(draw, ImVec2(picture.At(0.0f, 0.0f).x, picture.min.y + picture.size.y - 26.0f * base_scale),
+                  std::min(640.0f * HealthScale(), picture.size.x * 0.7f), EnemyName(boss.object.c_str(), boss.boss),
+                  boss.health, boss.most, boss.trail.At(now), boss.shown, {boss.marks, size_t(boss.mark_count)});
+    }
+    if (s.damage_numbers != SpartanSettings::NumbersOff) {
+        const float px = HealthScale();
+        std::array<SpartanHealth::Plate, Tracker::Bars> plates;
+        size_t count = 0;
+        for (const SpartanHealth::Bar& bar : health_tracker.AllBars())
+            if (bar.drawn.width > 0) plates[count++] = bar.drawn;
+        for (int i = 0; i < Tracker::Numbers; ++i) {
+            const SpartanHealth::Number& number = health_tracker.All()[i];
+            float right, up;
+            if (!Tracker::Alive(number, now) || !SpartanHealth::Project(health_view.matrix, number.at, right, up) ||
+                std::abs(right) > 1.0f || std::abs(up) > 1.0f)
+                continue;
+            ImVec2 from = picture.At(right, up);
+            for (const SpartanHealth::Bar& bar : health_tracker.AllBars())
+                if (bar.drawn.width > 0 && bar.creature.body == number.body)
+                    from = ImVec2(bar.drawn.x + bar.drawn.width * 0.5f, bar.drawn.y - bar.drawn.up);
+            from.y = SpartanHealth::Above({plates.data(), count}, from.x, from.y, 60.0f * px, 90.0f * px) - 2.0f * px;
+            if (from.y < picture.min.y + 90.0f * px) from = picture.At(right, up); // no room over the bars
+            DamageNumber(draw, from, number.amount, number.strong, number.lane,
+                         float((now - number.born) / Tracker::NumberMs));
+        }
+    }
+    if (s.damage_numbers == SpartanSettings::NumbersCombo && health_tracker.ComboTotal() > 0.0f) {
+        ComboTotal(draw, picture.At(0.95f, 0.16f), health_tracker.ComboTotal());
+    }
+    draw->PopClipRect();
 }
 
 // The game's text dialog: what is typed, and how to finish (keyboard or controller).
@@ -1481,145 +2298,406 @@ void TextEntryBox() {
     ImGui::End();
 }
 
-// One save (or one answer) of the game's save list as a card: its picture on the left when the list
-// has pictures, then its lines: the first is the name, the second the place, the rest (date,
-// difficulty, play time) in grey. `draw` false only measures. Returns the card's height.
-float SaveCard(ImVec2 at, float width, const std::string& text, ImTextureData* picture, bool pictures, bool selected,
-               bool draw) {
-    const float px = base_scale;
-    const float pad = 12.0f * px, gap = 16.0f * px;
-    const ImVec2 picture_size(192.0f * px, 108.0f * px);
-    ImFont* font = ImGui::GetFont();
-    const float size = ImGui::GetFontSize(), name_size = size * 1.15f;
-    const float text_x = pad + (pictures ? picture_size.x + gap : 0.0f);
-    const float wrap = std::max(width - text_x - pad, 40.0f * px);
+ImTextureData* LoadArt(const char* name);
+
+// The save screen's texts in the game's language (SPARTAN_LANGUAGE): the runtime sends them in
+// English. Columns: French, Spanish, German, Italian, Portuguese, Russian, Chinese, Polish.
+constexpr const char* kSaveTexts[][9] = {
+    {"Save game", "Sauvegarder", "Guardar partida", "Spiel speichern", "Salva partita", "Salvar jogo", "Сохранить игру", "保存游戏", "Zapisz grę"},
+    {"Load game", "Charger une partie", "Cargar partida", "Spiel laden", "Carica partita", "Carregar jogo", "Загрузить игру", "读取游戏", "Wczytaj grę"},
+    {"Delete save", "Supprimer la sauvegarde", "Borrar partida guardada", "Spielstand löschen", "Elimina salvataggio", "Excluir save", "Удалить сохранение", "删除存档", "Usuń zapis"},
+    {"New save", "Nouvelle sauvegarde", "Nueva partida guardada", "Neuer Spielstand", "Nuovo salvataggio", "Novo save", "Новое сохранение", "新存档", "Nowy zapis"},
+    {"Overwrite this save?", "Écraser cette sauvegarde ?", "¿Sobrescribir esta partida guardada?", "Diesen Spielstand überschreiben?", "Sovrascrivere questo salvataggio?", "Sobrescrever este save?", "Перезаписать это сохранение?", "覆盖此存档？", "Nadpisać ten zapis?"},
+    {"Overwrite", "Écraser", "Sobrescribir", "Überschreiben", "Sovrascrivi", "Sobrescrever", "Перезаписать", "覆盖", "Nadpisz"},
+    {"Cancel", "Annuler", "Cancelar", "Abbrechen", "Annulla", "Cancelar", "Отмена", "取消", "Anuluj"},
+    {"Location unavailable", "Lieu indisponible", "Ubicación no disponible", "Ort nicht verfügbar", "Luogo non disponibile", "Local indisponível", "Место недоступно", "位置不可用", "Lokalizacja niedostępna"},
+    {"Date unavailable", "Date indisponible", "Fecha no disponible", "Datum nicht verfügbar", "Data non disponibile", "Data indisponível", "Дата недоступна", "日期不可用", "Data niedostępna"},
+    {"Difficulty / play time unavailable", "Difficulté / temps de jeu indisponibles", "Dificultad / tiempo de juego no disponibles", "Schwierigkeit / Spielzeit nicht verfügbar", "Difficoltà / tempo di gioco non disponibili", "Dificuldade / tempo de jogo indisponíveis", "Сложность / время игры недоступны", "难度 / 游戏时间不可用", "Poziom trudności / czas gry niedostępne"},
+    {"Preview unavailable", "Aperçu indisponible", "Vista previa no disponible", "Vorschau nicht verfügbar", "Anteprima non disponibile", "Prévia indisponível", "Предпросмотр недоступен", "预览不可用", "Podgląd niedostępny"},
+    {"Move", "Déplacer", "Mover", "Bewegen", "Sposta", "Mover", "Перемещение", "移动", "Ruch"},
+    {"Confirm", "Confirmer", "Confirmar", "Bestätigen", "Conferma", "Confirmar", "Подтвердить", "确认", "Potwierdź"},
+    {"Back", "Retour", "Volver", "Zurück", "Indietro", "Voltar", "Назад", "返回", "Wstecz"},
+    {"Skip 10", "Sauter 10", "Saltar 10", "10 überspringen", "Salta 10", "Pular 10", "На 10", "跳过 10", "Przeskocz 10"},
+    {"First / last", "Premier / dernier", "Primero / último", "Erster / letzter", "Primo / ultimo", "Primeiro / último", "Первое / последнее", "最前 / 最后", "Pierwszy / ostatni"},
+    {"Save limit reached: overwrite a save", "Limite de sauvegardes atteinte : écrasez une sauvegarde", "Límite de partidas alcanzado: sobrescribe una", "Speicherlimit erreicht: Spielstand überschreiben", "Limite di salvataggi raggiunto: sovrascrivine uno", "Limite de saves atingido: sobrescreva um save", "Достигнут предел сохранений: перезапишите одно", "存档已达上限：请覆盖一个存档", "Osiągnięto limit zapisów: nadpisz jeden"},
+    {"Older saves not shown:", "Anciennes sauvegardes non affichées :", "Partidas antiguas no mostradas:", "Ältere Spielstände nicht angezeigt:", "Salvataggi più vecchi non mostrati:", "Saves mais antigos não mostrados:", "Старые сохранения не показаны:", "未显示的较早存档：", "Starsze zapisy niepokazane:"},
+};
+
+// The column of kSaveTexts for the game's language id, 0 (English) for the others; Chinese only with
+// its font loaded. Japanese has no font in the overlay: English.
+int SaveLanguage() {
+    static const int id = [] {
+        const char* v = std::getenv("SPARTAN_LANGUAGE");
+        return v ? std::atoi(v) : 1;
+    }();
+    switch (id) {
+    case 2: case 22: return 1;           // French, French (Canada)
+    case 3: case 20: return 2;           // Spanish, Spanish (Latin America)
+    case 4: return 3;                    // German
+    case 5: return 4;                    // Italian
+    case 7: case 17: return 5;           // Portuguese, Portuguese (Brazil)
+    case 8: return 6;                    // Russian
+    case 10: case 11: return SpartanUi::chinese_font ? 7 : 0;
+    case 16: return 8;                   // Polish
+    default: return 0;
+    }
+}
+
+// `text` in the game's language, line by line (a save's place and details come from the game).
+std::string SaveTr(std::string_view text) {
+    const int column = SaveLanguage();
+    std::string out;
+    for (size_t start = 0; start <= text.size();) {
+        const size_t end = std::min(text.find('\n', start), text.size());
+        const std::string_view line = text.substr(start, end - start);
+        const char* shown = nullptr;
+        for (const auto& row : kSaveTexts) {
+            if (line == row[0]) shown = row[column];
+        }
+        if (start) out += '\n';
+        out += shown ? std::string_view(shown) : line;
+        start = end + 1;
+    }
+    return out;
+}
+
+// A button icon drawn at `c` (centre), `s` tall, in the style of the controller chosen in the
+// launcher (SPARTAN_GLYPHS: xbox, nintendo, keyboard; PlayStation otherwise): the d-pad's up and down
+// (`face` 0), the confirm button (1) or the back button (2), these swapped by the menu's option, the
+// d-pad's left and right (3), the left and right shoulder buttons (4, 5: Q and E on the keyboard), the
+// left and right triggers (6, 7: Home and End).
+float PadIcon(ImDrawList* dl, ImFont* font, ImVec2 c, float s, int face, bool swapped) {
+    static const std::string style = [] {
+        const char* v = std::getenv("SPARTAN_GLYPHS");
+        return std::string(v ? v : "playstation");
+    }();
+    const auto rgb = [](int r, int g, int b, float a = 1.0f) { return IM_COL32(r, g, b, int(a * 255.0f)); };
+    const ImU32 cap = rgb(0x2a, 0x22, 0x22), edge = rgb(0x8a, 0x81, 0x7a), ink = rgb(0xe6, 0xe0, 0xd8);
+    const float r = s * 0.5f, w = std::max(1.5f, s * 0.07f);
+    const auto key = [&](const char* label, float width) { // a keyboard key, its label inside
+        const ImVec2 p0(c.x - width * 0.5f, c.y - r), p1(c.x + width * 0.5f, c.y + r);
+        dl->AddRectFilled(p0, p1, cap, s * 0.18f);
+        dl->AddRect(p0, p1, edge, s * 0.18f, 0, w);
+        const float ts = s * 0.48f;
+        const ImVec2 size = font->CalcTextSizeA(ts, FLT_MAX, 0.0f, label);
+        dl->AddText(font, ts, ImVec2(c.x - size.x * 0.5f, c.y - size.y * 0.5f), ink, label);
+        return width;
+    };
+    if (face >= 4 && face <= 7) {
+        const bool left = face == 4 || face == 6, trigger = face >= 6;
+        const char* label = style == "keyboard" ? (trigger ? (left ? "Home" : "End") : left ? "Q" : "E")
+                            : style == "xbox"   ? (trigger ? (left ? "LT" : "RT") : left ? "LB" : "RB")
+                            : style == "nintendo" ? (trigger ? (left ? "ZL" : "ZR") : left ? "L" : "R")
+                                                  : (trigger ? (left ? "L2" : "R2") : left ? "L1" : "R1");
+        return key(label, std::max(s * 1.3f, font->CalcTextSizeA(s * 0.48f, FLT_MAX, 0.0f, label).x + s * 0.5f));
+    }
+    if (face == 0 || face == 3) {
+        const bool across = face == 3; // left and right instead of up and down
+        if (style == "keyboard") { // the two arrow keys, side by side
+            const float kw = s * 0.9f;
+            for (int i = 0; i < 2; ++i) {
+                const ImVec2 k(c.x + (i ? 0.5f : -0.5f) * (kw + s * 0.12f), c.y);
+                dl->AddRectFilled(ImVec2(k.x - kw * 0.5f, k.y - r), ImVec2(k.x + kw * 0.5f, k.y + r), cap, s * 0.18f);
+                dl->AddRect(ImVec2(k.x - kw * 0.5f, k.y - r), ImVec2(k.x + kw * 0.5f, k.y + r), edge, s * 0.18f, 0, w);
+                const float a = s * 0.2f, dir = i ? 1.0f : -1.0f;
+                if (across) {
+                    dl->AddTriangleFilled(ImVec2(k.x + dir * a, k.y), ImVec2(k.x - dir * a * 0.6f, k.y - a),
+                                          ImVec2(k.x - dir * a * 0.6f, k.y + a), ink);
+                } else {
+                    dl->AddTriangleFilled(ImVec2(k.x, k.y + dir * a), ImVec2(k.x - a, k.y - dir * a * 0.6f),
+                                          ImVec2(k.x + a, k.y - dir * a * 0.6f), ink);
+                }
+            }
+            return kw * 2.0f + s * 0.12f;
+        }
+        // The d-pad: a cross, up and down (or left and right) lit.
+        const float arm = r * 0.36f;
+        const ImU32 dim = rgb(0x5a, 0x4e, 0x4a);
+        dl->AddRectFilled(ImVec2(c.x - r, c.y - arm), ImVec2(c.x + r, c.y + arm), dim, s * 0.06f);
+        dl->AddRectFilled(ImVec2(c.x - arm, c.y - r), ImVec2(c.x + arm, c.y + r), dim, s * 0.06f);
+        if (across) {
+            dl->AddRectFilled(ImVec2(c.x - r, c.y - arm), ImVec2(c.x - arm, c.y + arm), ink, s * 0.06f);
+            dl->AddRectFilled(ImVec2(c.x + arm, c.y - arm), ImVec2(c.x + r, c.y + arm), ink, s * 0.06f);
+        } else {
+            dl->AddRectFilled(ImVec2(c.x - arm, c.y - r), ImVec2(c.x + arm, c.y - arm), ink, s * 0.06f);
+            dl->AddRectFilled(ImVec2(c.x - arm, c.y + arm), ImVec2(c.x + arm, c.y + r), ink, s * 0.06f);
+        }
+        return s;
+    }
+    if (style == "keyboard") {
+        const char* label = face == 1 ? "Enter" : "Esc";
+        return key(label, std::max(s, font->CalcTextSizeA(s * 0.48f, FLT_MAX, 0.0f, label).x + s * 0.5f));
+    }
+    const bool south = (face == 1) != swapped; // confirm is the bottom button unless swapped
+    if (style == "xbox" || style == "nintendo") {
+        const bool xbox = style == "xbox";
+        const char* letter = xbox ? (south ? "A" : "B") : (south ? "B" : "A");
+        dl->AddCircleFilled(c, r, xbox ? (south ? rgb(0x3f, 0xae, 0x49) : rgb(0xd9, 0x37, 0x2f)) : cap, 32);
+        if (!xbox) dl->AddCircle(c, r - w * 0.5f, edge, 32, w);
+        const float ts = s * 0.62f;
+        const ImVec2 size = font->CalcTextSizeA(ts, FLT_MAX, 0.0f, letter);
+        dl->AddText(font, ts, ImVec2(c.x - size.x * 0.5f, c.y - size.y * 0.5f), ink, letter);
+        return s;
+    }
+    // PlayStation: a dark button with the cross (blue) or the circle (red).
+    dl->AddCircleFilled(c, r, cap, 32);
+    dl->AddCircle(c, r - w * 0.5f, edge, 32, w);
+    const float m = r * 0.42f, line = std::max(2.0f, s * 0.1f);
+    if (south) {
+        const ImU32 blue = rgb(0x6b, 0x9a, 0xe8);
+        dl->AddLine(ImVec2(c.x - m, c.y - m), ImVec2(c.x + m, c.y + m), blue, line);
+        dl->AddLine(ImVec2(c.x - m, c.y + m), ImVec2(c.x + m, c.y - m), blue, line);
+    } else {
+        dl->AddCircle(c, m * 1.1f, rgb(0xe5, 0x55, 0x5e), 32, line);
+    }
+    return s;
+}
+
+// A save's text, one line each: the name, the place, the date, then difficulty and play time; an
+// unreadable save has two lines and the new save (or an answer) one.
+std::vector<std::string_view> SaveLines(const std::string& text) {
     std::vector<std::string_view> lines;
     for (size_t start = 0; start <= text.size();) {
         const size_t end = std::min(text.find('\n', start), text.size());
-        lines.emplace_back(text.data() + start, end - start);
+        if (end > start) lines.emplace_back(text.data() + start, end - start);
         start = end + 1;
     }
-    const auto line_gap = [&](size_t i) { return i == 0 && lines.size() > 1 ? 4.0f * px : 1.0f * px; };
-    float text_h = 0.0f;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        const char* begin = lines[i].data();
-        text_h += font->CalcTextSizeA(i == 0 ? name_size : size, FLT_MAX, wrap, begin, begin + lines[i].size()).y +
-                  line_gap(i);
-    }
-    const float height = std::max(pictures ? picture_size.y : 0.0f, text_h) + pad * 2.0f;
-    if (!draw) {
-        return height;
-    }
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 max(at.x + width, at.y + height);
-    const float rounding = 6.0f * px;
-    dl->AddRectFilled(at, max, ImGui::GetColorU32(selected ? Ink::AccentDeep : Ink::Card), rounding);
-    dl->AddRect(at, max, ImGui::GetColorU32(selected ? Ink::AccentHi : Ink::Line), rounding, 0,
-                (selected ? 2.0f : 1.0f) * px);
-    if (selected) {
-        dl->AddRectFilled(ImVec2(at.x, at.y + rounding), ImVec2(at.x + 4.0f * px, max.y - rounding),
-                          ImGui::GetColorU32(Ink::AccentHi));
-    }
-    if (pictures) {
-        const ImVec2 p0(at.x + pad, at.y + (height - picture_size.y) * 0.5f);
-        const ImVec2 p1(p0.x + picture_size.x, p0.y + picture_size.y);
-        if (picture) {
-            dl->AddImage(picture->GetTexRef(), p0, p1);
-        } else { // the new save: no picture yet
-            dl->AddRectFilled(p0, p1, ImGui::GetColorU32(Ink::Panel), 4.0f * px);
-            const ImVec2 c((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
-            const float k = 16.0f * px;
-            const ImU32 ink = ImGui::GetColorU32(selected ? Ink::AccentHi : Ink::Muted);
-            dl->AddLine(ImVec2(c.x - k, c.y), ImVec2(c.x + k, c.y), ink, 3.0f * px);
-            dl->AddLine(ImVec2(c.x, c.y - k), ImVec2(c.x, c.y + k), ink, 3.0f * px);
-        }
-        dl->AddRect(p0, p1, ImGui::GetColorU32(Ink::Line), 4.0f * px, 0, 1.0f * px);
-    }
-    float y = at.y + (height - text_h) * 0.5f;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        const float s = i == 0 ? name_size : size;
-        const ImVec4 ink = i <= 1 ? Ink::Text : Ink::Muted;
-        const char* begin = lines[i].data();
-        const char* end = begin + lines[i].size();
-        dl->AddText(font, s, ImVec2(at.x + text_x, y), ImGui::GetColorU32(ink), begin, end, wrap);
-        y += font->CalcTextSizeA(s, FLT_MAX, wrap, begin, end).y + line_gap(i);
-    }
-    return height;
+    return lines;
 }
 
-// The game's save list (sceSaveDataDialog) in the menu's look: the action ("Load game") in the title
-// face over the red rule, then a card per save, the chosen one in red. Asked to overwrite, the new
-// save is shown first (its picture and the details of the one it replaces), then the answers.
+// The item whose large picture is shown: a confirmation shows the new save's, kept after the answers.
+int ChoiceLargeWanted() {
+    return choice_preview_label.empty() ? choice_index : int(choice_items.size());
+}
+
+// A row of a list still being read (its text may be there from before).
+bool ChoiceWaiting(int i) {
+    return choice_row && i < int(choice_loaded.size()) && !choice_loaded[i];
+}
+
+// A picture fitted to `p0`-`p1` by cropping its UVs (no stretching), or the new save's "+" when null (an
+// empty frame while `waiting` for the picture).
+void SavePicture(ImDrawList* dl, ImTextureData* picture, ImVec2 p0, ImVec2 p1, bool selected, float k, bool waiting = false) {
+    if (picture) {
+        const float box = (p1.x - p0.x) / (p1.y - p0.y), art = float(picture->Width) / float(picture->Height);
+        const float u = art > box ? box / art : 1.0f, v = art > box ? 1.0f : art / box;
+        dl->AddImage(picture->GetTexRef(), p0, p1, ImVec2((1.0f - u) * 0.5f, (1.0f - v) * 0.5f),
+                     ImVec2((1.0f + u) * 0.5f, (1.0f + v) * 0.5f));
+    } else {
+        dl->AddRectFilled(p0, p1, ImGui::GetColorU32(Ink::Panel));
+        const ImVec2 c((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
+        const float arm = waiting ? 0.0f : std::min(p1.x - p0.x, p1.y - p0.y) * 0.16f, w = std::max(2.0f, 3.0f * k);
+        const ImU32 ink = ImGui::GetColorU32(selected ? Ink::AccentHi : Ink::Muted);
+        dl->AddLine(ImVec2(c.x - arm, c.y), ImVec2(c.x + arm, c.y), ink, w);
+        dl->AddLine(ImVec2(c.x, c.y - arm), ImVec2(c.x, c.y + arm), ink, w);
+    }
+    dl->AddRect(p0, p1, ImGui::GetColorU32(Ink::Line), 0.0f, 0, std::max(1.0f, k));
+}
+
+// The game's save list (sceSaveDataDialog) over the whole screen, in the F1 menu's look: the brand bar
+// on top, the saves on the left (at most half the screen, the chosen one in red), the chosen save's
+// picture and details on the right, the keys in the bar below. Asked to overwrite, the answers are the
+// list and the right shows the new save's picture and the save it replaces. Sized by the screen's
+// height (by the width where it is narrower than 4:3), so every aspect ratio gets the same list and
+// the picture takes the width left.
 void ChoiceBox() {
+    static ImTextureData* emblem = LoadArt("spartanport.png");
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float px = base_scale;
-    const float width = std::min(760.0f * px, viewport->WorkSize.x * 0.92f);
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
-                                   viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(0.97f);
+    const float W = viewport->Size.x, H = viewport->Size.y, ox = viewport->Pos.x, oy = viewport->Pos.y;
+    const float k = SpartanLayout::FitScale(W, H);
+    ImGui::SetNextWindowPos(viewport->Pos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
     ImGui::Begin("##choice", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
-                     ImGuiWindowFlags_NoFocusOnAppearing);
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs |
+                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const auto rgba = [](int r, int g, int b, float a = 1.0f) { return IM_COL32(r, g, b, int(a * 255.0f)); };
+    ImFont* body = ImGui::GetFont();
+    ImFont* display = title_font && !SpartanUi::cjk ? title_font : body;
+    const ImU32 text = ImGui::GetColorU32(Ink::Text), muted = ImGui::GetColorU32(Ink::Muted),
+                line = ImGui::GetColorU32(Ink::Line), gold = rgba(0xb8, 0x86, 0x2b),
+                bar = rgba(0x0d, 0x0b, 0x0b, 0.94f), red = ImGui::GetColorU32(Ink::AccentHi);
+
     const bool confirm = !choice_preview_label.empty();
     const size_t details = confirm ? choice_title.find("\n\n") : std::string::npos;
-    const std::string heading = choice_title.substr(0, details);
-    ImGui::PushTextWrapPos(0.0f);
-    if (title_font) ImGui::PushFont(title_font, kTitleSize * 0.85f);
-    ImGui::TextColored(Ink::Text, "%s", heading.c_str());
-    if (title_font) ImGui::PopFont();
-    ImGui::PopTextWrapPos();
-    HeadingRule();
-    const float inner = ImGui::GetContentRegionAvail().x;
-    const float card_gap = 8.0f * px;
-    if (confirm) {
-        // The new save: its picture, then the save it would replace.
-        std::string text = choice_preview_label;
-        if (details != std::string::npos) text += "\n" + choice_title.substr(details + 2);
-        ImTextureData* preview = choice_textures.size() > choice_items.size() ? choice_textures.back() : nullptr;
-        const float h = SaveCard(ImGui::GetCursorScreenPos(), inner, text, preview, true, false, true);
-        ImGui::Dummy(ImVec2(inner, h + card_gap));
-    }
+    const std::string heading = SaveTr(choice_title.substr(0, details));
     const int count = int(choice_items.size());
     const size_t listed = std::min(choice_textures.size(), choice_items.size());
-    const bool pictures = !confirm && std::any_of(choice_textures.begin(), choice_textures.begin() + listed,
-                                                  [](ImTextureData* tex) { return tex != nullptr; });
+    const int saves = count - (choice_row && count && choice_names[0].empty()); // without the new save's row
+    const bool pictures = choice_row ? saves > 0
+                                     : !confirm && std::any_of(choice_textures.begin(), choice_textures.begin() + listed,
+                                                               [](ImTextureData* tex) { return tex != nullptr; });
     const auto picture_of = [&](int i) { return pictures && i < int(listed) ? choice_textures[i] : nullptr; };
-    float total = 0.0f;
-    for (int i = 0; i < count; ++i) {
-        total += SaveCard(ImVec2(), inner, choice_items[i], picture_of(i), pictures, false, false) +
-                 (i + 1 < count ? card_gap : 0.0f);
+
+    // The game darkened behind, darker under the list.
+    const float top = oy + 64.0f * k, bottom = oy + H - 52.0f * k;
+    const float list_w = std::min(W * 0.5f, 760.0f * k);
+    dl->AddRectFilled(ImVec2(ox, oy), ImVec2(ox + W, oy + H), rgba(6, 5, 5, 0.62f));
+    dl->AddRectFilledMultiColor(ImVec2(ox + list_w, top), ImVec2(ox + list_w + 260.0f * k, bottom),
+                                rgba(13, 11, 11, 0.55f), rgba(13, 11, 11, 0.0f), rgba(13, 11, 11, 0.0f),
+                                rgba(13, 11, 11, 0.55f));
+
+    // Brand bar: the launcher's icon and SPARTANPORT, then the action as the open tab.
+    dl->AddRectFilled(ImVec2(ox, oy), ImVec2(ox + W, top), bar);
+    dl->AddLine(ImVec2(ox, top), ImVec2(ox + W, top), line, std::max(1.0f, k));
+    float x = ox + 28.0f * k;
+    if (emblem) {
+        const float eh = 40.0f * k, ew = eh * emblem->Width / emblem->Height;
+        dl->AddImage(emblem->GetTexRef(), ImVec2(x, oy + 12.0f * k), ImVec2(x + ew, oy + 12.0f * k + eh));
+        x += ew + 12.0f * k;
     }
-    // A long list scrolls in its own area, between the heading and the keys.
-    const float most = viewport->WorkSize.y * 0.86f - ImGui::GetCursorPosY() - ImGui::GetFrameHeightWithSpacing() * 2.0f;
-    ImGui::BeginChild("##saves", ImVec2(inner, std::min(total, std::max(most, 120.0f * px))), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
+    const float brand = 20.0f * k;
+    dl->AddText(display, brand, ImVec2(x, oy + (64.0f * k - brand) * 0.5f), text, "SPARTANPORT");
+    x = ox + 300.0f * k;
+    dl->AddLine(ImVec2(x, oy), ImVec2(x, top), line, std::max(1.0f, k));
+    const float tab = 17.0f * k;
+    const float tab_w = display->CalcTextSizeA(tab, FLT_MAX, 0.0f, heading.c_str()).x;
+    x += 18.0f * k;
+    dl->AddRectFilled(ImVec2(x, oy), ImVec2(x + tab_w + 40.0f * k, top), rgba(0xc8, 0x1e, 0x25, 0.12f));
+    dl->AddRectFilled(ImVec2(x, top - 3.0f * k), ImVec2(x + tab_w + 40.0f * k, top), red);
+    dl->AddText(display, tab, ImVec2(x + 20.0f * k, oy + (64.0f * k - tab) * 0.5f), text, heading.c_str());
+
+    // At the bar's right end: the chosen save of how many, and what the runtime has to say of the list.
+    if (choice_row && saves > 0) {
+        const int at = choice_index + 1 - (count - saves);
+        const std::string place = (at ? std::to_string(at) + " / " : "") + std::to_string(saves);
+        float end = ox + W - 30.0f * k;
+        end -= body->CalcTextSizeA(tab, FLT_MAX, 0.0f, place.c_str()).x;
+        dl->AddText(body, tab, ImVec2(end, oy + (64.0f * k - tab) * 0.5f), text, place.c_str());
+        std::string note = SaveTr(choice_note);
+        if (const size_t gap = note.find("\n\n"); gap != std::string::npos) note.replace(gap, 2, "  ·  ");
+        std::ranges::replace(note, '\n', ' ');
+        const float from = x + tab_w + 60.0f * k, note_w = body->CalcTextSizeA(tab, FLT_MAX, 0.0f, note.c_str()).x;
+        end -= 28.0f * k;
+        const float size = tab * std::min(1.0f, std::max(end - from, 1.0f) / std::max(note_w, 1.0f)); // narrow screens
+        if (!note.empty())
+            dl->AddText(body, size, ImVec2(end - note_w * size / tab, oy + (64.0f * k - size) * 0.5f), gold, note.c_str());
+    }
+
+    // The list: a row per save (picture, place, date) or per answer.
+    dl->AddRectFilled(ImVec2(ox, top), ImVec2(ox + list_w, bottom), rgba(13, 11, 11, 0.86f));
+    dl->AddLine(ImVec2(ox + list_w, top), ImVec2(ox + list_w, bottom), line, std::max(1.0f, k));
+    const float lx = ox + 46.0f * k, lw = list_w - 76.0f * k;
+    const float row_h = (pictures ? 104.0f : 56.0f) * k, gap = 8.0f * k;
+    const float view_top = top + 22.0f * k, view_bottom = bottom - 18.0f * k, view_h = view_bottom - view_top;
+    const float total = count * row_h + std::max(count - 1, 0) * gap;
+    const float centre = choice_index * (row_h + gap) + row_h * 0.5f;
+    const float scroll = std::clamp(centre - view_h * 0.5f, 0.0f, std::max(total - view_h, 0.0f));
+    // The F1 menu's thin track on the left, here as where the list is scrolled to.
+    const float track_x = ox + 20.0f * k;
+    dl->AddRectFilled(ImVec2(track_x, view_top), ImVec2(track_x + 3.0f * k, view_bottom), ImGui::GetColorU32(Ink::Card));
+    if (total > view_h) {
+        const float thumb = view_h * view_h / total, thumb_y = view_top + scroll / (total - view_h) * (view_h - thumb);
+        dl->AddRectFilled(ImVec2(track_x, thumb_y), ImVec2(track_x + 3.0f * k, thumb_y + thumb), ImGui::GetColorU32(Ink::Accent));
+    }
+    const float size = 18.0f * k, small = 15.0f * k;
+    dl->PushClipRect(ImVec2(ox, view_top), ImVec2(ox + list_w, view_bottom), true);
     for (int i = 0; i < count; ++i) {
+        const float y = view_top + i * (row_h + gap) - scroll;
+        if (y + row_h < view_top || y > view_bottom) continue;
         const bool selected = i == choice_index;
-        const float h = SaveCard(ImGui::GetCursorScreenPos(), inner, choice_items[i], picture_of(i), pictures,
-                                 selected, true);
-        ImGui::Dummy(ImVec2(inner, h));
-        if (selected) {
-            ImGui::SetScrollHereY(0.5f);
+        const ImVec2 p0(lx, y), p1(lx + lw, y + row_h);
+        dl->AddRectFilled(p0, p1, selected ? rgba(0xa4, 0x16, 0x1a, 0.42f) : rgba(0x1d, 0x17, 0x17, 0.78f));
+        dl->AddRect(p0, p1, selected ? red : line, 0.0f, 0, std::max(1.0f, (selected ? 2.0f : 1.0f) * k));
+        if (selected) dl->AddRectFilled(p0, ImVec2(p0.x + 5.0f * k, p1.y), red);
+        const std::string item = SaveTr(choice_items[i]);
+        const auto lines = SaveLines(item);
+        float tx = p0.x + 24.0f * k;
+        if (pictures) {
+            const float ph = row_h - 20.0f * k;
+            SavePicture(dl, picture_of(i), ImVec2(tx - 8.0f * k, y + 10.0f * k),
+                        ImVec2(tx - 8.0f * k + ph * 16.0f / 9.0f, y + 10.0f * k + ph), selected, k, ChoiceWaiting(i));
+            tx += ph * 16.0f / 9.0f + 10.0f * k;
         }
-        if (i + 1 < count) {
-            ImGui::Dummy(ImVec2(inner, card_gap));
+        const std::string_view main = lines.size() >= 3 ? lines[1] : lines.empty() ? std::string_view() : lines[0];
+        const std::string_view sub = lines.size() >= 3 ? lines[2] : lines.size() == 2 ? lines[1] : std::string_view();
+        const float block = size + (sub.empty() ? 0.0f : 6.0f * k + small);
+        const float ty = y + (row_h - block) * 0.5f;
+        dl->PushClipRect(ImVec2(tx, y), ImVec2(p1.x - 12.0f * k, y + row_h), true);
+        dl->AddText(body, size, ImVec2(tx, ty), selected ? IM_COL32_WHITE : text, main.data(), main.data() + main.size(), 0.0f);
+        if (!sub.empty())
+            dl->AddText(body, small, ImVec2(tx, ty + size + 6.0f * k), muted, sub.data(), sub.data() + sub.size(), 0.0f);
+        dl->PopClipRect();
+    }
+    dl->PopClipRect();
+
+    // The chosen save (or the new save, asked to overwrite): a large picture, the place, the rest.
+    std::string chosen;
+    ImTextureData* picture = nullptr;
+    bool show = pictures;
+    if (confirm) {
+        chosen = choice_preview_label;
+        if (details != std::string::npos) chosen += "\n" + choice_title.substr(details + 2);
+        picture = choice_textures.size() > choice_items.size() ? choice_textures.back() : nullptr;
+        show = true;
+    } else if (count) {
+        chosen = choice_items[choice_index];
+        picture = picture_of(choice_index);
+    }
+    if (choice_large && choice_large_index == ChoiceLargeWanted()) picture = choice_large;
+    chosen = SaveTr(chosen);
+    if (show && !chosen.empty()) {
+        const auto lines = SaveLines(chosen);
+        const float area = ox + list_w + 64.0f * k, rw = ox + W - 64.0f * k - area;
+        const float place_size = 34.0f * k, info = 19.0f * k, info_gap = 8.0f * k;
+        const size_t first = lines.size() >= 3 ? 1 : 0;
+        const float text_h = place_size + 26.0f * k + float(lines.size() - 1) * (info + info_gap);
+        const float room = view_h - text_h - 24.0f * k;
+        const float pw = std::min(rw, room * 16.0f / 9.0f), ph = pw * 9.0f / 16.0f;
+        const float rx = area + (rw - pw) * 0.5f; // wide screens: centred in the room right of the list
+        if (pw > 80.0f * k) {
+            const ImVec2 p0(rx, view_top + 4.0f * k), p1(rx + pw, view_top + 4.0f * k + ph);
+            dl->AddRectFilled(ImVec2(p0.x + 10.0f * k, p0.y + 12.0f * k), ImVec2(p1.x + 10.0f * k, p1.y + 12.0f * k),
+                              rgba(0, 0, 0, 0.45f));
+            SavePicture(dl, picture, p0, p1, true, k, !confirm && ChoiceWaiting(choice_index));
+            float y = p1.y + 24.0f * k;
+            const std::string_view place = lines.empty() ? std::string_view() : lines[first];
+            dl->PushClipRect(ImVec2(rx, y), ImVec2(rx + pw, view_bottom), true);
+            dl->AddText(display, place_size, ImVec2(rx, y), text, place.data(), place.data() + place.size());
+            y += place_size + 10.0f * k;
+            dl->AddRectFilledMultiColor(ImVec2(rx, y), ImVec2(rx + pw * 0.6f, y + 2.0f * k), gold,
+                                        rgba(0xb8, 0x86, 0x2b, 0.0f), rgba(0xb8, 0x86, 0x2b, 0.0f), gold);
+            y += 16.0f * k;
+            for (size_t i = 0; i < lines.size(); ++i) {
+                if (i == first || (i == 0 && !confirm && first == 1)) continue; // the game's name: the same on every save
+                dl->AddText(body, info, ImVec2(rx, y), i == 0 ? gold : muted, lines[i].data(),
+                            lines[i].data() + lines[i].size());
+                y += info + info_gap;
+            }
+            dl->PopClipRect();
         }
     }
-    ImGui::PopStyleVar();
-    ImGui::EndChild();
-    ImGui::Spacing();
-    const bool choice_swapped = SpartanSettings::Get().menu_confirm_swap.load(std::memory_order_relaxed) != 0;
-    DisabledText(choice_swapped
-        ? PadText("Up/Down or D-pad: choose   Enter or Circle (B): OK   Esc or Cross (A): cancel",
-                  "Up/Down or D-pad: choose   Enter or B: OK   Esc or A: cancel",
-                  "Up/Down or D-pad: choose   Enter or A: OK   Esc or B: cancel")
-        : PadText("Up/Down or D-pad: choose   Enter or Cross (A): OK   Esc or Circle (B): cancel",
-                  "Up/Down or D-pad: choose   Enter or A: OK   Esc or B: cancel",
-                  "Up/Down or D-pad: choose   Enter or B: OK   Esc or A: cancel"));
+
+    // Keys bar.
+    dl->AddRectFilled(ImVec2(ox, bottom), ImVec2(ox + W, oy + H), bar);
+    dl->AddLine(ImVec2(ox, bottom), ImVec2(ox + W, bottom), line, std::max(1.0f, k));
+    // Keys bar: Move, Confirm and Back with the chosen controller's icons, from the right; then, in a
+    // list long enough to need them, the longer moves.
+    const bool swapped = SpartanSettings::Get().menu_confirm_swap.load(std::memory_order_relaxed) != 0;
+    const float key_size = 17.0f * k, icon = 30.0f * k, mid = bottom + 26.0f * k;
+    const int column = SaveLanguage();
+    float right = ox + W - 30.0f * k;
+    for (int face = 2; face >= 0; --face) {
+        const char* label = kSaveTexts[11 + face][column];
+        // Measure the icon first (keys are wider), then draw it right-aligned.
+        const float iw = PadIcon(dl, body, ImVec2(-1e5f, -1e5f), icon, face, swapped);
+        PadIcon(dl, body, ImVec2(right - iw * 0.5f, mid), icon, face, swapped);
+        right -= iw + 10.0f * k;
+        const float lw = body->CalcTextSizeA(key_size, FLT_MAX, 0.0f, label).x;
+        dl->AddText(body, key_size, ImVec2(right - lw, mid - key_size * 0.5f), rgba(0xc9, 0xc4, 0xbd), label);
+        right -= lw + 34.0f * k;
+    }
+    for (int pair = 0; choice_row && count > SpartanSaveList::Jump && pair < 2; ++pair) {
+        for (int face = 5 + pair * 2; face >= 4 + pair * 2; --face) {
+            const float iw = PadIcon(dl, body, ImVec2(-1e5f, -1e5f), icon, face, swapped);
+            PadIcon(dl, body, ImVec2(right - iw * 0.5f, mid), icon, face, swapped);
+            right -= iw + 6.0f * k;
+        }
+        const char* label = kSaveTexts[14 + pair][column];
+        const float lw = body->CalcTextSizeA(key_size, FLT_MAX, 0.0f, label).x;
+        dl->AddText(body, key_size, ImVec2(right - 4.0f * k - lw, mid - key_size * 0.5f), rgba(0xc9, 0xc4, 0xbd), label);
+        right -= lw + 38.0f * k;
+    }
     ImGui::End();
 }
 
@@ -1698,7 +2776,7 @@ void LoadingScreen() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     const float W = viewport->Size.x, H = viewport->Size.y, ox = viewport->Pos.x, oy = viewport->Pos.y;
-    const float k = H / 1080.0f;
+    const float k = SpartanLayout::FitScale(W, H);
     const float t = float(ImGui::GetTime()), dt = std::min(ImGui::GetIO().DeltaTime, 0.05f);
     const u32 done = loading_done, total = loading_total, stage = loading_stage;
     const float frac = total ? std::clamp(float(done) / float(total), 0.0f, 1.0f) : 0.0f;
@@ -1722,7 +2800,7 @@ void LoadingScreen() {
         }
     }
 
-    const bool cjk = SpartanUi::chinese || SpartanUi::loading_language != int(SpartanUi::LoadingLanguage::Menu);
+    const bool cjk = SpartanUi::cjk || SpartanUi::loading_language != int(SpartanUi::LoadingLanguage::Menu);
     ImFont* body = ImGui::GetFont();
     ImFont* display = title_font && !cjk ? title_font : body;
     const float L = ox + 140.0f * k, R = ox + W - 140.0f * k, y = oy + H - 210.0f * k;
@@ -1989,36 +3067,29 @@ void ApplyLanguage(int index) {
     TakeTrophyTexts(texts, trophy_labels, trophy_rows, trophy_entries);
 }
 
-// The language row (the Insert menu's Game tab and the trophy window's Notifications page): "Same as the
-// launcher", then every language the overlay can draw (Chinese once its font is loaded).
+// The language row (the F1 menu's Game tab and the trophy window's Notifications page): "Same as the
+// launcher", then every language the overlay can draw (Chinese, Japanese and Korean once their font is loaded).
 void LanguageRow() {
     auto& s = SpartanSettings::Get();
-    Row(Tr("Language"));
     const char* env = std::getenv("SPARTAN_UI_LANGUAGE");
     const int launcher = SpartanUi::FindLanguage(env ? env : "");
     const std::string same = std::string(Tr("Same as the launcher")) + " (" + SpartanUi::Languages[launcher].name + ")";
-    const int chosen = s.ui_language;
-    const char* preview = chosen >= 0 ? SpartanUi::Languages[chosen].name : same.c_str();
-    if (ImGui::BeginCombo("##value", preview)) {
-        if (ImGui::Selectable(same.c_str(), chosen < 0)) {
-            s.ui_language = -1;
-            ApplyLanguage(launcher);
-            SpartanSettings::Save();
-        }
-        for (int i = 0; i < SpartanUi::LanguageCount; ++i) {
-            if (SpartanUi::Languages[i].code == "zh" && !SpartanUi::chinese_font) {
-                continue;
-            }
-            if (ImGui::Selectable(SpartanUi::Languages[i].name, chosen == i)) {
-                s.ui_language = i;
-                ApplyLanguage(i);
-                SpartanSettings::Save();
-            }
-        }
-        ImGui::EndCombo();
+    // "Same as the launcher" first, then every language the overlay can draw.
+    std::vector<const char*> names{same.c_str()};
+    std::vector<int> ids{-1};
+    for (int i = 0; i < SpartanUi::LanguageCount; ++i) {
+        if (!SpartanUi::CanDraw(i)) continue;
+        names.push_back(SpartanUi::Languages[i].name);
+        ids.push_back(i);
     }
-    Help(Tr("The language of this menu and of the trophies. Until you choose one, the launcher's is used."));
-    ImGui::PopID();
+    int index = int(std::find(ids.begin(), ids.end(), s.ui_language.load()) - ids.begin());
+    if (index >= int(ids.size())) index = 0;
+    if (IndexRow("Language", index, names.data(), int(names.size()),
+                 "The language of this menu and of the trophies. Until you choose one, the launcher's is used.")) {
+        s.ui_language = ids[index];
+        ApplyLanguage(ids[index] >= 0 ? ids[index] : launcher);
+        SpartanSettings::Save();
+    }
 }
 
 // Trophy notices: queued by spartanportgpu_toast/spartanportgpu_toast_icon (any thread), drawn by Render in the
@@ -2074,51 +3145,53 @@ void NotificationsPage() {
     const auto T = [](const char* english) { return Tr(english); };
     SpartanToast::Options o = SpartanToast::GetOptions();
     bool changed = false;
+    menu_k = base_scale;
     if (BeginRows("##trophy_notifications")) {
         LanguageRow();
-        Row(T("Theme"));
         const char* themes[int(Theme::Count)];
         for (int i = 0; i < int(Theme::Count); ++i) {
-            themes[i] = T(SpartanToast::ThemeLabel(Theme(i)));
+            themes[i] = SpartanToast::ThemeLabel(Theme(i));
         }
         int theme = int(o.theme);
-        if (ImGui::Combo("##value", &theme, themes, int(Theme::Count))) {
+        if (IndexRow("Theme", theme, themes, int(Theme::Count),
+                     "How an unlocked trophy is shown. Original is the port's own notice.")) {
             o.theme = Theme(theme);
             changed = true;
         }
-        Help(T("How an unlocked trophy is shown. Original is the port's own notice."));
-        ImGui::PopID();
-        Row(T("Mute the sound"));
-        changed |= ImGui::Checkbox("##value", &o.muted);
-        Help(T("No sound plays without a sound file in user/custom_trophy."));
-        ImGui::PopID();
-        Row(T("Volume"));
+        changed |= ToggleRow("Mute the sound", o.muted, "No sound plays without a sound file in user/custom_trophy.");
         ImGui::BeginDisabled(o.muted);
-        changed |= ImGui::SliderInt("##value", &o.volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::EndDisabled();
-        ImGui::PopID();
-        Row(T("Time on screen"));
-        changed |= ImGui::SliderFloat("##value", &o.hold_seconds, 0.0f, 20.0f,
-                                      o.hold_seconds < 0.05f ? T("Theme default") : "%.1f s",
-                                      ImGuiSliderFlags_AlwaysClamp);
-        if (o.hold_seconds < 0.05f) {
-            o.hold_seconds = 0.0f;
+        {
+            float volume = float(o.volume);
+            char text[16];
+            std::snprintf(text, sizeof(text), "%d%%", o.volume);
+            if (FloatRow("Volume", volume, 0.0f, 100.0f, 5.0f, text)) {
+                o.volume = int(volume);
+                changed = true;
+            }
         }
-        ImGui::PopID();
+        ImGui::EndDisabled();
+        {
+            char text[24];
+            std::snprintf(text, sizeof(text), "%.1f s", o.hold_seconds);
+            changed |= FloatRow("Time on screen", o.hold_seconds, 0.0f, 20.0f, 0.5f,
+                                o.hold_seconds < 0.05f ? T("Theme default") : text);
+            if (o.hold_seconds < 0.05f) {
+                o.hold_seconds = 0.0f;
+            }
+        }
         if (o.theme == Theme::CardCinematic) {
-            Row(T("Platinum light"));
-            changed |= ImGui::SliderInt("##value", &o.cinematic_intensity, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::PopID();
+            float light = float(o.cinematic_intensity);
+            char text[16];
+            std::snprintf(text, sizeof(text), "%d%%", o.cinematic_intensity);
+            if (FloatRow("Platinum light", light, 0.0f, 100.0f, 5.0f, text)) {
+                o.cinematic_intensity = int(light);
+                changed = true;
+            }
         }
         if (o.theme != Theme::Original) {
-            Row(T("Animate the platinum"));
-            changed |= ImGui::Checkbox("##value", &o.platinum_animation);
-            Help(T("Off: the platinum shows its own picture, like the other trophies."));
-            ImGui::PopID();
-            Row(T("Write the grade"));
-            changed |= ImGui::Checkbox("##value", &o.grade_label);
-            Help(T("The grade's name before the second line."));
-            ImGui::PopID();
+            changed |= ToggleRow("Animate the platinum", o.platinum_animation,
+                                 "Off: the platinum shows its own picture, like the other trophies.");
+            changed |= ToggleRow("Write the grade", o.grade_label, "The grade's name before the second line.");
         }
         ImGui::EndTable();
     }
@@ -2439,7 +3512,7 @@ bool HandleTrophyEvent(const SDL_Event& event) {
         } else if (!event.key.repeat && (key == SDLK_Q || key == SDLK_E)) {
             SetTrophyPage(1);
         } else if (!event.key.repeat && (key == SDLK_F8 || key == SDLK_ESCAPE || key == SDLK_BACKSPACE ||
-                                         key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_INSERT)) {
+                                         key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_F1)) {
             SetTrophyView(false);
         }
         return true;
@@ -2510,7 +3583,7 @@ bool HandleTrophyOptionsEvent(const SDL_Event& event) {
             SetTrophyPage(0);
             return true;
         }
-        if (key == SDLK_F8 || key == SDLK_ESCAPE || key == SDLK_INSERT) {
+        if (key == SDLK_F8 || key == SDLK_ESCAPE || key == SDLK_F1) {
             SetTrophyView(false);
             return true;
         }
@@ -2941,8 +4014,8 @@ void StepEngineFps(int direction) {
 }
 
 // The ImGui context's options, style, fonts and language (Init; also tools/overlay_preview.cpp).
-// The installed font for the preparation screen in Japanese or Korean, merged into the menu font like
-// Chinese's. No font is bundled. False when none is installed: the screen stays in English.
+// The installed font for Japanese or Korean (the preparation screen and the menu), merged into the menu
+// font like Chinese's. No font is bundled. False when none is installed: the text stays in English.
 bool ConfigureLoadingFont(ImFontAtlas* atlas, SpartanUi::LoadingLanguage language) {
     const bool japanese = language == SpartanUi::LoadingLanguage::Japanese;
     std::vector<SpartanUi::ChineseFontFile> candidates;
@@ -2972,13 +4045,19 @@ bool ConfigureLoadingFont(ImFontAtlas* atlas, SpartanUi::LoadingLanguage languag
         if (!SpartanUi::UsableFont(file.path)) {
             continue;
         }
-        static ImVector<ImWchar> ranges; // alive until the atlas is built
+        static ImVector<ImWchar> both[2]; // alive until the atlas is built, one per language
+        ImVector<ImWchar>& ranges = both[japanese ? 0 : 1];
         ImFontGlyphRangesBuilder builder;
         builder.AddRanges(atlas->GetGlyphRangesDefault());
         for (const auto& [english, translated] :
              japanese ? std::span(SpartanUi::LoadingJapanese) : std::span(SpartanUi::LoadingKorean)) {
             builder.AddText(translated);
         }
+        for (const auto& [english, translated] :
+             japanese ? std::span(SpartanUi::JapaneseText) : std::span(SpartanUi::KoreanText)) {
+            builder.AddText(translated);
+        }
+        builder.AddText(japanese ? "日本語" : "한국어");
         builder.BuildRanges(&ranges);
         ImFontConfig config;
         config.MergeMode = true;
@@ -3052,8 +4131,12 @@ void ConfigureContext() {
     c[ImGuiCol_NavCursor] = Ink::AccentHi;
     c[ImGuiCol_TextSelectedBg] = ImVec4(Ink::Accent.x, Ink::Accent.y, Ink::Accent.z, 0.45f);
 
+    // The launcher's text face first, DejaVu Sans merged in for what it lacks (or alone without it).
     ImFontConfig font_config;
     font_config.FontDataOwnedByAtlas = false;
+    const auto launcher_font = SpartanUi::FindLauncherFont().u8string();
+    font_config.MergeMode = !launcher_font.empty() &&
+                            io.Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(launcher_font.c_str()), 18.0f);
     io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(spartanport_font_ttf),
                                    int(spartanport_font_ttf_end - spartanport_font_ttf), 18.0f, &font_config);
     const char* ui_language = std::getenv("SPARTAN_UI_LANGUAGE");
@@ -3065,10 +4148,19 @@ void ConfigureContext() {
         SpartanUi::WantsChinese(wanted_code)) {
         std::printf("Overlay: no usable system CJK font; keeping English menu text\n");
     }
+    // Japanese and Korean whenever installed, so the language list offers them and switches at once.
+    SpartanUi::japanese_font = ConfigureLoadingFont(io.Fonts, SpartanUi::LoadingLanguage::Japanese);
+    SpartanUi::korean_font = ConfigureLoadingFont(io.Fonts, SpartanUi::LoadingLanguage::Korean);
+    const auto menu_font = SpartanUi::LoadingLanguageFor(wanted_code);
+    if ((menu_font == SpartanUi::LoadingLanguage::Japanese && !SpartanUi::japanese_font) ||
+        (menu_font == SpartanUi::LoadingLanguage::Korean && !SpartanUi::korean_font)) {
+        std::printf("Overlay: no usable system CJK font; keeping English menu text\n");
+    }
     SpartanUi::SetLanguage(wanted);
     // The preparation screen follows the launcher language, also where the menu has no table for it.
-    auto loading_language =
-        chosen >= 0 ? SpartanUi::LoadingLanguage::Menu : SpartanUi::LoadingLanguageFor(ui_language ? ui_language : "");
+    // A Japanese or Korean menu already holds the screen's texts and font.
+    auto loading_language = chosen >= 0 || SpartanUi::cjk ? SpartanUi::LoadingLanguage::Menu
+                                                          : SpartanUi::LoadingLanguageFor(ui_language ? ui_language : "");
     if ((loading_language == SpartanUi::LoadingLanguage::Japanese ||
          loading_language == SpartanUi::LoadingLanguage::Korean) &&
         !ConfigureLoadingFont(io.Fonts, loading_language)) {
@@ -3076,7 +4168,7 @@ void ConfigureContext() {
         loading_language = SpartanUi::LoadingLanguage::Menu;
     }
     SpartanUi::loading_language = int(loading_language);
-    if (!SpartanUi::chinese) {
+    if (!SpartanUi::cjk) {
         ImFontConfig title_config;
         title_config.FontDataOwnedByAtlas = false;
         title_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(spartanport_title_ttf),
@@ -3090,6 +4182,18 @@ void ConfigureContext() {
                                            int(spartanport_font_ttf_end - spartanport_font_ttf), kTitleSize, &merge);
         }
     }
+}
+
+// Once: the launcher asked for the native renderer and the game's scenes come from the emulated one.
+static void NoticeRefusedRenderer() {
+    static bool told = false;
+    if (told || !SpartanRenderer::Wanted() ||
+        SpartanRenderer::state.load(std::memory_order_relaxed) != SpartanRenderer::State::Emulated) {
+        return;
+    }
+    told = true;
+    ShowNotice(std::string(Tr("Emulated renderer in use, not the native one")) + ": " + Tr(SpartanRenderer::Refusal()),
+               10000);
 }
 
 // The trophy notifications' fonts, pictures and sounds, once the context has its renderer.
@@ -3126,8 +4230,9 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count, 
     info.Device = instance.GetDevice();
     info.QueueFamily = instance.GetGraphicsQueueFamilyIndex();
     info.Queue = instance.GetGraphicsQueue();
-    // Font atlas plus the save list pictures (up to 33, and a closed list's until freed), the trophy
-    // icons (35) and the notifications' own pictures (a badge and up to 5 animations).
+    // Font atlas plus the save list pictures (up to 2 * SpartanSaveList::Keep + 1 and the large one, and up
+    // to 40 until freed), the trophy icons (35) and the notifications' own pictures (a badge and up to 5
+    // animations).
     info.DescriptorPoolSize = 160;
     info.MinImageCount = std::max(image_count, 2u);
     info.ImageCount = std::max(image_count, 2u);
@@ -3160,7 +4265,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count, 
     overlay_instance = &instance;
     StartNotifications();
     initialized = true;
-    std::printf("Overlay: menu ready (Insert or R3+L2)\n");
+    std::printf("Overlay: menu ready (F1 or R3+L2)\n");
 }
 
 void UpdateTextInput(SDL_Window* window) {
@@ -3182,16 +4287,119 @@ void UpdateTextInput(SDL_Window* window) {
 }
 
 // imgui_mutex held. The backend frees a texture some frames after its last use.
-void RetireChoiceTextures() {
-    for (ImTextureData* tex : choice_textures) {
-        if (tex) {
-            tex->WantDestroyNextFrame = true;
-            choice_retired.push_back(tex);
-        }
+void RetireChoiceTexture(ImTextureData*& tex) {
+    if (tex) {
+        tex->WantDestroyNextFrame = true;
+        choice_retired.push_back(tex);
+        tex = nullptr;
     }
+}
+void RetireChoiceTextures() {
+    for (ImTextureData*& tex : choice_textures) {
+        RetireChoiceTexture(tex);
+    }
+    RetireChoiceTexture(choice_large);
+    choice_large_index = -1;
+    ++choice_generation;
     choice_textures.clear();
     choice_pictures.clear();
     choice_retiring = !choice_retired.empty();
+}
+
+// imgui_mutex held, before NewFrame.
+ImTextureData* ChoiceTexture(const SpartanPng::Image& image) {
+    if (image.rgba.empty()) {
+        return nullptr;
+    }
+    ImTextureData* tex = IM_NEW(ImTextureData)();
+    tex->Create(ImTextureFormat_RGBA32, image.width, image.height);
+    std::memcpy(tex->GetPixels(), image.rgba.data(), image.rgba.size());
+    ImGui::RegisterUserTexture(tex);
+    return tex;
+}
+
+template <typename T>
+bool Reading(const std::future<T>& result) {
+    return result.valid() && result.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+}
+
+// imgui_mutex held, before NewFrame: reads the rows near the chosen one, frees the pictures far from it.
+void UpdateChoiceRows() {
+    using namespace SpartanSaveList;
+    if (Reading(choice_rows_result)) return;
+    if (choice_rows_result.valid()) {
+        auto rows = choice_rows_result.get();
+        if (choice_active && choice_row && choice_rows_generation == choice_generation) {
+            for (ChoiceRowRead& row : rows) {
+                choice_items[row.index] = std::move(row.text);
+                choice_photos[row.index] = std::move(row.photo);
+                if (!Kept(choice_index, row.index)) continue; // the player went on meanwhile
+                choice_textures[row.index] = ChoiceTexture(row.picture);
+                choice_loaded[row.index] = 1;
+            }
+        }
+    }
+    if (!choice_active || !choice_row) return;
+    for (int i = 0; i < int(choice_loaded.size()); ++i) {
+        if (choice_loaded[i] && !Kept(choice_index, i)) {
+            RetireChoiceTexture(choice_textures[i]);
+            choice_loaded[i] = 0;
+        }
+    }
+    if (choice_retired.size() >= 40 - Batch) return; // the descriptor pool (Init): first those are freed
+    std::vector<std::pair<int, std::string>> wanted;
+    for (const int i : ToRead(choice_index, choice_loaded)) wanted.emplace_back(i, choice_names[i]);
+    if (wanted.empty()) return;
+    choice_rows_generation = choice_generation;
+    choice_rows_result = std::async(std::launch::async, [wanted = std::move(wanted), describe = choice_row] {
+        std::vector<ChoiceRowRead> rows;
+        for (const auto& [index, name] : wanted) {
+            char text[2700] = "", icon[720] = "", photo[720] = "";
+            describe(name.c_str(), text, sizeof(text), icon, sizeof(icon), photo, sizeof(photo));
+            ChoiceRowRead& row = rows.emplace_back(index, text, photo);
+            if (icon[0] && !SpartanPng::LoadRgba(icon, row.picture)) {
+                std::printf("Overlay: save list: no picture from %s\n", icon);
+            }
+        }
+        return rows;
+    });
+}
+
+// imgui_mutex held, before NewFrame: loads the chosen item's large picture.
+void UpdateChoiceLarge() {
+    if (Reading(choice_large_result)) return;
+    if (choice_large_result.valid()) {
+        const SpartanPng::Image image = choice_large_result.get();
+        if (choice_active && choice_large_generation == choice_generation) {
+            RetireChoiceTexture(choice_large);
+            choice_large_index = choice_large_loading;
+            choice_large = ChoiceTexture(image);
+        }
+    }
+    const int wanted = ChoiceLargeWanted();
+    if (!choice_active || choice_large_index == wanted || ChoiceWaiting(wanted)) return;
+    SpartanPng::Image small;
+    if (const ImTextureData* tex = wanted < int(choice_textures.size()) ? choice_textures[wanted] : nullptr;
+        tex && tex->Pixels) {
+        small.width = tex->Width;
+        small.height = tex->Height;
+        small.rgba.assign(tex->Pixels, tex->Pixels + tex->GetSizeInBytes());
+    }
+    const std::string path = !choice_preview_label.empty()          ? "*"
+                             : wanted < int(choice_photos.size())   ? choice_photos[wanted]
+                                                                    : "";
+    choice_large_loading = wanted;
+    choice_large_generation = choice_generation;
+    choice_large_result = std::async(std::launch::async, [path, small = std::move(small)] {
+        SpartanPng::Image image;
+        if (path == "*") {
+            const auto jpeg = SpartanSavePhoto::Current();
+            SpartanPng::DecodeRgba(jpeg.data(), jpeg.size(), image);
+        } else if (!path.empty()) {
+            SpartanPng::LoadRgba(path.c_str(), image);
+        }
+        return image.rgba.empty() ? SpartanPng::Enlarge(small) : image;
+    });
 }
 
 // imgui_mutex held, before NewFrame: new pictures become textures, destroyed ones are freed.
@@ -3199,18 +4407,12 @@ void UpdateChoiceTextures() {
     if (!choice_pictures.empty()) {
         choice_textures.assign(choice_pictures.size(), nullptr);
         for (size_t i = 0; i < choice_pictures.size(); ++i) {
-            const SpartanPng::Image& picture = choice_pictures[i];
-            if (picture.rgba.empty()) {
-                continue;
-            }
-            ImTextureData* tex = IM_NEW(ImTextureData)();
-            tex->Create(ImTextureFormat_RGBA32, picture.width, picture.height);
-            std::memcpy(tex->GetPixels(), picture.rgba.data(), picture.rgba.size());
-            ImGui::RegisterUserTexture(tex);
-            choice_textures[i] = tex;
+            choice_textures[i] = ChoiceTexture(choice_pictures[i]);
         }
         choice_pictures.clear();
     }
+    UpdateChoiceRows();
+    UpdateChoiceLarge();
     std::erase_if(choice_retired, [](ImTextureData* tex) {
         if (tex->Status != ImTextureStatus_Destroyed) {
             return false;
@@ -3225,26 +4427,50 @@ void UpdateChoiceTextures() {
 // The save list takes the keys and buttons that move and confirm; the rest stays with the game
 // (held neutral by CapturesInput).
 bool HandleChoiceEvent(const SDL_Event& event) {
+    constexpr int kEnd = 1 << 20; // more than any list
     int move = 0, finish = 0; // finish: 1 accept, 2 cancel
     if (event.type == SDL_EVENT_KEY_DOWN) {
         const SDL_Keycode key = event.key.key;
-        move = key == SDLK_UP || key == SDLK_W ? -1 : key == SDLK_DOWN || key == SDLK_S ? 1 : 0;
+        const bool pressed = !event.key.repeat; // E also opens the list at an altar: held on, it must not move it
+        move = key == SDLK_UP || key == SDLK_W                      ? -1
+               : key == SDLK_DOWN || key == SDLK_S                  ? 1
+               : key == SDLK_PAGEUP || (key == SDLK_Q && pressed)   ? -SpartanSaveList::Jump
+               : key == SDLK_PAGEDOWN || (key == SDLK_E && pressed) ? SpartanSaveList::Jump
+               : key == SDLK_HOME                                   ? -kEnd
+               : key == SDLK_END                                    ? kEnd
+                                                                    : 0;
         finish = key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE ? 1
                  : key == SDLK_ESCAPE || key == SDLK_BACKSPACE                   ? 2
                                                                                  : 0;
     } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         const u8 button = event.gbutton.button;
-        move = button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : button == SDL_GAMEPAD_BUTTON_DPAD_DOWN ? 1 : 0;
+        if (button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) r3_down = true;
+        move = button == SDL_GAMEPAD_BUTTON_DPAD_UP          ? -1
+               : button == SDL_GAMEPAD_BUTTON_DPAD_DOWN      ? 1
+               : button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER  ? -SpartanSaveList::Jump
+               : button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER ? SpartanSaveList::Jump
+                                                             : 0;
         const bool swapped = SpartanSettings::Get().menu_confirm_swap.load(std::memory_order_relaxed) != 0;
         const u8 confirm_btn = swapped ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH;
         const u8 cancel_btn = swapped ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST;
         finish = button == confirm_btn ? 1 : button == cancel_btn ? 2 : 0;
+    } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        // The triggers and R3 are followed here too: left as they were, the next R3 or L2 after the list
+        // would open the F1 menu. With R3 held (that menu's combination) a trigger moves nothing.
+        const bool left = event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+        if (!left && event.gaxis.axis != SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) return false;
+        bool& held = left ? l2_down : r2_down;
+        const bool down = event.gaxis.value > 16000;
+        if (down && !held && !r3_down) move = left ? -kEnd : kEnd;
+        held = down;
+        if (!move) return false;
     } else {
+        if (event.type == SDL_EVENT_GAMEPAD_BUTTON_UP && event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) r3_down = false;
         return event.type == SDL_EVENT_KEY_UP || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP;
     }
     const int count = int(choice_items.size());
-    if (move && count) {
-        choice_index = (choice_index + move + count) % count;
+    if (move) {
+        choice_index = SpartanSaveList::Moved(choice_index, count, move);
     }
     if (finish) {
         choice_result = finish == 1 && count ? choice_index : -2;
@@ -3344,8 +4570,8 @@ bool HandleEvent(const SDL_Event& event) {
             return true;
         }
         if (down && !event.key.repeat &&
-            (event.key.key == SDLK_INSERT || (is_open && event.key.key == SDLK_ESCAPE))) {
-            SetOpen(event.key.key == SDLK_INSERT ? !is_open : false);
+            (event.key.key == SDLK_F1 || (is_open && event.key.key == SDLK_ESCAPE))) {
+            SetOpen(event.key.key == SDLK_F1 ? !is_open : false);
             return true;
         }
         if (!is_open) {
@@ -3499,12 +4725,89 @@ void SetLoadingStage(u32 step) {
     loading_stage = step;
 }
 
+// The mark on the target lock's enemy: a small white point with a dark edge, over the game's picture.
+// The camera tells it every frame of play, so one not told for a while (a pause, a film) is gone.
+struct {
+    std::atomic<bool> on{false};
+    std::atomic<float> right{0.0f}, up{0.0f};
+    std::atomic<s64> at{0};
+} target_mark;
+
+void SetTargetMark(bool on, float right, float up) {
+    target_mark.right.store(right, std::memory_order_relaxed);
+    target_mark.up.store(up, std::memory_order_relaxed);
+    target_mark.at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    target_mark.on.store(on, std::memory_order_release);
+}
+
+static bool TargetMarked() {
+    using Clock = std::chrono::steady_clock;
+    return target_mark.on.load(std::memory_order_acquire) &&
+           Clock::now().time_since_epoch() - Clock::duration(target_mark.at.load(std::memory_order_relaxed)) <
+               std::chrono::milliseconds(200);
+}
+
+static void DrawTargetMark() {
+    const auto [x, y] = SpartanLayout::InPicture(target_mark.right.load(std::memory_order_relaxed),
+                                                 target_mark.up.load(std::memory_order_relaxed),
+                                                 SpartanSettings::Get().fov_world.load(std::memory_order_relaxed), picture_shape);
+    if (std::abs(x) > 1.0f || std::abs(y) > 1.0f) return;
+    const ImVec2 at = GamePicture().At(x, y);
+    ImDrawList* draw = ImGui::GetBackgroundDrawList();
+    draw->AddCircleFilled(at, 8.0f * base_scale, IM_COL32(0, 0, 0, 150));
+    draw->AddCircleFilled(at, 5.5f * base_scale, IM_COL32(255, 255, 255, 235));
+}
+
+void SetHealthFrame(const SpartanHealth::FrameView& frame, float shape) {
+    static constexpr double kStaleMs = 300.0; // no new view: the game is loading or shows a film
+    static uint64_t next_hit = 0, last_view = 0;
+    picture_shape = std::max(shape, 0.1f); // the target's mark needs it too
+    health_shown = health_away = false;
+    if (!SpartanHealth::Wanted()) return;
+    const auto& s = SpartanSettings::Get();
+    const double now = HealthNow();
+    auto& shared = SpartanHealth::Shared();
+    double at = 0.0;
+    SpartanHit hit;
+    const bool known = shared.View(frame.view, health_view, at);
+    health_away = (known && !health_view.play) || s.hud_context_blocked || menu_open || text_entry_active || choice_active || trophy_view;
+    if (!known || health_away || s.hud_hidden || now - at > kStaleMs) {
+        while (shared.Take(~uint64_t(0), next_hit, hit)) {}
+        health_tracker.Clear();
+        return;
+    }
+    if (frame.view != last_view) {
+        while (shared.Take(frame.view, next_hit, hit)) health_tracker.Hit(hit, now);
+        static constexpr float kReach[] = {10.0f, 20.0f, 40.0f, 1e9f}; // near, medium, far, no limit (Kratos is 2 tall)
+        const bool over = s.enemy_health_bar && s.enemy_bars_supported && s.enemy_bar_place == SpartanSettings::BarOver;
+        health_tracker.View(health_view, now, {.when = s.enemy_bar_when, .reach = over ? kReach[std::clamp(s.enemy_bar_distance.load(), 0, 3)] : -1.0f,
+                                               .boss_bar = s.boss_health_bar});
+        last_view = frame.view;
+        if (SpartanHealth::Logging()) {
+            static int boss = SPARTAN_BOSS_NONE;
+            static float most = 0;
+            if (const auto& its = health_tracker.Boss(); its.boss != boss || its.most != most) {
+                std::printf("Health log: boss %d %s: %.0f of %.0f, %d marks\n", its.boss, its.object.c_str(), its.health, its.most, its.mark_count);
+                std::fflush(stdout);
+                boss = its.boss;
+                most = its.most;
+            }
+        }
+    }
+    if (SpartanHealthView before; frame.before && shared.View(frame.before, before, at))
+        health_view = SpartanHealth::Between(before, health_view, frame.share);
+    health_shown = health_tracker.AnyBar() || health_tracker.Boss().shown > 0 ||
+                   (s.damage_numbers != SpartanSettings::NumbersOff &&
+                    (health_tracker.AnyNumber(now) ||
+                     (s.damage_numbers == SpartanSettings::NumbersCombo && health_tracker.ComboTotal() > 0.0f)));
+}
+
 bool Visible() {
     const auto& s = SpartanSettings::Get();
     return initialized && (loading || background_total || PrefetchActive() || CompileNoteActive() ||
                            menu_open || text_entry_active || choice_active || choice_retiring ||
                            toast_active || SpartanToast::Busy() || trophy_view || s.show_fps || NoticeActive() ||
-                           (s.actor_watch_supported && s.enemy_health_bar));
+                           TargetMarked() || health_shown || TopBarOn(HealthNow()));
 }
 
 bool CapturesInput() {
@@ -3523,20 +4826,44 @@ void WaitWhilePaused() {
     }
 }
 
-void BeginChoice(const std::string& title, const std::vector<std::string>& items,
-                 std::vector<SpartanPng::Image> pictures, int focus,
-                 const std::string& preview_label, SpartanPng::Image preview) {
-    std::scoped_lock lock{imgui_mutex};
+// imgui_mutex held.
+static void StartChoice(const std::string& title, const std::vector<std::string>& items,
+                        std::vector<SpartanPng::Image> pictures, int focus,
+                        const std::string& preview_label, SpartanPng::Image preview,
+                        std::vector<std::string> photos) {
     RetireChoiceTextures();
+    choice_row = nullptr;
+    choice_names.clear();
+    choice_loaded.clear();
+    choice_note.clear();
     choice_pictures = std::move(pictures);
     choice_pictures.resize(items.size());
     choice_preview_label = preview_label;
     if (!preview_label.empty()) choice_pictures.push_back(std::move(preview));
     choice_title = title;
     choice_items = items;
+    choice_photos = std::move(photos);
     choice_index = focus >= 0 && focus < int(items.size()) ? focus : 0;
     choice_result = -1;
     choice_active = true;
+}
+
+void BeginChoice(const std::string& title, const std::vector<std::string>& items,
+                 std::vector<SpartanPng::Image> pictures, int focus,
+                 const std::string& preview_label, SpartanPng::Image preview,
+                 std::vector<std::string> photos) {
+    std::scoped_lock lock{imgui_mutex};
+    StartChoice(title, items, std::move(pictures), focus, preview_label, std::move(preview), std::move(photos));
+}
+
+void BeginList(const std::string& title, std::vector<std::string> names, int focus, SaveRow row, const std::string& note) {
+    std::scoped_lock lock{imgui_mutex};
+    const size_t count = names.size();
+    StartChoice(title, std::vector<std::string>(count), {}, focus, {}, {}, std::vector<std::string>(count));
+    choice_row = row;
+    choice_names = std::move(names);
+    choice_loaded.assign(count, 0);
+    choice_note = note;
 }
 
 int PollChoice() {
@@ -3556,6 +4883,10 @@ int PollChoice() {
             RetireChoiceTextures();
         }
     }
+    // The game may delete the chosen save next: a file of it still open here would stay behind (Windows).
+    if (std::scoped_lock lock{imgui_mutex}; choice_result != -1 && (Reading(choice_rows_result) || Reading(choice_large_result))) {
+        return -1;
+    }
     return choice_result;
 }
 
@@ -3570,6 +4901,8 @@ void SetTextEntry(bool active, const std::string& prompt, const std::string& tex
 void DrawWindows() {
     if (loading) {
         LoadingScreen();
+    } else if (TargetMarked()) {
+        DrawTargetMark();
     }
     if (menu_open) {
         Menu();
@@ -3617,10 +4950,11 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     const float ms = std::chrono::duration<float, std::milli>(now - last_present).count();
     last_present = now;
     if (ms > 0.0f && ms < 1000.0f) {
-        frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
+        overlay_frames.Add(ms);
     }
     SpartanFrameStats::Note(ms);
     ConfirmRestart();
+    NoticeRefusedRenderer();
     if (!Visible()) {
         return;
     }
@@ -3628,8 +4962,8 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(extent.width), float(extent.height));
     io.DeltaTime = ms > 0.0f && ms < 1000.0f ? ms / 1000.0f : 1.0f / 60.0f;
-    // UI scale follows the display height (1080p = 1).
-    const float scale = std::max(float(extent.height) / 1080.0f, 0.75f);
+    // UI scale follows the display height (1080p = 1), or a narrow one's width.
+    const float scale = SpartanLayout::UiScale(float(extent.width), float(extent.height));
     if (std::abs(scale - base_scale) > 0.01f) {
         ImGuiStyle& style = ImGui::GetStyle();
         style.ScaleAllSizes(scale / base_scale);

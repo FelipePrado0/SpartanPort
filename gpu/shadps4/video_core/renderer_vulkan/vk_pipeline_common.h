@@ -62,6 +62,11 @@ public:
         return is_compute;
     }
 
+    /// BindResources pushes the descriptors: a binding it is not given keeps what was pushed last.
+    bool PushesDescriptors() const {
+        return uses_push_descriptors;
+    }
+
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
     void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data) const;
 

@@ -8,12 +8,11 @@ use serde_json::Value;
 
 use crate::ui::app::Message;
 use crate::ui::theme;
-use crate::ui::widgets::row::{beside, line, name, tagged};
+use crate::ui::widgets::row::{beside, line, name};
 
 /// The name and the box of a check box row; the name toggles the box too.
 fn parts<'a, F>(
     label: &str,
-    tag: Option<&str>,
     checked: bool,
     on_toggle: Option<F>,
 ) -> (Element<'a, Message>, Element<'a, Message>)
@@ -21,10 +20,7 @@ where
     F: Fn(bool) -> Message + 'a,
 {
     let boxed = check_box(checked).style(theme::checkbox_red);
-    let named: Element<'a, Message> = match tag {
-        Some(tag) => tagged(label, tag),
-        None => name(label).into(),
-    };
+    let named: Element<'a, Message> = name(label).into();
     match on_toggle {
         Some(toggle) => (
             mouse_area(named).on_press(toggle(!checked)).into(),
@@ -46,7 +42,7 @@ pub fn toggle_row<'a, F>(
 where
     F: Fn(bool) -> Message + 'a,
 {
-    let (name, boxed) = parts(label, None, checked, on_toggle);
+    let (name, boxed) = parts(label, checked, on_toggle);
     line(rtl, name, label, boxed, hint)
 }
 
@@ -60,7 +56,7 @@ pub fn checkbox_beside<'a>(
 ) -> Element<'a, Message> {
     let key = key.to_string();
     let toggle = move |on| Message::Set(key.clone(), Value::Bool(on));
-    let (name, boxed) = parts(label, None, checked, Some(toggle));
+    let (name, boxed) = parts(label, checked, Some(toggle));
     beside(rtl, name, label, boxed, action, None)
 }
 
@@ -75,19 +71,4 @@ pub fn checkbox<'a>(
     let key = key.to_string();
     let toggle = move |on| Message::Set(key.clone(), Value::Bool(on));
     toggle_row(rtl, label, checked, Some(toggle), hint)
-}
-
-/// `checkbox` with a small `tag` chip after the name, as "Experimental".
-pub fn checkbox_tagged<'a>(
-    rtl: bool,
-    key: &str,
-    label: &str,
-    tag: &str,
-    checked: bool,
-    hint: Option<&str>,
-) -> Element<'a, Message> {
-    let key = key.to_string();
-    let toggle = move |on| Message::Set(key.clone(), Value::Bool(on));
-    let (name, boxed) = parts(label, Some(tag), checked, Some(toggle));
-    line(rtl, name, label, boxed, hint)
 }

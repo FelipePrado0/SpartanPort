@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use spartanport_launcher::core::game::game_profile;
+
 fn read(relative: &str) -> String {
     let path = format!("{}/../{relative}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
@@ -93,4 +95,18 @@ fn the_appimage_ships_the_rust_launcher() {
         !workflow.contains("venv"),
         "linux-appimage.yml still has the venv"
     );
+}
+
+#[test]
+fn recomplauncher_accepts_the_title_ids_of_the_game_profile() {
+    let manifest: serde_json::Value = serde_json::from_str(&read("recomplauncher.json")).unwrap();
+    let profile = game_profile(Some("CUSA01623"), None).unwrap();
+    assert_eq!(
+        manifest["game"]["check"],
+        serde_json::json!({ "file": "eboot.bin", "ids": profile.ids })
+    );
+    let label = manifest["game"]["label"].as_str().unwrap();
+    for id in profile.ids {
+        assert!(label.contains(id), "the label lacks {id}");
+    }
 }

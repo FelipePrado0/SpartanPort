@@ -44,6 +44,9 @@ public:
                 vk::PipelineStageFlags2 = vk::PipelineStageFlagBits2::eComputeShader,
                 vk::AccessFlags2 = vk::AccessFlagBits2::eShaderRead);
     void NativeAccess(VideoCore::Image&, vk::AccessFlags2);
+    /// The reduced proxy of `image` in layout General for a transfer that changes it, when it holds
+    /// the newest content (null: the native image does).
+    vk::Image EditProxy(const VideoCore::Image& image);
     /// The proxy of `image` for sampling when it holds the current content (else nullopt: the
     /// native image is current). Transitions only after other use (attachment, copy).
     /// Mipmapped targets have one proxy per level: views of one level only. A float target is read

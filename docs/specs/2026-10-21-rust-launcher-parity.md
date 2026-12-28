@@ -4,9 +4,8 @@ Every test method of `tests/test_launcher_*.py`, `tests/test_trophies.py`, `test
 and the controller mapper tests (`tests/test_controller_mappings.py`, `tests/test_controller_mapper_launch.py`,
 `tests/test_controller_mapper_sdl.py`) (the Python launcher 2.7.0, reference `003e42b`, plus the
 generator checks of Task 2) with the Rust test of `launcher-rust/` that covers its behaviour (spec §7).
-`tests/test_launcher_parity_doc.py` keeps this map honest: it finds the methods by scanning those
-files, and fails when one has no row, a row has no status, or a named Rust test does not exist. That
-checker is not itself a row.
+The Python launcher, most of those tests and the checker of this map were removed after the port; the
+map stays as the record of it.
 
 Task 42 of the deepening plan (`docs/plans/2026-10-24-launcher-deepening.md`) merged `main` at
 `9dd2d12`; the rows of the tests `main` added or changed after 2.7.0 name the Rust tests the later

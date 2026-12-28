@@ -183,8 +183,8 @@ fn the_hint_sits_under_the_settings_line_in_the_mockup_words() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());
     for (lang, hint) in [
-        ("en", "In the game: Insert or R3+L2 opens the port's menu."),
-        ("pt", "No jogo: Insert ou R3+L2 abre o menu do port."),
+        ("en", "In the game: F1 or R3+L2 opens the port's menu."),
+        ("pt", "No jogo: F1 ou R3+L2 abre o menu do port."),
     ] {
         state.lang = lang.into();
         let mut ui = simulator(app::view(&state));
@@ -233,7 +233,7 @@ fn the_hint_line_names_the_patches_the_last_start_left_out() {
         "2 patches não encontrados neste eboot.bin na última inicialização (veja o Registro)"
     );
     state.lang = "en".into();
-    let hint = "In the game: Insert or R3+L2 opens the port's menu.";
+    let hint = "In the game: F1 or R3+L2 opens the port's menu.";
     // Every patch applied: the hint.
     last_start_skipped(&state, &[]);
     let _ = follow(&mut state, Cause::Keys(&["user_dir"]));
@@ -604,6 +604,7 @@ fn release(channel: Channel, version: &str, build: Option<&str>) -> Release {
         },
         published: "2026-10-01".to_string(),
         url: "https://example.test/pkg".to_string(),
+        checksum: true,
         page: "https://example.test/page".to_string(),
     }
 }

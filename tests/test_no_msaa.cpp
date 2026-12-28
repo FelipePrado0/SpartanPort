@@ -43,6 +43,7 @@ int main() {
     Image flat{};
     flat.type = static_cast<u64>(ImageType::Color2D);
     flat.last_level = 3;
+    flat.width = flat.height = 7; // 8x8: room for its 4 levels
     ColorBuffer color{};
     color.attrib.num_fragments_log2 = 1;
     color.info.format = static_cast<u32>(DataFormat::Format8_8_8_8);

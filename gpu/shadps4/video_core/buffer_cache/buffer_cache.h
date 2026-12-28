@@ -6,6 +6,7 @@
 #include "spartanport_copy.h"
 
 #include <mutex>
+#include <source_location>
 #include "spartanport_spin_lock.h"
 #include <array>
 #include <deque>
@@ -96,9 +97,12 @@ public:
     /// spartanport: taken by ObtainBuffer while draw resolvers run in parallel (parallel
     /// recording); null otherwise.
     SpartanSpin::RecursiveLock* obtain_lock = nullptr;
-    [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(VAddr device_addr, u32 size,
-                                                             bool is_written,
-                                                             bool is_texel_buffer = false);
+    /// spartanport: `resident` skips the per-draw stream copy of small read-only ranges and uses
+    /// the persistent arena copy, which uploads only pages the CPU changed (native draws).
+    /// `caller`: named in the readback touch log (SPARTAN_FRAME_STATS).
+    [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(
+        VAddr device_addr, u32 size, bool is_written, bool is_texel_buffer = false,
+        bool resident = false, std::source_location caller = std::source_location::current());
 
     /// Attempts to obtain a buffer without modifying the cache contents.
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);
@@ -192,6 +196,9 @@ private:
         }
     };
     IntervalList<Backing> resident_ranges;
+    /// spartanport: the blocks found resident. Residency is only ever added, so a block stays marked (a
+    /// migrated arena binds the same blocks). One bit each: a scene's meshes take a few cache lines.
+    std::vector<bool> resident_blocks_known;
 
     /// spartanport: memory types for arena residency, device-local first; the next one is tried
     /// when a type's heap is out of memory (integrated GPUs: a small carve-out heap). Arena bytes

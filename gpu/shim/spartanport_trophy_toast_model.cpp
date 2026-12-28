@@ -119,7 +119,7 @@ Options ParseOptions(std::string_view text) {
 std::string FormatOptions(const Options& o) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "# Trophy notifications. The game's menu (Insert / R3+L2 > Overlay) writes this file;\n"
+    out << "# Trophy notifications. The game's menu (F1 / R3+L2 > Overlay) writes this file;\n"
         << "# it can also be edited by hand while the game is closed. Sounds, pictures and\n"
         << "# animations go beside it, see docs/TROPHIES.md (Notifications).\n"
         << "# theme: original, card, card_cinematic, corner\n"

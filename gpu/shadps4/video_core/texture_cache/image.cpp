@@ -470,6 +470,7 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
                         std::optional<SubresourceRange> subres_range) {
     auto& last_state = backing->state;
     auto& subresource_states = backing->subresource_states;
+    const size_t num_barriers = barriers.size();
 
     const bool needs_partial_transition =
         subres_range &&
@@ -569,6 +570,9 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
     last_state.layout = dst_layout;
     last_state.access_mask = dst_mask;
     last_state.pl_stage = dst_stage;
+    if (barriers.size() != num_barriers) {
+        Unsteady();
+    }
 }
 
 void Image::GetBlockBarriers(BlockShadow& shadow, Barriers& out_barriers,
@@ -676,6 +680,7 @@ void Image::StitchBlock(const BlockShadow& shadow, Barriers& out_barriers) {
         real.state = real.subresource_states[0];
         real.subresource_states.clear();
     }
+    Unsteady();
 }
 
 vk::ImageLayout Image::BlockLayout(const BlockShadow& shadow) const {

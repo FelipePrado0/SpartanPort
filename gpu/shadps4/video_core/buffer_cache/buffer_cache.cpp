@@ -90,6 +90,7 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     ASSERT_MSG(std::popcount(block_size) == 1, "Sparse block size {} is not a power of 2",
                block_size);
     block_shift = std::bit_width(block_size) - 1;
+    resident_blocks_known.resize(u64{1} << (ADDRESS_SPACE_BITS - block_shift));
     blocks_per_arena_page = arena_page_size / block_size;
     blocks_per_arena_page_shift = arena_page_bits - block_shift;
     // spartanport: residency used to come only from the first device-local type and failed hard
@@ -158,12 +159,22 @@ void BufferCache::RunGuestCopy(const SpartanCopy::Item& item) {
     cache->memory->CopySparseMemory(item.source, dst, item.size);
     auto* buffer = reinterpret_cast<Buffer*>(item.extra);
     buffer->Flush(dst - buffer->mapped_data.data(), item.size);
+    if (SpartanCopy::DiagWatched(item.source, item.size)) [[unlikely]] {
+        const bool zero = std::all_of(dst, dst + item.size, [](u8 byte) { return byte == 0; });
+        std::printf("Copy diag: #%llu copied %#llx+%#llx on thread %u%s\n", SpartanCopy::DiagSeq(),
+                    item.source, item.size, SpartanCopy::DiagThread(), zero ? " (all zero)" : "");
+    }
 }
 
 // Small guest copies run on the copy threads, done before WriteData and fences wait for them
 // (City of Olympia +3.5% against the Vulkan recording thread, whose backlog they waited behind,
 // 2026-11-20). Toggle 524288 (PoolSmallCopies) puts them back on the recording thread.
 void BufferCache::SmallGuestCopy(const SpartanCopy::Item& item) {
+    if (SpartanCopy::DiagWatched(item.source, item.size)) [[unlikely]] {
+        std::printf("Copy diag: #%llu queued %#llx+%#llx on thread %u, tick %llu\n",
+                    SpartanCopy::DiagSeq(), item.source, item.size, SpartanCopy::DiagThread(),
+                    static_cast<unsigned long long>(scheduler.CurrentTick()));
+    }
     if (scheduler.IsRecordingDeferred() && SpartanToggle::Disabled(SpartanToggle::PoolSmallCopies)) {
         scheduler.RecordHostCopy([item] { item.run(item); });
         return;
@@ -331,20 +342,34 @@ void PrintBufferStats() {
 }
 } // namespace
 
+// SPARTAN_PIPE_VERIFY: the blocks remembered as resident are looked up again.
+static const bool VerifyPipe = [] {
+    const char* env = std::getenv("SPARTAN_PIPE_VERIFY");
+    return env && std::strtoul(env, nullptr, 10) != 0;
+}();
+
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
-                                                        bool is_written, bool is_texel_buffer) {
+                                                        bool is_written, bool is_texel_buffer,
+                                                        bool resident, std::source_location caller) {
     std::unique_lock<SpartanSpin::RecursiveLock> lock;
     if (obtain_lock) {
         lock = std::unique_lock{*obtain_lock};
     }
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
+    if (SpartanStats::enabled) {
+        texture_cache.NoteReadbackTouch(device_addr, size,
+                                        is_texel_buffer ? (is_written ? "texel buffer written" : "texel buffer read")
+                                                        : (is_written ? "buffer written" : "buffer read"),
+                                        caller.function_name(), caller.line());
+    }
     const bool stats = BufferStatsEnabled();
     if (stats) {
         PrintBufferStats();
         NoteHotUse(device_addr, size);
     }
     // For read-only buffers use device local stream buffer to reduce renderpass breaks.
-    if (!is_written && size <= STREAM_THRESHOLD && !IsRegionGpuModified(device_addr, size)) {
+    if (!is_written && !resident && size <= STREAM_THRESHOLD &&
+        !IsRegionGpuModified(device_addr, size)) {
         if (stats) {
             auto& region = Stats().regions[RegionKey(device_addr)];
             ++region.stream_count;
@@ -383,6 +408,13 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     const u64 last_block = (device_addr + size - 1) >> block_shift;
     const auto* arena = GetArena(first_block, last_block);
     EnsureResident(arena, first_block, last_block);
+    // spartanport: nothing to upload, the case of nearly every mesh range: SynchronizeMemory tests the
+    // same bits (LockFreeUploadCheck) after setting its copy list up.
+    if (!is_written && !is_texel_buffer && !stats &&
+        !SpartanToggle::Disabled(SpartanToggle::LockFreeUploadCheck) &&
+        !IsRegionCpuModified(device_addr, size)) {
+        return {arena, arena->Offset(device_addr)};
+    }
     const u64 uploaded_before = SpartanStats::buffer_upload_bytes.load(std::memory_order_relaxed);
     SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
     if (stats) {
@@ -400,6 +432,9 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size) {
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferForImage);
+    if (SpartanStats::enabled) {
+        texture_cache.NoteReadbackTouch(device_addr, size, "image upload from memory", "ObtainBufferForImage");
+    }
     if (IsRegionGpuModified(device_addr, size)) {
         return ObtainBuffer(device_addr, size, false);
     }
@@ -507,6 +542,21 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 }
 
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
+    // spartanport: every binding from the arena asks this; the search below runs until it finds the
+    // blocks resident once.
+    u64 known = first_block;
+    while (known <= last_block && resident_blocks_known[known]) {
+        ++known;
+    }
+    if (known > last_block) {
+        if (VerifyPipe) [[unlikely]] {
+            resident_ranges.ForEachGap(first_block, last_block + 1, [](u64 start, u64 end) {
+                std::printf("Buffer cache: blocks %#llx to %#llx marked resident have no memory\n",
+                            (unsigned long long)start, (unsigned long long)end);
+            });
+        }
+        return;
+    }
     u32 resident_blocks{};
     IntervalList bind_ranges;
     resident_ranges.ForEachGap(first_block, last_block + 1, [&](u64 start, u64 end) {
@@ -515,6 +565,8 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     });
 
     if (bind_ranges.Empty()) {
+        std::fill(resident_blocks_known.begin() + first_block,
+                  resident_blocks_known.begin() + last_block + 1, true);
         return;
     }
     SpartanStats::Timer timer{SpartanStats::t_resident};

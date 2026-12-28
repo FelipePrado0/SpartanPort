@@ -17,6 +17,20 @@
 namespace Vulkan {
 struct Frame;
 }
+namespace Libraries::VideoOut {
+class VideoOutDriver;
+struct VideoOutPort;
+}
+namespace Native {
+/// renderer/native_present.cpp: the vblank and flip loop outside the emulation (spec 15/12 stage 5),
+/// on with SPARTAN_NATIVE_PRESENT=1.
+bool PresentLoopOn();
+void PresentThread(Libraries::VideoOut::VideoOutDriver& driver, std::stop_token token);
+/// Flip bookkeeping: pending counters when a flip is queued (false: the queue is full), then status,
+/// flip events and the previous buffer's label after it is presented.
+bool FlipQueued(Libraries::VideoOut::VideoOutPort& port, s32 index, bool eop);
+void FlipDone(Libraries::VideoOut::VideoOutPort& port, s64 flip_arg, s32 index, bool eop);
+} // namespace Native
 
 namespace Libraries::VideoOut {
 
@@ -96,6 +110,8 @@ public:
     bool SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop = false);
 
 private:
+    friend void Native::PresentThread(VideoOutDriver&, std::stop_token);
+
     struct Request {
         Vulkan::Frame* frame;
         VideoOutPort* port;
@@ -128,7 +144,14 @@ private:
     std::jthread swap_thread; ///< before present_thread: destroyed after it
 
     std::mutex mutex;
+    /// spartanport: present thread: waits for a queued flip; false at the deadline.
+    bool WaitForRequest(std::chrono::steady_clock::time_point deadline);
     std::condition_variable request_cv; ///< spartanport: a flip was queued (immediate flips)
+#ifdef _WIN32
+    /// spartanport: the same signal, and the deadline, as objects Windows can wait for together.
+    void* request_event{};
+    void* request_timer{};
+#endif
     VideoOutPort main_port{};
     std::jthread present_thread;
     std::queue<Request> requests;

@@ -17,6 +17,8 @@ __attribute__((weak)) void spartanportgpu_trophy_setup(const SpartanGpuTrophyLab
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include "../gpu/shim/spartanport_native_queue.h"
+SpartanNativeQueue spartanport_native_queue; /* libspartanportgpu reads it; the probe defines it */
 
 typedef int (ABI *Register)(GuestCallback);
 typedef int (ABI *RegisterCxa)(void (ABI *)(void *), void *, void *);

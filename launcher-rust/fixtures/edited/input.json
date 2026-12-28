@@ -22,7 +22,7 @@
     }
   },
   "ini_lines": [
-    "# spartanport settings (in-game menu: Insert / R3+L2)",
+    "# spartanport settings (in-game menu: F1 / R3+L2)",
     "upscaler=fsr3",
     "fps_limit=60",
     "extra=a=b"

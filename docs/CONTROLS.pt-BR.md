@@ -70,16 +70,16 @@ a dizer isso em todos os idiomas (em cópias dos arquivos de idioma na pasta de 
 launcher, defina `SPARTAN_SWITCH_ATTACKS=1`. Como o jogo escolhe os golpes de Kratos, para outras
 mudanças: [moves.md](moves.md) (em inglês).
 
-## Câmera livre (experimental)
+## Câmera livre
 
-Desligada por padrão. Ligue em *Câmera livre (experimental)* na tela Controls do launcher, na seção
-*Controller* do menu do port (Insert) ou em Opções → Controles do jogo. Aí o analógico direito, ou o
+Desligada por padrão. Ligue em *Câmera livre* na tela Cheats do launcher, em *Controls* no menu do
+port (F1) ou em Opções → Controles do jogo. Aí o analógico direito, ou o
 mouse enquanto o jogo o prende, gira a câmera em volta do Kratos por completo e por cima dele, e a
 câmera mantém esse ângulo enquanto ele anda; o mouse segue a *Sensibilidade da mira*, e com L2
 pressionado ele mira como antes. O Kratos anda para onde a câmera olha, e L1 + analógico direito
 faz a esquiva.
 
-No jogo, G (configurável) ou um toque só no R3 desliga e liga a câmera livre: desligada, é a câmera
+No jogo, G (configurável) ou um toque só no L3 desliga e liga a câmera livre: desligada, é a câmera
 do próprio jogo, para as lutas de chefe e as cenas roteirizadas. O jogo retoma a câmera sozinho nos
 cortes de câmera, nos eventos rápidos, na tela inicial e no menu de pausa. A câmera para antes de
 paredes e rochas (a colisão da própria fase, não as paredes invisíveis na beira dos penhascos), sobe
@@ -87,6 +87,17 @@ por cima do Kratos quando ele está encostado numa parede e não desce abaixo do
 lugares foram feitos só para a câmera do jogo, então outros ângulos podem mostrar o fundo inacabado
 do cenário. Sem o launcher, defina `SPARTAN_FREE_CAMERA=1`; `SPARTAN_FREE_CAMERA_LIMITS=yaw,pitch`
 (graus) limita quanto ela gira.
+
+## Câmera Over The Shoulder
+
+Desligada por padrão. Ligue em *Over The Shoulder camera*, ao lado da *Câmera livre*; ela fica no lugar
+da câmera livre. A câmera fica perto, atrás do Kratos, e o analógico direito ou o mouse a gira. G ou um
+toque no L3 desliga e liga; eventos rápidos, cutscenes, escaladas, os voos pelos poços e as maiores
+lutas usam a câmera do próprio jogo.
+
+Com *Target lock* (a trava de alvo) ligado, o que é o padrão, T (configurável) ou um toque no R3 mantém
+essa câmera num inimigo, com uma marca nele. O analógico direito ou o mouse passa para o próximo inimigo
+daquele lado, e a mesma tecla solta o alvo.
 
 ## Ícones de botões no jogo
 

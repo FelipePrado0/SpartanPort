@@ -17,7 +17,7 @@ namespace SpartanToast {
 enum class Grade : int { Unknown, Bronze, Silver, Gold, Platinum };
 
 /// The grade of a trophy by the colour of its icon (RGBA, `width` x `height`), the way the
-/// launcher's Trophies page tells them apart (launcher/spartanport_trophies.py, trophy_tier): the
+/// launcher's Trophies page tells them apart (launcher-rust/src/core/trophies.rs, trophy_tier): the
 /// grades in the trophy package are encrypted. Unknown for an empty or all-dark icon.
 Grade GradeFromIcon(const unsigned char* rgba, int width, int height);
 

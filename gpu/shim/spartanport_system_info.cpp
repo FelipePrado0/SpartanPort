@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "spartanport_renderer_state.h"
 #include "spartanport_system_info.h"
 
 #include <algorithm>
@@ -207,16 +208,10 @@ const Info& Collect(const Vulkan::Instance& instance, bool hdr, const std::strin
     if (info.output.empty()) {
         info.output = display_size;
     }
-    info.render = Env("SPARTAN_RENDER_RES");
-    if (info.render.empty()) {
-        const auto names = SpartanGraphics::ResolutionNames();
-        const int index = std::clamp(SpartanSettings::Get().startup_render_resolution, 0, int(names.size()) - 1);
-        const auto [w, h] = SpartanGraphics::ResolutionSize(names[index]);
-        info.render = Size(w, h);
-    }
+    const auto [render_width, render_height] = SpartanSettings::PictureSize();
+    info.render = Size(render_width, render_height);
     info.upscaler = upscaler.empty() ? "off" : upscaler;
-    // ponytail: release/3.3.0 has only the emulated GPU path; name the native one when it lands.
-    info.renderer = "Emulated (Vulkan)";
+    info.renderer = SpartanRenderer::Wanted() ? "Native (starting)" : "Emulated"; // the overlay has what draws
     info.hdr = hdr ? 1 : 0;
     const auto& elf = Common::ElfInfo::Instance();
     info.game = GameLabel(elf.GameSerial(), elf.AppVer(), Env("SPARTAN_GAME_VERSION"));

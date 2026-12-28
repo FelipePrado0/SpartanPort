@@ -305,6 +305,7 @@ pub fn environment(
         "gpu_profile",
         "vk_validation",
         "frame_capture_key",
+        "native_renderer",
     ] {
         put_if_on(&mut env, settings, key);
     }

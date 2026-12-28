@@ -36,6 +36,9 @@
 
 // spartanport: share hitch recovery and precise waits with the pacing tests.
 #include "spartanport_frame_pacing.h"
+#include "spartanport_mesh_ranges.h"
+
+extern "C" unsigned long long spartanport_draw_funnel_counts[6];
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
 extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
@@ -77,12 +80,28 @@ VideoOutDriver::VideoOutDriver(u32 width, u32 height) {
     main_port.resolution.full_height = height;
     main_port.resolution.pane_width = width;
     main_port.resolution.pane_height = height;
+#ifdef _WIN32
+    // Never closed: this object lives as long as the process.
+    request_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    request_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_ALL_ACCESS);
+    if (!request_timer) { // before Windows 10 1803
+        request_timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }
+    ASSERT_MSG(request_event && request_timer, "No event or timer for the present thread");
+#endif
     const char* separate = std::getenv("SPARTAN_PRESENT_THREAD");
     separate_swap = !(separate && separate[0] == '0');
     if (separate_swap) {
         swap_thread = std::jthread([&](std::stop_token token) { SwapThread(token); });
     }
-    present_thread = std::jthread([&](std::stop_token token) { PresentThread(token); });
+    present_thread = std::jthread([&](std::stop_token token) {
+        if (Native::PresentLoopOn()) {
+            Native::PresentThread(*this, token);
+        } else {
+            PresentThread(token);
+        }
+    });
 }
 
 void VideoOutDriver::RunPresenter(std::function<void()> work, bool if_idle) {
@@ -305,6 +324,7 @@ int VideoOutDriver::ChangeBufferAttribute(VideoOutPort* port, s32 attributeIndex
 }
 
 void VideoOutDriver::Flip(const Request& req) {
+    SpartanSettings::NoteEngineFlip(); // spartanport: the unlimited engine rate follows the flips
     // Update HDR status before presenting, then present the frame (spartanport: on the swap thread).
     RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
         presenter->SetHDR(hdr);
@@ -522,6 +542,30 @@ void VideoOutDriver::Flip(const Request& req) {
                         SpartanStats::tick_wait_ns.exchange(0) / (window * 1e7),
                         frames ? double(SpartanStats::reduced_draws.exchange(0)) / frames : 0.0,
                         frames ? double(SpartanStats::scene_draws.exchange(0)) / frames : 0.0);
+            // Native coverage: every guest draw by where the recording thread recorded it. The
+            // rest are draws FilterDraw handles (clears, copies, skips) or drops. Counted on two
+            // threads, so a window may be off by the draws in flight.
+            {
+                static u64 seen[9];
+                const u64 now_counts[9] = {
+                    SpartanStats::draws.load() + SpartanStats::indirect_draws.load(),
+                    SpartanStats::coverage.draws_native.load(), SpartanStats::coverage.draws_emulated.load(),
+                    SpartanStats::dispatches.load() + SpartanStats::indirect_dispatches.load(),
+                    SpartanStats::coverage.dispatches_recorded.load(), SpartanStats::coverage.image_copies.load(),
+                    SpartanStats::coverage.readbacks.load(), SpartanStats::indirect_draws.load(),
+                    SpartanStats::coverage.dispatches_native.load()};
+                double d[9];
+                for (int i = 0; i < 9; ++i) {
+                    d[i] = frames ? double(now_counts[i] - seen[i]) / frames : 0.0;
+                }
+                std::printf("Native coverage per frame: draws %.1f native / %.1f emulated / %.1f not "
+                            "recorded of %.1f (%.1f%% native, %.1f indirect), dispatches %.1f native / "
+                            "%.1f emulated of %.1f; image copies %.1f, readbacks %.1f\n",
+                            d[1], d[2], d[0] - d[1] - d[2], d[0], d[0] > 0 ? 100.0 * d[1] / d[0] : 0.0,
+                            d[7], d[8], d[4], d[3], d[5], d[6]);
+                std::copy(std::begin(now_counts), std::end(now_counts), std::begin(seen));
+                Vulkan::Rasterizer::ReportEmulatedDraws(frames);
+            }
             presenter->GetRasterizer().GetPipelineCache().ReportCompilerStats();
             Vulkan::WaitDiagnostics::Report();
             // Frame pacing: spread of the guest flip intervals (judder that the mean hides).
@@ -542,6 +586,33 @@ void VideoOutDriver::Flip(const Request& req) {
                             median, std::sqrt(std::max(0.0, sq / intervals.size() - mean * mean)),
                             sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)], spikes);
             }
+            static unsigned long long funnels_seen[6];
+            unsigned long long funnels[6], any = 0;
+            for (int i = 0; i < 6; ++i) {
+                funnels[i] = __atomic_load_n(&spartanport_draw_funnel_counts[i], __ATOMIC_RELAXED);
+                any |= funnels[i];
+            }
+            if (any && frames) {
+                std::printf("Draw funnels per frame: mesh %.1f, indexed %.1f, auto %.1f, rect %.1f, "
+                            "fullscreen %.1f, depth rect %.1f\n",
+                            double(funnels[0] - funnels_seen[0]) / frames,
+                            double(funnels[1] - funnels_seen[1]) / frames,
+                            double(funnels[2] - funnels_seen[2]) / frames,
+                            double(funnels[3] - funnels_seen[3]) / frames,
+                            double(funnels[4] - funnels_seen[4]) / frames,
+                            double(funnels[5] - funnels_seen[5]) / frames);
+                std::memcpy(funnels_seen, funnels, sizeof(funnels));
+            }
+            if (frames) {
+                SpartanMeshRanges::pending_report.store(frames, std::memory_order_relaxed);
+            }
+            // Stage 5 check: flips and vblanks per window, equal between the two present loops.
+            static u64 vblanks_seen = 0;
+            const u64 vblanks = req.port->vblank_status.count;
+            std::printf("Present: %u flips, %llu vblanks in %.2f s (%s loop)\n", frames,
+                        static_cast<unsigned long long>(vblanks - vblanks_seen), window,
+                        Native::PresentLoopOn() ? "native" : "emulation");
+            vblanks_seen = vblanks;
             intervals.clear();
             window_start = now;
             frames = 0;
@@ -549,6 +620,11 @@ void VideoOutDriver::Flip(const Request& req) {
             stalls_shown = 0;
             std::fill(std::begin(last_wait) + 1, std::begin(last_wait) + 6, 0);
         }
+    }
+
+    if (Native::PresentLoopOn()) {
+        Native::FlipDone(*req.port, req.flip_arg, req.index, req.eop);
+        return;
     }
 
     // Update flip status.
@@ -606,7 +682,11 @@ void VideoOutDriver::DrawLastFrame() {
 
 bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
                                 bool is_eop /*= false*/) {
-    {
+    if (Native::PresentLoopOn()) {
+        if (!Native::FlipQueued(*port, index, is_eop)) {
+            return false;
+        }
+    } else {
         std::unique_lock lock{port->port_mutex};
         if (index != -1 && port->flip_status.flip_pending_num > 16) {
             LOG_ERROR(Lib_VideoOut, "Flip queue is full");
@@ -622,7 +702,8 @@ bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
 
     if (!is_eop) {
         // Non EOP flips can arrive from any thread so ask GPU thread to perform them
-        liverpool->SendCommand([=, this]() { SubmitFlipInternal(port, index, flip_arg, is_eop); });
+        presenter->GetRasterizer().QueueFlip(
+            [=, this] { SubmitFlipInternal(port, index, flip_arg, false); });
     } else {
         SubmitFlipInternal(port, index, flip_arg, is_eop);
     }
@@ -639,6 +720,16 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         ASSERT_MSG(buffer.group_index >= 0, "Trying to flip an unregistered buffer!");
         const auto& group = port->groups[buffer.group_index];
         frame = presenter->PrepareFrame(group, buffer.address_left);
+        // spartanport: the bars over the enemies are drawn with the camera this frame was (spartanport_health.h).
+        static u64 health_before = 0; // the GPU command thread only
+        const u64 view = SpartanHealth::Wanted() ? SpartanHealth::Shared().Pinned(index) : 0;
+        frame->health = {view};
+        const float parts = float(frame->generated.size() + 1);
+        for (size_t i = 0; i < frame->generated.size(); ++i) {
+            frame->generated[i]->health = {view, health_before, float(i + 1) / parts};
+        }
+        health_before = view;
+        SpartanHealth::LogFlip(view);
     }
 
     {
@@ -651,7 +742,39 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             .eop = is_eop,
         });
     }
+#ifdef _WIN32
+    SetEvent(request_event);
+#else
     request_cv.notify_one();
+#endif
+}
+
+bool VideoOutDriver::WaitForRequest(std::chrono::steady_clock::time_point deadline) {
+#ifdef _WIN32
+    // A timed condition variable counts whole milliseconds here: with a vblank every millisecond
+    // its wait spun through a whole core for as long as the game ran.
+    while (true) {
+        {
+            std::scoped_lock lk{mutex};
+            if (!requests.empty()) {
+                return true;
+            }
+        }
+        const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) {
+            return false;
+        }
+        LARGE_INTEGER due;
+        due.QuadPart = -std::max<s64>(left.count() / 100, 1);
+        SetWaitableTimer(request_timer, &due, 0, nullptr, nullptr, FALSE);
+        const HANDLE handles[]{request_event, request_timer};
+        WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    }
+#else
+    std::unique_lock lk{mutex};
+    return request_cv.wait_until(lk, deadline, [&] { return !requests.empty(); });
+#endif
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
@@ -674,8 +797,11 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         if (measured_limit) {
             return EmulatorSettings.GetFrameLimit();
         }
-        const int limit = vblank_hz == 480 ? int(EmulatorSettings.GetFrameLimit())
-                                           : SpartanSettings::Get().fps_limit.load();
+        // Unlimited engine rate (the box, as the menus lock it): the frame rate limit is none; the
+        // engine rate is the limit.
+        const int limit = SpartanSettings::EngineFpsUnlimited() ? 0
+                          : vblank_hz == 480 ? int(EmulatorSettings.GetFrameLimit())
+                                             : SpartanSettings::Get().fps_limit.load();
         return u32(SpartanGraphics::PresentLimit(limit, SpartanSettings::EngineFpsNow(), vblank_hz));
     };
     u32 frame_limit = current_limit();
@@ -780,12 +906,8 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             continue;
         }
         while (!token.stop_requested()) {
-            {
-                std::unique_lock lk{mutex};
-                if (!request_cv.wait_until(lk, tick_deadline,
-                                           [&] { return !requests.empty(); })) {
-                    break; // next vblank
-                }
+            if (!WaitForRequest(tick_deadline)) {
+                break; // next vblank
             }
             if (std::chrono::steady_clock::now() < next_flip) {
                 if (next_flip >= tick_deadline) {

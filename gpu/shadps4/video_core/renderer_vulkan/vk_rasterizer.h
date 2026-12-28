@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <mutex>
+#include <optional>
 #include "common/recursive_lock.h"
 #include "common/shared_first_mutex.h"
 #include "spartanport_motion_blur.h"
@@ -10,6 +12,13 @@
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_bind_helper.h"
 #include "video_core/renderer_vulkan/vk_camera_motion.h"
+#include "spartanport_native_queue.h"
+namespace SpartanArena {
+struct Copy;
+}
+namespace Native {
+class Renderer;
+}
 #include "video_core/renderer_vulkan/vk_constant_ring.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/vk_object_motion.h"
@@ -75,6 +84,11 @@ public:
     DrawPreparation& GetDrawPreparation() {
         return *draw_prep;
     }
+    /// spartanport: stage A, at a submission's start: the arena copy its native draws bind from
+    /// (spartanport_arena.h), null for none.
+    void SetArenaCopy(const SpartanArena::Copy* copy) {
+        arena_copy = copy;
+    }
     void DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 size, u32 max_count,
                       VAddr count_address, u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
 
@@ -89,6 +103,22 @@ public:
         } else {
             func();
         }
+    }
+
+    /// spartanport: stage A, a native draw's NOP markers (spartanport_native_queue.h); the draws
+    /// between them belong to the native pass of `entry`.
+    void BeginNativeDraw(const SpartanNativeRect& entry) {
+        native_entry = entry;
+        native_active = true;
+    }
+    void EndNativeDraw();
+    /// Path B: an engine mesh call of a native kind (SPARTAN_NMESH markers): its draws take the
+    /// kind and the bone palette from the engine instead of from the shader hashes and the V#s.
+    void BeginEngineMesh(const std::optional<SpartanNativeRect>& entry) {
+        engine_mesh = entry;
+    }
+    void EndEngineMesh() {
+        engine_mesh.reset();
     }
 
     void ScopeMarkerBegin(const std::string_view& str, bool from_guest = false);
@@ -118,6 +148,14 @@ public:
     /// Returns true when the task was handed to the recording thread (not run yet).
     bool RunInOrder(OrderedTask task, const void* data, u32 size,
                     u64 toggle = SpartanToggle::PipelinedTasks);
+    /// Any thread: queues the flip of a guest buffer. It runs in order with the draws queued so far,
+    /// or as soon as the guest's last ended frame is recorded: behind the next frame's draws its
+    /// wait for the GPU would hold them recorded but not submitted.
+    void QueueFlip(std::function<void()> flip);
+    /// The recording thread waits for the GPU's `tick` before the next draw or dispatch it records
+    /// (Presenter::PrepareFrame, on that thread or on the GPU command thread with nothing queued).
+    /// False: the caller waits.
+    bool DeferFrameWait(u64 tick);
     /// Stage A: the draw pipe position after the last handed-over packet, and whether the
     /// recording thread has run everything before a position.
     [[nodiscard]] u64 DrawPipeHead() const {
@@ -163,6 +201,9 @@ public:
     PipelineCache& GetPipelineCache() {
         return pipeline_cache;
     }
+    /// SPARTAN_FRAME_STATS: the emulated draws of the last `frames` frames by reason (next to the
+    /// native coverage line).
+    static void ReportEmulatedDraws(u32 frames);
 
     template <typename Func>
     void ForEachMappedRangeInRange(VAddr addr, u64 size, Func&& func) {
@@ -179,9 +220,129 @@ public:
 #endif
 
 private:
+    bool DrawNativeRect();
+    /// spartanport: the depth pre-pass drawn natively (docs/plans, 9.2, N2). Stage A recognizes
+    /// it; stage B records it with the pass's render state taken from `render_state`.
+    /// 0: not a native depth draw; 1: pre-pass pair A; 2: rigid shadow pass (pair a80c854a).
+    /// `engine_kind`: the kind the engine hook found (path B); 0 when the bound shaders differ from it.
+    u32 NativeDepthKind(u32 engine_kind = 0);
+    /// The two recording stages run at the same time: what stage A writes per draw (this group) or only
+    /// reads (`motion_blur_rule`, `pipe_synced`, `pending_writes` and what follows each) is kept on
+    /// other cache lines than what stage B writes per draw (alignas(64) in this class).
+    alignas(64) std::optional<SpartanNativeRect> engine_mesh;
+    /// SPARTAN_FRAME_STATS: why the draw being posted stays emulated (into its packet, static strings).
+    const char* post_where = nullptr;
+    const char* post_why = nullptr;
+    u64 ProgramHash(const AmdGpu::ShaderProgram& program);
+    struct NativeMesh;
+    /// `bones`: a palette or bone matrices, whose recent copies are kept apart from the constants'.
+    bool CopyNativeConstants(const AmdGpu::Buffer& sharp, u32& offset, u32& size, vk::Buffer& buffer,
+                             bool bones = false);
+    /// `bytes` at `address`, all of them mapped (path B's bone palette); the V# one clamps its size.
+    /// `what`: the copy's name in the readback report (SPARTAN_FRAME_STATS).
+    bool CopyNativeConstants(VAddr address, u64 bytes, u32& offset, u32& size, vk::Buffer& buffer,
+                             bool bones, const char* what = "constant buffer copied into the ring");
+    /// spartanport: [address, address + bytes) in the current arena copy: its mirror buffer and
+    /// offset (at the GPU's alignment), or false.
+    bool ArenaMirror(VAddr address, u64 bytes, vk::Buffer& buffer, u32& offset) const;
+    /// spartanport: the CPU bytes behind a native binding: the arena mirror's when `buffer` is it.
+    const u8* MirrorBytes(vk::Buffer buffer, u32 offset) const;
+    alignas(64) const SpartanArena::Copy* arena_copy = nullptr;
+    /// spartanport: a native mesh's vertex or index range from the buffer cache, reused while
+    /// its pages stay unchanged by the CPU (no lookup, no sync on a hit).
+    std::pair<const VideoCore::Buffer*, u64> ObtainMeshRange(VAddr address, u32 size);
+    /// spartanport (frame capture, diagnosis): the arena's copy of a mesh range against the guest's.
+    void VerifyMeshRange(const VideoCore::Buffer* buffer, u64 offset, VAddr address, u32 size);
+    struct MeshRange {
+        VAddr address;
+        u32 size;
+        const VideoCore::Buffer* buffer;
+        u64 offset;
+    };
+    std::unordered_map<u64, MeshRange> mesh_ranges; // this resolver's own: no lock
+    /// `prepared`: an unmarked draw's prepared resources, for its fallback to DrawRecord.
+    void DrawNativeMesh(const GraphicsPipeline* render_state, u32 index_offset,
+                        const NativeMesh& rings, const PreparedDraw* prepared = nullptr);
+    /// Stage A: whether a material pipeline only uses what the native material draw binds
+    /// (read-only buffers, sampled images without mip arrays, samplers; vertex and pixel stages).
+    /// `depth_only`: a draw without color target is eligible too (SPARTAN_NATIVE_FULLSCREEN/INDEXED).
+    bool MaterialEligible(const GraphicsPipeline& pipeline, bool depth_only = false,
+                          const char** reason = nullptr);
+    /// Stage B: the material draw's descriptors and push constants from the packet's stages.
+    /// `unmarked`: buffers not in the constant ring come from the buffer cache (else a refusal).
+    /// `prepared`: the draw's prepared resources, whose T#s and S#s need no second read.
+    bool BindMaterial(const GraphicsPipeline& pipeline, bool unmarked, const PreparedDraw* prepared);
+    /// Stage B, both native binders: `size` bytes at `address` of the stage's buffer `desc` from the
+    /// buffer cache, as BindBuffers binds them; `slot`: the buffer's index among the stage's.
+    void BindCachedBuffer(const Shader::BufferResource& desc, VAddr address, u64 size, u32 slot);
+    /// Why the last BindMaterial or BindNativeCompute returned false (a static string).
+    const char* bind_refusal = "";
+    /// BindMaterial refused a sampled target or depth image: that depends on the draw's targets.
+    bool bind_refused_sampled = false;
+    /// SPARTAN_NATIVE_COMPUTE=1, stage B: a dispatch's descriptors and push constants bound
+    /// directly (buffers from the ring or the buffer cache, images, samplers); false (with
+    /// bind_refusal) leaves it to the emulation's binder.
+    bool BindNativeCompute(const ComputePipeline& pipeline);
+    /// Once per compute shader and group counts: what the dispatch reads and writes.
+    void LogDispatch(const ComputePipeline& pipeline, bool indirect);
+    /// Per native mesh kind, an emulated pipeline of that pass that only sets up its render pass.
+    std::array<const GraphicsPipeline*, 7> native_ref{};
+    /// Stage B: the last packet was a native pre-pass draw that left this pass open (`native_run`),
+    /// and whether the packet now running follows it (`native_continues`): then the next native
+    /// draw with the same pipeline and depth target skips the render pass setup.
+    bool native_run = false, native_continues = false;
+    /// Stage B: a native unmarked draw ran the display bookkeeping and the upscaler's hooks and
+    /// then fell back to DrawRecord, which must not run them again (SPARTAN_NATIVE_FULLSCREEN,
+    /// SPARTAN_NATIVE_INDEXED).
+    bool draw_hooks_ran = false;
+    /// SPARTAN_FRAME_STATS: why the draw DrawRecord records next is emulated (stage B, static strings).
+    /// SPARTAN_STAGE_PROFILE: DrawRecord ran for the packet (the per-path profile).
+    bool draw_recorded = false;
+    const char* record_where = nullptr;
+    const char* record_why = nullptr;
+    RenderState native_run_state{};
+    u64 native_run_pass = 0; ///< Scheduler::RenderingId of that pass
+    const GraphicsPipeline* native_run_pipeline = nullptr;
+    VAddr native_run_depth = 0;
+    VAddr native_run_color = 0; ///< the velocity pass's color target
+    std::array<VAddr, 8> native_run_colors_at{}; ///< a material run's color targets
+    /// BindMaterial: an id per set of target addresses (color slots, then depth), so a texture set
+    /// remembers the targets it was checked against. Two sets in one slot take turns with new ids.
+    struct MaterialTargets {
+        std::array<VAddr, 9> at{};
+        u64 id = 0;
+    };
+    std::array<MaterialTargets, 64> material_targets{};
+    u32 last_material_targets = 0;
+    u64 material_target_ids = 0;
+    u64 MaterialTargetsId(const std::array<VAddr, 8>& colors, VAddr depth);
+    u32 native_run_scene_size = 0; ///< the reduced scene size the native run's pass began with
+    bool native_run_material = false; ///< the native run's last draw was a material
+    u32 native_run_colors = 0;
+    std::array<vk::Format, 8> native_run_formats{};
+    vk::Format native_run_depth_format{};
+    u32 native_run_samples = 1;
+    SpartanNativeRect native_entry{};
+    bool native_active = false;
+    /// SPARTAN_NATIVE_VERIFY: the target the emulation draws while the native draw went to a copy.
+    struct NativeVerify {
+        VideoCore::ImageId image;
+        u64 uid;
+        VideoCore::SubresourceRange range;
+    };
+    std::optional<NativeVerify> native_verify;
+    /// SPARTAN_NATIVE_VERIFY=1, depth kinds: a native draw drawn into a scratch copy of the depth
+    /// target, compared after the emulated draw that follows it (`armed` once that one runs).
+    std::optional<NativeVerify> depth_verify;
+    u32 depth_verify_kind = 0;
+    std::array<u64, 2> depth_verify_shaders{}; ///< vertex and pixel shader of a checked color draw
+    bool depth_verify_armed = false;
+    void DepthVerifyFinish();
+    std::unique_ptr<Native::Renderer> native_renderer;
     void PrepareRenderState(const GraphicsPipeline* pipeline);
     RenderState BeginRendering(const GraphicsPipeline* pipeline);
     RenderState BeginRenderingFull(const GraphicsPipeline* pipeline);
+    void NoteSceneColorRead(u64 ps_hash);
     /// spartanport: a draw continuing the open render pass with the same inputs gets the same render
     /// state (RenderStateMemo); nothing can have broken the pass in between (barriers, copies and
     /// dispatches end it).
@@ -224,7 +385,7 @@ private:
     void DepthStencilCopy(bool is_depth, bool is_stencil);
     void EliminateFastClear();
 
-    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
+    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed);
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState() const;
     /// spartanport: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
@@ -237,12 +398,37 @@ private:
     bool FilterDrawPasses() const;
     /// True for a draw of the game's motion blur while the motion blur setting is off.
     bool MotionBlurSkipped(const GraphicsPipeline& pipeline);
+    /// A draw's display pass and frame start bookkeeping (DrawRecord, native unmarked draws).
+    void StartFrame(VideoCore::ImageId display);
+    void NoteDisplayDraw();
     /// Everything of a direct draw after the pipeline selection (GPU thread or stage B).
     void DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                     bool is_indexed, u32 index_offset);
     static bool DrawPipeWanted();
     bool UseDrawPipe() const;
+    u64 frame_wait_tick = 0; ///< DeferFrameWait; the recording thread's while it has packets
     bool OnStageA() const;
+    /// A native pre-pass draw's bones and constants, copied into the constant ring by stage A.
+    struct NativeMesh {
+        u32 bones_offset, bones_size;
+        u32 constants_offset, constants_size;
+        u32 kind; ///< NativeDepthKind, and 3: the shadow pass with bones
+        u32 prev_bones_offset = 0, prev_bones_size = 0; ///< the velocity pass's previous bones
+        std::array<u8, 16> locations{};
+        u8 num_inputs = 0;
+        s8 vertex_offset_sgpr = -1;
+        /// The alpha-tested shadow pass: its pixel shader's texture and sampler, read on stage A.
+        AmdGpu::Image alpha_tsharp{};
+        AmdGpu::Sampler alpha_ssharp{};
+        /// The alpha-tested pre-pass: the reference its pixel shader's buffer holds.
+        float alpha_ref = 0.f;
+        /// The arena mirror's buffer when the bytes are bound from it (null: the ring).
+        vk::Buffer bones_buffer{}, constants_buffer{}, prev_bones_buffer{};
+        /// The velocity pass: its vertex inputs as this draw's fetch shader reads them (checked on
+        /// stage A, so stage B never drops a draw the emulation skipped), by input slot. Last: only
+        /// the first `num_inputs` are written into the packet.
+        std::array<AmdGpu::Buffer, 16> inputs{};
+    };
     /// Arguments of an indirect draw: `args` holds `max_count` commands `stride` apart.
     struct IndirectDraw {
         VAddr args;
@@ -256,9 +442,11 @@ private:
     /// Everything of an indirect dispatch after the pipeline selection.
     void DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr args, u32 size);
     /// Hands a draw (or, with `cs`, a dispatch) to the recording thread.
-    void PostDraw(const Pipeline* pipeline, const PreparedDraw* used_prepared, bool is_indexed,
+    /// `native`: a native pre-pass draw (DrawNativeMesh); `pipeline` then only sets up the render
+    /// pass and no stage data goes with the packet.
+    bool PostDraw(const Pipeline* pipeline, const PreparedDraw* used_prepared, bool is_indexed,
                   u32 index_offset, const AmdGpu::ComputeProgram* cs = nullptr,
-                  const IndirectDraw* indirect = nullptr);
+                  const IndirectDraw* indirect = nullptr, const NativeMesh* native = nullptr);
     /// Everything of a direct dispatch after the pipeline selection (GPU thread or stage B).
     void DispatchRecord(const ComputePipeline* pipeline);
     /// The compute registers of the dispatch being recorded.
@@ -271,8 +459,13 @@ private:
     static void FlushBlock(void* rasterizer);
     static void OnStreamBreak(void* rasterizer);
     struct RingBinding;
+    struct RingMiss;
+    /// `large`: buffers past the stream threshold are copied too (an engine material, unless
+    /// SPARTAN_NATIVE_BONES=0). `misses`, if given (one per buffer resource): why each buffer
+    /// stayed out of the ring.
     void CollectRingBindings(const Shader::Info& stage, const PreparedDraw* prepared,
-                             boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out);
+                             boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out,
+                             bool large = false, RingMiss* misses = nullptr);
     void PrintPipeStats();
     /// The registers of the draw being recorded: stage B's copy there, else Liverpool's.
     const AmdGpu::Regs& Regs() const;
@@ -338,7 +531,7 @@ private:
     /// (vertex_binds, index_bind) and recording the binds.
     void ResolveVertexBuffers(const GraphicsPipeline* pipeline, const PreparedDraw* prepared);
     void EmitVertexBuffers();
-    void ResolveIndexBuffer(u32 index_offset);
+    void ResolveIndexBuffer(u32 index_offset, bool resident = false);
     void EmitIndexBuffer();
 
     void ResetBindings(bool is_compute);
@@ -365,11 +558,18 @@ private:
     std::unique_ptr<CameraMotion>& camera_motion; // spartanport: motion vectors (docs/upscaler.md)
     std::unique_ptr<SceneTargets>& scene_targets;
     bool& scene_started;
+    VAddr& read_scene_color; ///< The lit scene image the resolve last read (NoteSceneColorRead).
+    u32& display_skip_draws; ///< mid-scene display buffer draws not taken as a frame start
+    u32& prepass_start_buffers; ///< display buffers since a frame started at its pre-pass
     std::unique_ptr<ObjectMotion>& object_motion;
     bool motion_draw = false;
     u64 motion_geometry{};    ///< vertex-stream identity of the current direct draw
     /// The draw's depth target takes the upscaler's jitter (the scene's, or SpartanPort's second one).
     bool JitteredDepth(VideoCore::ImageId depth);
+    /// Sets draw_jitter for the draw being recorded (DrawRecord, DrawNativeMesh).
+    void SetDrawJitter();
+    /// The upscaler's per-draw hooks, after the draw's targets are prepared (DrawRecord, DrawNativeMesh).
+    void UpscalerDrawHooks(const GraphicsPipeline* pipeline);
     bool gbuffer_draw = false;
     bool scan_camera = false;                    ///< depth pre-pass draw: look for the camera constants
     std::array<u32, 2> scan_size{};              ///< its depth size
@@ -378,12 +578,12 @@ private:
     VideoCore::ImageId prepass_depth{};
     /// spartanport: the draws of the game's motion blur skipped when the setting is off
     /// (spartanport_motion_blur.h). Only touched by the thread that selects pipelines.
-    SpartanMotionBlur::Rule& motion_blur_rule;
+    alignas(64) SpartanMotionBlur::Rule& motion_blur_rule;
     std::unique_ptr<TemporalUpscaler>& upscaler; // spartanport: FSR (docs/upscaler.md)
-    std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
-    std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
+    alignas(64) std::array<float, 2> draw_jitter{}; ///< viewport offset of the current draw, pixels
+    std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
 
     using RenderTargetInfo = std::pair<VideoCore::ImageId, VideoCore::TextureCache::ImageDesc>;
     std::array<RenderTargetInfo, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
@@ -472,6 +672,9 @@ private:
                                                               const Shader::ImageResource& res) {
         return CachedImageDescEntry(sharp, res).desc;
     }
+    /// Stage B, both native binders: the image of a T#'s `entry`: the one it remembers from registry
+    /// `generation`, else FindImage's (remembered when the registry stayed); marked found either way.
+    VideoCore::ImageId FindImageMemoized(ImageDescCacheEntry& entry, u64 generation);
     boost::container::static_vector<ImageBindingInfo, Shader::NUM_IMAGES> image_bindings;
     struct VertexBinds {
         VertexInputs<vk::VertexInputAttributeDescription2EXT> attributes;
@@ -523,8 +726,21 @@ private:
     static inline thread_local const AmdGpu::Regs* stage_regs = nullptr;
     static inline thread_local const AmdGpu::ComputeProgram* stage_cs = nullptr;
     AmdGpu::Regs pipe_regs{};
-    bool& pipe_synced;
-    std::array<AmdGpu::CbDbExtent, AmdGpu::NUM_COLOR_BUFFERS> pipe_cb_extent{};
+    /// The blocks of pipe_regs ParsePacket wrote since the last reset to the defaults (PostDraw marks
+    /// all of them when it copies the whole file). Not kept by the block resolvers, whose copies
+    /// ApplyRegBlocks writes too.
+    AmdGpu::RegDirty pipe_regs_written;
+    /// ParsePacket changed a register of pipe_regs that UpdateDynamicState reads, since it last did:
+    /// one of the viewports and scissors, one of the rest.
+    bool viewport_regs_changed = true, dynamic_regs_changed = true;
+    /// What else the dynamic state came from the last time (the rest DynamicState holds itself).
+    struct DynamicInputs {
+        AmdGpu::PrimitiveType primitive_type{};
+        bool is_indexed{};
+        std::array<float, 2> target_scale{}, draw_jitter{};
+    } dynamic_inputs;
+    alignas(64) bool& pipe_synced;
+    alignas(64) std::array<AmdGpu::CbDbExtent, AmdGpu::NUM_COLOR_BUFFERS> pipe_cb_extent{};
     AmdGpu::CbDbExtent pipe_db_extent{};
     /// Stage A: small read-only guest buffers copied into the constant ring for a packet.
     struct RingBinding {
@@ -533,16 +749,23 @@ private:
         u64 offset; ///< in the ring
         VAddr address;
     };
+    /// Stage A: why a buffer resource of a stage stayed out of the ring (nullptr: it is in it).
+    struct RingMiss {
+        const char* why;
+        VAddr address;
+        u64 size;
+        bool null_sharp; ///< a null V#: no bytes to copy, bound as a null descriptor
+    };
     struct PendingWrite {
         VAddr begin;
         VAddr end;
         u64 position;
     };
-    std::vector<PendingWrite>& pending_writes;
+    alignas(64) std::vector<PendingWrite>& pending_writes;
     VAddr& pending_min; ///< bounds of pending_writes
     VAddr& pending_max;
     u32& pending_checks;
-    u64 proxy_samples = 0; ///< texture bindings that read a scene proxy (statistics)
+    alignas(64) u64 proxy_samples = 0; ///< texture bindings that read a scene proxy (statistics)
     float sampler_lod_bias = 0.0f; ///< spartanport: extra bias of this draw's samplers
     u64 scene_depth_address = 0;   ///< spartanport: guest address of the scene's depth (God of War III)
     bool& scene_debug_frame; ///< SPARTAN_SCENE_DEBUG: this frame's passes are printed
@@ -619,6 +842,17 @@ private:
         }
         return nullptr;
     }
+    struct QueuedFlip {
+        u64 id;
+        u64 frame; ///< the guest's last ended frame when it was queued
+        std::function<void()> run;
+    };
+    alignas(64) std::mutex flips_mutex;
+    std::deque<QueuedFlip> flips;
+    std::atomic<u32> num_flips{0};
+    u64 last_flip = 0;
+    /// Runs the flips up to `id` and those whose frame is recorded.
+    void RunFlips(u64 id);
     std::unique_ptr<ConstantRing>& constant_ring;
     /// Submissions (prepared draws) kept alive until stage B reaches the position.
     std::deque<std::pair<u64, std::shared_ptr<const void>>>& pipe_keepalive;

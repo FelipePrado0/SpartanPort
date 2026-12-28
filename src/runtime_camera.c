@@ -9,6 +9,8 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "camera_hook.h"
+#include "scenery_hook.h"
+#include "target_hook.h"
 #include "actor_hook.h"
 #include "gpu/spartanportgpu.h"
 #include <math.h>
@@ -39,6 +41,7 @@ static void camera_recenter(void) {
     if (!camera_debug) camera_state.yaw = camera_state.pitch = 0;
 }
 
+enum { CAMERA_SHOULDER_FAR = 50, CAMERA_SHOULDER_NEAR = 45 };  /* past this the shoulder camera gives the picture back */
 enum { CAMERA_PLAYER_REACH = 60 };  /* farther than this from the camera, the camera is not following him */
 static const uint64_t *camera_player_global;
 void spartanport_camera_set_player_global(uintptr_t address) { camera_player_global = (const uint64_t *)address; }
@@ -59,6 +62,12 @@ static int camera_player(const float *eye, float *position) {
  * BAS400AI1CENT.WAD; HDS675SHELL.WAD belongs to the title) or CHALLENGE01.WAD and the like. Its
  * menu takes the sticks as they are and its camera stays the game's. runtime_file.c tells. */
 static volatile int camera_title;
+/* A new game opens its level while the title still shows (the difficulty, the opening film): until
+ * Kratos leaves the title's rock the camera stays the game's. */
+static const float CAMERA_TITLE_ROCK = 20;
+static volatile int camera_on_rock;
+static float camera_rock[3];
+static int camera_body_position(float *position);
 static int camera_upper(char c) { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c; }
 static int camera_name_has(const char *name, const char *word) {
     for (; *name; ++name) {
@@ -73,6 +82,7 @@ void spartanport_camera_file_opened(const char *guest) {
     const char *name = slash ? slash + 1 : guest;
     const size_t n = strlen(name);
     if (n < 5 || !camera_name_has(name + n - 4, ".WAD")) return;
+    if (camera_log) { printf("Free camera: level file %s\n", guest); fflush(stdout); }
     int title = -1;
     if (camera_name_has(name, "SHELL")) title = camera_name_has(name, "SHELL.WAD") && n == 9 ? 1 : -1;
     else if (camera_name_has(name, "CHALLENGE")) title = 0;
@@ -85,16 +95,47 @@ void spartanport_camera_file_opened(const char *guest) {
         if (level) title = 0;
     }
     if (title < 0 || title == camera_title) return;
+    camera_on_rock = !title && camera_body_position(camera_rock);
     camera_title = title;
     printf("Free camera: %s (%s)\n", title ? "title screen, the game's camera" : "in play", name);
     fflush(stdout);
     spartanportgpu_fov_title(title);
 }
-int spartanport_camera_live(void) { return !camera_title; }
+int spartanport_camera_live(void) {
+    if (camera_title) return 0;
+    if (!camera_on_rock) return 1;
+    float at[3];
+    if (!camera_body_position(at)) return 0;
+    const float d[3] = {at[0] - camera_rock[0], at[1] - camera_rock[1], at[2] - camera_rock[2]};
+    if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < CAMERA_TITLE_ROCK * CAMERA_TITLE_ROCK) return 0;
+    camera_on_rock = 0;
+    return 1;
+}
+
+/* The player has the controls: no scene, door or script took them and the game is in play (src/camera_hook.h). */
+static const volatile int *control_locked, *control_state;
+void spartanport_camera_set_control(uintptr_t locked, uintptr_t state) {
+    control_locked = (const volatile int *)locked;
+    control_state = (const volatile int *)state;
+}
+/* The game's own menu flags (src/graphics_hook.h): the shell, the pause menu and the upgrades. */
+static const volatile int *control_menus[3];
+void spartanport_camera_set_menus(const uintptr_t menus[3]) {
+    for (int i = 0; i < 3; ++i) control_menus[i] = (const volatile int *)menus[i];
+}
+static int camera_menu(void) {
+    for (int i = 0; i < 3; ++i) if (control_menus[i] && *control_menus[i]) return 1;
+    return 0;
+}
+static int camera_controlled(void) {
+    return !control_locked || (!*control_locked && *control_state == SPARTAN_CAMERA_STATE_PLAY);
+}
 
 uintptr_t spartanport_camera_state_address(void) { return (uintptr_t)&camera_state; }
 
 static void camera_configure_stick(void);
+static float shoulder_side_clear = 1, shoulder_back_clear = 1;  /* the share of each way the walls leave */
+static float shoulder_lens, shoulder_lens_written;  /* degrees: the game's own and the one in its camera */
 static void camera_watch(uint64_t node);
 static void camera_watch_report(void);
 
@@ -133,6 +174,8 @@ int spartanport_camera_configure(void) {
  * SPARTAN_FREE_CAMERA_FLOOR: how far above Kratos's feet the camera stays when it orbits him, in
  * game units (default 0.5; negative: no floor). Until the port knows the level's collision, his feet
  * stand for the ground under the camera. */
+/* SPARTAN_SHOULDER_CAMERA_PLACE=height,side,distance: the shoulder camera's framing, in game units. */
+static SpartanCameraShoulder shoulder_place = {0.45f, 0.6f, 2.8f};
 enum { CAMERA_YAW_SPEED = 120, CAMERA_PITCH_SPEED = 80 };  /* degrees per second at full tilt */
 static const float CAMERA_RECENTER_SECONDS = 0.3f;
 static int camera_stick;
@@ -142,14 +185,16 @@ static uint32_t camera_ray_kinds = SPARTAN_CAMERA_RAY_KINDS, camera_ray_excluded
 
 int spartanport_camera_stick_enabled(void) { return camera_stick; }
 
-/* The player's switch (G, a tap of R3: runtime_pad.c), for the boss fights: off, the camera goes
+/* The player's switch (G, a tap of L3: runtime_pad.c), for the boss fights: off, the camera goes
  * back to the game's and the right stick is the game's again. */
 static int camera_off;
-int spartanport_camera_on(void) { return spartanportgpu_free_camera() && !camera_off; }
+int spartanport_camera_on(void) {
+    return (spartanportgpu_free_camera() || spartanportgpu_shoulder_camera()) && !camera_off;
+}
 /* The turn from the game's camera around the vertical axis, radians (positive: to the left). */
 float spartanport_camera_yaw(void) { return camera_state.yaw; }
 void spartanport_camera_toggle(void) {
-    if (!spartanportgpu_free_camera()) return;  /* off in the menu: nothing to switch */
+    if (!spartanportgpu_free_camera() && !spartanportgpu_shoulder_camera()) return;  /* off in the menu: nothing to switch */
     camera_off = !camera_off;
     printf("Free camera: %s\n", camera_off ? "off (the game's camera)" : "on");
     fflush(stdout);
@@ -174,6 +219,10 @@ static void camera_configure_stick(void) {
         camera_ray_kinds = kinds;
         camera_ray_excluded = excluded;
     }
+    const char *place = getenv("SPARTAN_SHOULDER_CAMERA_PLACE");
+    SpartanCameraShoulder wanted;
+    if (place && sscanf(place, "%f,%f,%f", &wanted.height, &wanted.side, &wanted.distance) == 3 && wanted.distance > 0)
+        shoulder_place = wanted;
     const char *floor = getenv("SPARTAN_FREE_CAMERA_FLOOR");
     if (floor) camera_floor = strtof(floor, NULL);
     camera_state.enabled = 1;
@@ -188,9 +237,137 @@ static float clamp_angle(float value, float limit_degrees) {
     return value > limit ? limit : value < -limit ? -limit : value;
 }
 
+/* The shoulder camera (shoulder_camera in spartanport.ini, SPARTAN_SHOULDER_CAMERA): the player owns
+ * where it looks, so the game's own camera turning does not turn it. shoulder_share goes from the
+ * game's framing (0) to the shoulder's (1); it gives the picture back while a prompt is up, while
+ * something other than the camera controller moves the camera (a scripted scene), while the player does
+ * not have the controls and while the game's camera stands far away to show something large. */
+static const float SHOULDER_UP = 1.3f, SHOULDER_DOWN = -1.2f, SHOULDER_START = -0.12f, SHOULDER_SECONDS = 0.5f,
+                   SHOULDER_SIDE_LEAST = 0.5f;
+static float shoulder_share, shoulder_heading, shoulder_elevation;
+static volatile int shoulder_scripted = 1, shoulder_far, shoulder_staged;
+static int shoulder_active(void) { return spartanportgpu_shoulder_camera() || shoulder_share > 0; }
+static uint64_t shoulder_body(void);
+/* On a wall or a ceiling the shoulder's place is in the rock: the game's camera shows the climb. */
+static unsigned shoulder_move(void) {
+    const uint64_t body = shoulder_body();
+    return body < 0x10000 || body & 0xf ? 0 : *(const uint16_t *)(uintptr_t)(body + SPARTAN_CAMERA_BODY_MOVE);
+}
+static const uint64_t *shoulder_kratos_global;
+static uint32_t shoulder_flags(void) {
+    const uint64_t kratos = shoulder_kratos_global ? *shoulder_kratos_global : 0;
+    return kratos >= 0x10000 && !(kratos & 7) ? *(const uint32_t *)(uintptr_t)(kratos + SPARTAN_CAMERA_KRATOS_FLAGS) : 0;
+}
+/* He flies up or falls down a shaft, dodging what is in the way. */
+static int shoulder_shaft(void) {
+    return shoulder_kratos_global && shoulder_move() & SPARTAN_CAMERA_MOVE_FLY && !(shoulder_flags() & SPARTAN_CAMERA_KRATOS_GLIDE);
+}
+static float shoulder_shaft_for;  /* seconds: the wings open a moment before the game marks a glide */
+/* An animation carries him: a scene acted in the level (his own moves, blows and spells never do). */
+static int shoulder_carried(void) {
+    const uint64_t body = shoulder_kratos_global ? shoulder_body() : 0;
+    return body >= 0x10000 && !(body & 0xf) &&
+           (*(const uint32_t *)(uintptr_t)(body + SPARTAN_CAMERA_BODY_FLAGS) & SPARTAN_CAMERA_BODY_CARRIED) == SPARTAN_CAMERA_BODY_CARRIED;
+}
+static float shoulder_carried_for;  /* seconds */
+static int shoulder_acting(void) {
+    return shoulder_carried() && (shoulder_carried_for > 0.25f ||  /* less can be an enemy's blow */
+                                  shoulder_flags() & SPARTAN_CAMERA_KRATOS_UNHURT);
+}
+/* A scene's move plays on him. The game's thread only: the list changes under any other. */
+static int shoulder_stage(void) {
+    const uint64_t body = shoulder_kratos_global ? shoulder_body() : 0;
+    const uint64_t animator = body >= 0x10000 && !(body & 0xf) ? spartanport_target_at(body, SPARTAN_CAMERA_BODY_ANIMATOR) : 0;
+    if (!animator) return 0;
+    uint64_t node = spartanport_target_at(animator, SPARTAN_CAMERA_ANIMATOR_MOVES);
+    for (int i = 0; i < 8 && node && node != animator + SPARTAN_CAMERA_ANIMATOR_MOVES; ++i) {
+        const uint64_t move = spartanport_target_at(node, SPARTAN_CAMERA_MOVE_NODE);
+        uint32_t flags;
+        if (!move || !spartanport_target_copy(&flags, move + SPARTAN_CAMERA_MOVE_FLAGS, sizeof(flags))) flags = 0;
+        const uint32_t scene = shoulder_staged ? SPARTAN_CAMERA_MOVE_STAGED : SPARTAN_CAMERA_MOVE_SCENE;
+        if ((flags & scene) == scene && !(flags & SPARTAN_CAMERA_MOVE_BLOW)) return 1;
+        node = spartanport_target_at(node, 0);
+    }
+    return 0;
+}
+/* A scene where Kratos stands and listens (Daedalus) gives none of those signs, but the game's camera
+ * cuts from shot to shot while he does not move, or as he is put in his place: in play it never does.
+ * From such a cut the picture is the game's until he walks away. A level that just loaded does not count. */
+static int camera_body_position(float *position);
+static volatile int shoulder_shots, shoulder_cut_seen;
+static void shoulder_watch_shots(float seconds) {
+    static const float STANDING = 0.3f, PLACED = 0.3f, SETTLED = 2, STEP = 0.1f, WALKED = 0.5f, PUT = 2;
+    static float last[3], anchor[3], shot[3], standing, settled, placed, cut;
+    float at[3];
+    const int seen = __atomic_exchange_n(&shoulder_cut_seen, 0, __ATOMIC_RELAXED);
+    if (!camera_body_position(at)) { shoulder_shots = 0; standing = settled = placed = cut = 0; return; }
+    const float moved = hypotf(hypotf(at[0] - last[0], at[1] - last[1]), at[2] - last[2]);
+    memcpy(last, at, sizeof(last));
+    settled = camera_controlled() ? settled + seconds : 0;
+    placed = moved > PUT ? PLACED : placed - seconds;
+    cut = seen ? PLACED : cut - seconds;
+    const int stood = standing >= STANDING;
+    if (hypotf(hypotf(at[0] - anchor[0], at[1] - anchor[1]), at[2] - anchor[2]) > STEP) {
+        memcpy(anchor, at, sizeof(anchor));
+        standing = 0;
+    } else standing += seconds;
+    if (settled > SETTLED && ((seen && stood) || (cut > 0 && placed > 0))) {
+        if (!shoulder_shots && camera_log) { printf("Shoulder camera: the game cut to a shot, its framing until he walks\n"); fflush(stdout); }
+        shoulder_shots = 1;
+        shoulder_share = 0;
+        memcpy(shot, at, sizeof(shot));
+    } else if (shoulder_shots && hypotf(hypotf(at[0] - shot[0], at[1] - shot[1]), at[2] - shot[2]) > WALKED) {
+        shoulder_shots = 0;
+        if (camera_log) { printf("Shoulder camera: he walks, the shots are over\n"); fflush(stdout); }
+    }
+}
+/* The picture belongs to the game now. */
+static int shoulder_away(void) {
+    return shoulder_shots || shoulder_scripted || shoulder_far || shoulder_staged || (shoulder_move() & SPARTAN_CAMERA_MOVE_CLIMB) || shoulder_shaft_for > 0.05f || shoulder_acting() || !camera_controlled() || !spartanportgpu_shoulder_camera();
+}
+/* The target lock (a tap of R3 or its key: runtime_pad.c; target_lock in spartanport.ini): the camera
+ * keeps a creature in the middle of the picture and Kratos beside it. The pad's thread asks; the
+ * game's, which moves the creatures, answers in target_step. */
+static volatile int target_asked, target_side, target_held;
+static float target_push;  /* how far the player pushed the view to a side for another target */
+void spartanport_camera_target(void) {
+    if (spartanportgpu_shoulder_camera() && spartanportgpu_target_lock() && !camera_off) target_asked = 1;
+}
+static void shoulder_look(float left, float up) {
+    if (target_held) {
+        /* The view is the lock's: a push to a side of TARGET_PUSH in one go asks for the next target there. */
+        static const float TARGET_PUSH = 0.35f, TARGET_REST = 0.02f;
+        static int spent;
+        if (fabsf(left) < 1e-5f) { target_push *= 0.8f; if (fabsf(target_push) < TARGET_REST) spent = 0; return; }
+        if (target_push * left < 0) { target_push = 0; spent = 0; }
+        target_push += left;
+        if (!spent && fabsf(target_push) > TARGET_PUSH) { target_side = left > 0 ? 1 : -1; spent = 1; }
+        return;
+    }
+    shoulder_heading = clamp_angle(shoulder_heading + left, 180);
+    const float elevation = shoulder_elevation + up;
+    shoulder_elevation = elevation > SHOULDER_UP ? SHOULDER_UP : elevation < SHOULDER_DOWN ? SHOULDER_DOWN : elevation;
+}
+
 /* x, y: the stick in -1..1 (right, down), past its dead zone; seconds since the last read.
  * recenter: back to the game's camera over CAMERA_RECENTER_SECONDS (a stick prompt). */
 void spartanport_camera_steer(float x, float y, float seconds, int recenter) {
+    if (shoulder_active()) {
+        /* Between two shots of a scene the game looks in play for a moment: only a whole second of it counts. */
+        static const float SHOULDER_REST = 1;
+        static float rest;
+        shoulder_carried_for = shoulder_carried() ? shoulder_carried_for + seconds : 0;
+        shoulder_shaft_for = shoulder_shaft() ? shoulder_shaft_for + seconds : 0;
+        shoulder_watch_shots(seconds);
+        const int gone = recenter || shoulder_away();
+        rest = gone ? SHOULDER_REST : rest - seconds;
+        const int away = gone || rest > 0;
+        const float share = shoulder_share + (away ? -1 : 1) * seconds / SHOULDER_SECONDS;
+        if (!away) shoulder_look(-x * CAMERA_YAW_SPEED * 0.017453292f * seconds, -y * CAMERA_PITCH_SPEED * 0.017453292f * seconds);
+        shoulder_share = share > 1 ? 1 : share < 0 ? 0 : share;
+        if (shoulder_share <= 0) camera_state.yaw = camera_state.pitch = 0;  /* nothing left for the free camera */
+        return;
+    }
     if (recenter) {
         const float keep = seconds >= CAMERA_RECENTER_SECONDS ? 0 : 1 - seconds / CAMERA_RECENTER_SECONDS;
         camera_state.yaw *= keep;
@@ -205,6 +382,10 @@ void spartanport_camera_steer(float x, float y, float seconds, int recenter) {
 
 /* The mouse turns the camera by an angle, not a speed: right turns it right, down looks down. */
 void spartanport_camera_look(float right_degrees, float down_degrees) {
+    if (shoulder_active()) {
+        shoulder_look(-right_degrees * 0.017453292f, -down_degrees * 0.017453292f);
+        return;
+    }
     camera_state.yaw = clamp_angle(camera_state.yaw - right_degrees * 0.017453292f, camera_limits[0]);
     camera_state.pitch = clamp_angle(camera_state.pitch - down_degrees * 0.017453292f, camera_limits[1]);
 }
@@ -260,6 +441,11 @@ static void camera_note(const unsigned char *render_view, uint64_t caller, int p
            CAMERA_LOG_SECONDS, camera_state.yaw * 57.29578f, camera_state.pitch * 57.29578f,
            camera_orbit_state().distance, kratos[0], kratos[1], kratos[2],
            sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]), pivot ? ", the pivot" : "");
+    printf("Shoulder camera: share %.2f heading %.1f elevation %.1f clear %.2f %.2f lens %.1f of %.1f controls %d state %d move %#x, "
+           "%u writes in %u views%s%s\n", shoulder_share,
+           shoulder_heading * 57.29578f, shoulder_elevation * 57.29578f, shoulder_side_clear, shoulder_back_clear,
+           shoulder_lens_written, shoulder_lens, control_locked ? !*control_locked : -1, control_state ? *control_state : -1, shoulder_move(),
+           spartanport_camera_writes(), camera_state.heartbeat, shoulder_scripted ? ", scripted" : shoulder_shots ? ", shots" : "", shoulder_staged ? ", staged" : shoulder_far ? ", far" : "");
     for (int i = 0; i < CAMERA_LOG_VIEWS && camera_views[i].view; ++i) {
         printf("  view %#llx%s%s caller %#llx updates %u camera %#llx priority %#x projection[2][3] %.2f "
                "position %.1f %.1f %.1f axis %.2f %.2f %.2f\n", (unsigned long long)camera_views[i].view,
@@ -277,6 +463,19 @@ static void camera_note(const unsigned char *render_view, uint64_t caller, int p
 #ifdef _WIN32
 #include <windows.h>
 #include <tlhelp32.h>
+int spartanport_target_copy(void *to, uint64_t from, size_t bytes) {
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)from, to, bytes, &got) && got == bytes;
+}
+#else
+#include <sys/uio.h>
+#include <unistd.h>
+int spartanport_target_copy(void *to, uint64_t from, size_t bytes) {
+    const struct iovec local = {to, bytes}, remote = {(void *)(uintptr_t)from, bytes};
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)bytes;
+}
+#endif
+#ifdef _WIN32
 /* SPARTAN_FREE_CAMERA_WATCH=1 (reverse engineering): once the gameplay view is known, hardware
  * data breakpoints on its camera node (the local matrix at +0x40 and its position row +0x70, the
  * world matrix at +0x90 and its position row +0xc0, 8 bytes each, read or write) in every thread
@@ -890,9 +1089,262 @@ static void camera_rise(const float *clean, const float *kratos, SpartanCameraSt
     state->pitch = pitch > limit ? limit : pitch < -limit ? -limit : pitch;
 }
 
+/* Kratos's body, from the game's global for him; without that one, the mover src/player_hook.h saw. */
+void spartanport_camera_set_kratos(uintptr_t global) { shoulder_kratos_global = (const uint64_t *)global; }
+static uint64_t shoulder_body(void) {
+    const uint64_t kratos = shoulder_kratos_global ? *shoulder_kratos_global : 0;
+    if (kratos >= 0x10000 && !(kratos & 7)) return *(const uint64_t *)(uintptr_t)(kratos + SPARTAN_CAMERA_KRATOS_BODY);
+    return __atomic_load_n(&runtime_player_object, __ATOMIC_RELAXED);
+}
+static int camera_body_position(float *position) {
+    const uint64_t body = shoulder_kratos_global ? shoulder_body() : 0;
+    if (body < 0x10000 || body & 0xf) return 0;
+    memcpy(position, (const unsigned char *)(uintptr_t)body + SPARTAN_CAMERA_ACTOR_MATRIX + 12 * sizeof(float), 3 * sizeof(float));
+    return 1;
+}
+/* Where the shoulder camera follows him: his body, not the game's aim, which leaves him in a fight. */
+static int shoulder_kratos(const float *eye, float *position) {
+    if (!camera_body_position(position)) return camera_player(eye, position);
+    float distance = 0;
+    for (int i = 0; i < 3; ++i) {
+        position[i] += camera_up[i] * SPARTAN_CAMERA_KRATOS_AIM;
+        distance += (position[i] - eye[i]) * (position[i] - eye[i]);
+    }
+    return distance > 0.25f && distance < CAMERA_PLAYER_REACH * CAMERA_PLAYER_REACH;  /* also false for NaN */
+}
+
+/* The way Kratos faces, from his own object (src/player_hook.h; its matrix at +0x70, looking down its
+ * third axis) when that is the one the camera follows; else 0 and the heading is left alone. */
+static int shoulder_facing(const float *kratos, float *heading) {
+    const uint64_t actor = shoulder_body();
+    if (actor < 0x10000 || actor & 0xf) return 0;
+    float matrix[16];
+    memcpy(matrix, (const unsigned char *)(uintptr_t)actor + SPARTAN_CAMERA_ACTOR_MATRIX, sizeof(matrix));
+    const float d[3] = {matrix[12] - kratos[0], matrix[13] - kratos[1], matrix[14] - kratos[2]};
+    if (!(d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 9)) return 0;
+    *heading = atan2f(-matrix[8], -matrix[10]);
+    return 1;
+}
+
+/* Over the shoulder, with the walls: one cast from over his head to the side, one from there back,
+ * so with his back to a wall the camera ends beside his head, not inside him. */
+static const float SHOULDER_HOLD = 0.4f, SHOULDER_IN = 0.05f, SHOULDER_OUT = 0.35f;
+static float shoulder_ease(float clear, float length, float now, float seconds, float *hold) {
+    const float room = clear >= 1 ? length : clear * length - CAMERA_RAY_MARGIN;
+    const float wanted = room > 0 ? room / length : 0;
+    /* In fast, but not in one frame, which jolts; out only after the way stayed clear a while: a wall's
+     * edge would pump the camera. */
+    if (wanted <= now) { *hold = SHOULDER_HOLD; return wanted + (now - wanted) * expf(-seconds / SHOULDER_IN); }
+    if ((*hold -= seconds) > 0) return now;
+    return now + (wanted - now) * (1 - expf(-seconds / SHOULDER_OUT));
+}
+/* Seconds since the last frame. The camera itself is held to his body with no lag: any lag shows as him
+ * shaking in the picture when he runs, as his steps are uneven, and barely calms the scenery. */
+static float shoulder_seconds, shoulder_side_hold, shoulder_back_hold;
+static void shoulder_clock(void) {
+    static struct timespec last;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    shoulder_seconds = (float)(now.tv_sec - last.tv_sec) + (float)(now.tv_nsec - last.tv_nsec) * 1e-9f;
+    if (!(shoulder_seconds < 0.1f)) shoulder_seconds = 0.1f;
+    last = now;
+}
+static float shoulder_smooth(void) { return shoulder_share * shoulder_share * (3 - 2 * shoulder_share); }
+/* The lens. The game narrows or widens its own to suit where its camera stands (a fight seen from afar):
+ * right behind Kratos that would fill the picture with his back. The shoulder's framing brings its own,
+ * SHOULDER_LENS, and gives the game's back with the picture. The player's field of view setting still counts. */
+static const float SHOULDER_LENS = 1.0f;  /* radians, as the game's: 0.9 in most places */
+static void shoulder_zoom(unsigned char *node) {
+    float *lens;
+    memcpy(&lens, node + SPARTAN_CAMERA_NODE_LENS, sizeof(lens));
+    if ((uintptr_t)lens < 0x10000 || (uintptr_t)lens & 3) return;
+    static const unsigned char *known;
+    if (node != known || *lens != shoulder_lens_written) shoulder_lens = *lens;  /* the game's */
+    known = node;
+    const float share = spartanport_camera_live() ? shoulder_smooth() : 0;
+    shoulder_lens_written = share > 0 && shoulder_lens > 0.05f && shoulder_lens < 3
+                                ? shoulder_lens + (SHOULDER_LENS - shoulder_lens) * share : shoulder_lens;
+    if (*lens != shoulder_lens_written) *lens = shoulder_lens_written;
+}
+static const uint64_t *target_table;
+void spartanport_camera_set_targets(uintptr_t global) { target_table = (const uint64_t *)global; }
+static SpartanTarget target_now;
+static float target_room;  /* how much farther back the camera stands for a large creature */
+static const float TARGET_REACH = 30, TARGET_KEEP = 45, TARGET_SIDEWAYS = 1.2f;
+static float target_angle(float angle) { return atan2f(sinf(angle), cosf(angle)); }
+static void target_way(const float *from, const float *to, float *heading, float *elevation) {
+    const float d[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+    *heading = atan2f(d[0], d[2]);
+    *elevation = atan2f(d[1], sqrtf(d[0] * d[0] + d[2] * d[2]));
+}
+/* The best creature to lock on: side 0, the nearest to where the camera looks; else the next one to
+ * that side of the target held. Also tells the size of the largest one near him. */
+static int target_find(uint64_t table, const float *kratos, int side, uint32_t not_this, SpartanTarget *best, float *largest) {
+    float least = 1e9f;
+    int found = 0;
+    *largest = 0;
+    for (unsigned place = 0; place < SPARTAN_TARGET_PLACES; ++place) {
+        SpartanTarget one;
+        if (!spartanport_target_read(table, place, kratos, TARGET_KEEP, &one)) continue;
+        const float d[3] = {one.aim[0] - kratos[0], one.aim[1] - kratos[1], one.aim[2] - kratos[2]};
+        const float away = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - one.size;
+        if (away < 12 && one.size > *largest) *largest = one.size;
+        if (!best || one.number == not_this || !(away < TARGET_REACH)) continue;
+        float heading, elevation;
+        target_way(kratos, one.aim, &heading, &elevation);
+        const float turn = target_angle(heading - shoulder_heading);
+        if (side ? turn * (float)side <= 0.02f || fabsf(turn) > 2.6f : fabsf(turn) > TARGET_SIDEWAYS && away > 6) continue;
+        const float cost = fabsf(turn) + (side ? 0.01f : 0.04f) * away;
+        /* What a wall hides is no target; the largest stand behind bits of the level all the time. */
+        if (cost >= least || (camera_ray && one.size < 1.5f && camera_cast(kratos, one.aim) < 0.9f)) continue;
+        least = cost;
+        *best = one;
+        found = 1;
+    }
+    return found;
+}
+static void target_let_go(const char *why) {
+    if (target_held && camera_log) { printf("Target lock: off (%s)\n", why); fflush(stdout); }
+    target_held = target_asked = target_side = 0;
+    target_push = 0;
+}
+/* Once a frame while the shoulder camera has the picture. */
+static void target_step(const float *kratos) {
+    const uint64_t table = target_table && *target_table >= 0x10000 && !(*target_table & 7) ? *target_table : 0;
+    static float since, largest;
+    since += shoulder_seconds;
+    if (!table || !spartanportgpu_target_lock()) { target_let_go("not available"); largest = 0; }
+    else {
+        int look = 0;
+        uint32_t not_this = 0;
+        if (target_asked && target_held) target_let_go("the player");
+        else if (target_asked) look = 1;
+        target_asked = 0;
+        if (target_held) {
+            const uint32_t number = target_now.number;
+            if (!spartanport_target_read(table, number >> 23, kratos, TARGET_KEEP + target_now.size, &target_now) || target_now.number != number) {
+                target_held = 0;  /* dead or gone: the next one */
+                not_this = number;
+                look = 1;
+            } else if (target_side) {
+                SpartanTarget next;
+                if (target_find(table, kratos, target_side, number, &next, &largest)) {
+                    target_now = next;
+                    if (camera_log) { printf("Target lock: creature %#x to the %s\n", next.number, target_side > 0 ? "left" : "right"); fflush(stdout); }
+                }
+            }
+        }
+        target_side = 0;
+        if (look || since > 0.25f) {
+            since = 0;
+            if (target_find(table, kratos, 0, not_this, look ? &target_now : NULL, &largest)) {
+                target_held = 1;
+                target_push = 0;
+                if (camera_log) {
+                    printf("Target lock: creature %#x, size %.2f, aim %.1f %.1f %.1f, Kratos %.1f %.1f %.1f\n", target_now.number,
+                           target_now.size, target_now.aim[0], target_now.aim[1], target_now.aim[2], kratos[0], kratos[1], kratos[2]);
+                    fflush(stdout);
+                }
+            } else if (look) target_let_go("none near");
+        }
+    }
+    const float size = target_held && target_now.size > largest ? target_now.size : largest;
+    target_room += (spartanport_target_room(size) - target_room) * (1 - expf(-shoulder_seconds / 0.6f));
+    if (!target_held) return;
+    /* From beside his head, where the camera's line starts, so the target ends in the middle. */
+    float from[3], heading, elevation;
+    const float side = shoulder_place.side * shoulder_side_clear;
+    from[0] = kratos[0] - cosf(shoulder_heading) * side;
+    from[1] = kratos[1] + shoulder_place.height;
+    from[2] = kratos[2] + sinf(shoulder_heading) * side;
+    target_way(from, target_now.aim, &heading, &elevation);
+    const float flat = hypotf(target_now.aim[0] - from[0], target_now.aim[2] - from[2]);
+    const float ease = 1 - expf(-shoulder_seconds / 0.12f);
+    if (flat > 0.8f) shoulder_heading = target_angle(shoulder_heading + target_angle(heading - shoulder_heading) * ease);
+    if (target_now.size > SPARTAN_TARGET_COLOSSUS)
+        elevation = spartanport_target_pitch(elevation, hypotf(flat, target_now.aim[1] - from[1]),
+                                             (shoulder_place.distance + target_room) * shoulder_back_clear,
+                                             atanf(tanf(SHOULDER_LENS / 2) * 9 / 16));
+    elevation = elevation > SHOULDER_UP ? SHOULDER_UP : elevation < -0.6f ? -0.6f : elevation;
+    shoulder_elevation += (elevation - shoulder_elevation) * ease;
+}
+/* Magic fills the picture with its light and its blows: the camera stands back while it lasts, told by
+ * the magic he has (+0x1d0 of him) going down.
+ * shortcut: with the infinite magic cheat it never goes down, so the camera stays; read the spell itself if asked. */
+static const float SPELL_ROOM = 7, SPELL_SECONDS = 3.5f;
+static float spell_room;
+static void spell_step(void) {
+    static float before, left;
+    static uint64_t whose;
+    const uint64_t kratos = shoulder_kratos_global ? *shoulder_kratos_global : 0;
+    float magic = 0;
+    if (kratos >= 0x10000 && !(kratos & 7)) memcpy(&magic, (const unsigned char *)(uintptr_t)kratos + SPARTAN_CAMERA_KRATOS_MAGIC, sizeof(magic));
+    if (kratos == whose && magic < before - 0.01f) {  /* not another Kratos: a level loaded */
+        if (left <= 0 && camera_log) { printf("Shoulder camera: magic %.1f to %.1f, farther back\n", before, magic); fflush(stdout); }
+        left = SPELL_SECONDS;
+    } else left -= shoulder_seconds;
+    before = magic;
+    whose = kratos;
+    spell_room += ((left > 0 ? SPELL_ROOM : 0) - spell_room) * (1 - expf(-shoulder_seconds / (left > 0 ? 0.2f : 0.5f)));
+}
+
+/* The mark on the target: where it is in the picture, as shares of the lens' tangent. */
+static void target_mark(const float *world) {
+    const float d[3] = {target_now.aim[0] - world[12], target_now.aim[1] - world[13], target_now.aim[2] - world[14]};
+    const float ahead = (d[0] * world[8] + d[1] * world[9] + d[2] * world[10]) * camera_sign, lens = tanf(shoulder_lens_written / 2);
+    const int seen = target_held && shoulder_share > 0.9f && ahead > 0.1f && lens > 0.01f;
+    spartanportgpu_target_mark(seen, seen ? (d[0] * world[0] + d[1] * world[1] + d[2] * world[2]) / ahead / lens : 0,
+                               seen ? (d[0] * world[4] + d[1] * world[5] + d[2] * world[6]) / ahead / lens : 0);
+}
+
+static void shoulder_turn(float *world, int cast) {
+    float heading, elevation, kratos[3];
+    spartanport_camera_look_angles(world, camera_sign, &heading, &elevation);
+    const int player = shoulder_kratos(world + 12, kratos);
+    shoulder_staged = shoulder_stage();
+    if (shoulder_share <= 0) {  /* the next time it starts behind him */
+        if (!player || !shoulder_facing(kratos, &shoulder_heading)) shoulder_heading = heading;
+        shoulder_elevation = SHOULDER_START;
+        shoulder_side_clear = shoulder_back_clear = 1;
+    }
+    const float share = player ? shoulder_smooth() : 0;
+    camera_state.yaw = clamp_angle(shoulder_heading - heading, 180) * share;
+    camera_state.pitch = (shoulder_elevation - elevation) * share;
+    if (!player) { shoulder_far = 1; return; }  /* the game's camera left him: its picture, and its lens */
+    const float away[3] = {world[12] - kratos[0], world[13] - kratos[1], world[14] - kratos[2]};
+    const float distance = sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]);
+    shoulder_far = distance > (shoulder_far ? CAMERA_SHOULDER_NEAR : CAMERA_SHOULDER_FAR);
+    if (cast) shoulder_clock();
+    if (share <= 0) return;
+    if (cast) { spell_step(); target_step(kratos); }
+    const SpartanCameraShoulder place = {shoulder_place.height + target_room * 0.1f + spell_room * 0.2f, shoulder_place.side + target_room * 0.1f,
+                                         shoulder_place.distance + target_room + spell_room};
+    spartanport_camera_level(world, camera_up, share);  /* the game leans its camera; the player's stands level */
+    const SpartanCameraState state = camera_state;
+    spartanport_camera_orbit_about(world, kratos, &state, camera_up);
+    float head[3], beside[3], eye[3];
+    spartanport_camera_shoulder_places(world, camera_sign, kratos, camera_up, &place, head, beside, eye);
+    if (cast && camera_ray)
+        shoulder_side_clear = shoulder_ease(camera_cast(head, beside), fabsf(place.side), shoulder_side_clear,
+                                            shoulder_seconds, &shoulder_side_hold);
+    const float kept = place.side * (1 - shoulder_side_clear);
+    for (int i = 0; i < 3; ++i) { beside[i] -= world[i] * kept; eye[i] -= world[i] * kept; }
+    if (cast && camera_ray)
+        shoulder_back_clear = shoulder_ease(camera_cast(beside, eye), place.distance, shoulder_back_clear,
+                                            shoulder_seconds, &shoulder_back_hold);
+    /* Closer to him, less to the side, or he would leave the picture; never inside him. */
+    const float inward = place.side * shoulder_side_clear * (1 - fmaxf(shoulder_back_clear, SHOULDER_SIDE_LEAST));
+    for (int i = 0; i < 3; ++i) {
+        const float at = beside[i] + (eye[i] - beside[i]) * shoulder_back_clear - world[i] * inward;
+        world[12 + i] += (at - world[12 + i]) * share;
+    }
+    if (cast) target_mark(world);
+}
+
 static void camera_turn_node(unsigned char *node, float *world, int cast) {
     memcpy(world, camera_clean, sizeof(camera_clean));
-    if ((camera_state.yaw != 0 || camera_state.pitch != 0) && spartanport_camera_live()) {
+    if (shoulder_active() && spartanport_camera_live()) shoulder_turn(world, cast);
+    else if ((camera_state.yaw != 0 || camera_state.pitch != 0) && spartanport_camera_live()) {
         SpartanCameraState state = camera_orbit_state();
         float kratos[3];
         if (camera_player(world + 12, kratos)) {
@@ -920,6 +1372,9 @@ static void camera_turn_node(unsigned char *node, float *world, int cast) {
     }
     memcpy(camera_written, world, sizeof(camera_written));
     camera_has_written = 1;
+    if (shoulder_active() || shoulder_lens_written != shoulder_lens) shoulder_zoom(node);
+    if (!spartanport_camera_live()) target_let_go("not in play");
+    spartanportgpu_shoulder_picture(shoulder_share > 0 && spartanport_camera_live());
 }
 
 /* The game's camera has a new matrix. A cut (it jumped CAMERA_CUT_DISTANCE or turned more than
@@ -936,11 +1391,51 @@ static void camera_take_clean(const unsigned char *matrix) {
                               camera_clean[10] * camera_clean[10]);
         const float turn = (next[8] * camera_clean[8] + next[9] * camera_clean[9] + next[10] * camera_clean[10]) / (a * b);
         if (sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) > CAMERA_CUT_DISTANCE ||
-            !(turn > cosf(CAMERA_CUT_DEGREES * 0.017453292f)))
+            !(turn > cosf(CAMERA_CUT_DEGREES * 0.017453292f))) {
             camera_recenter();
+            shoulder_cut_seen = 1;
+            if (shoulder_away()) shoulder_share = 0;  /* a scene's cut: its framing at once, not a flight to it */
+        }
     }
     memcpy(camera_clean, next, sizeof(camera_clean));
     camera_has_clean = 1;
+}
+
+/* Who moved the gameplay camera: the game's controller (0) or a scripted scene (1), which gets its
+ * own framing back at once: it starts with a cut. */
+static void shoulder_note(int scripted) {
+    if (scripted == shoulder_scripted) return;
+    shoulder_scripted = scripted;
+    if (scripted) shoulder_share = 0;
+    if (camera_log) { printf("Shoulder camera: %s\n", scripted ? "scripted camera, the game's framing" : "in play"); fflush(stdout); }
+}
+
+/* Walls between the camera and the creatures with bars (src/runtime_health.c): a few rays per write. */
+int spartanport_health_ray(float *to, uint32_t *number);
+void spartanport_health_ray_result(uint32_t number, float share, float length, double took);
+int spartanport_health_logging(void);
+int spartanport_health_enter(void);
+void spartanport_health_leave(void);
+static void health_cast(const float *eye) {
+    enum { RAYS = 2 };
+    if (!camera_ray || !spartanportgpu_health_wanted()) return;
+    for (int i = 0; i < RAYS; ++i) {
+        float to[3];
+        uint32_t number;
+        const int whom = spartanport_health_ray(to, &number);
+        if (!whom || (whom == 2 && !camera_body_position(to))) return;
+        if (whom == 2) for (int axis = 0; axis < 3; ++axis) to[axis] += camera_up[axis] * CAMERA_RAY_RISE;
+        const float d[3] = {to[0] - eye[0], to[1] - eye[1], to[2] - eye[2]};
+        const float length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (!(length > 0.1f && length < 1000)) continue;
+        struct timespec from = {0}, now = {0};
+        const int log = spartanport_health_logging();
+        if (log) clock_gettime(CLOCK_MONOTONIC, &from);
+        const float share = camera_cast(eye, to);
+        if (log) clock_gettime(CLOCK_MONOTONIC, &now);
+        spartanport_health_ray_result(number, share, length,
+                                      (double)(now.tv_sec - from.tv_sec) * 1e6 + (double)(now.tv_nsec - from.tv_nsec) * 1e-3);
+    }
 }
 
 /* Called by the controller's stub after it wrote a camera node: the gameplay camera's new matrix
@@ -963,18 +1458,108 @@ ABI void spartanport_camera_node_written(unsigned char *node, const unsigned cha
     if (!camera_state.enabled || (uint64_t)(uintptr_t)node != camera_node || !camera_node_free(node)) return;
     if (distance > 0 && distance < 100000) camera_target_distance = distance;  /* also false for NaN */
     camera_take_clean(node + SPARTAN_CAMERA_NODE_MATRIX);
+    shoulder_note(0);
     float world[16];
     camera_turn_node(node, world, 1);
+    health_cast(world + 12);
+}
+
+/* The game's step that switches the scenery parts (src/scenery_hook.h): with the camera turned by the
+ * player the scenery of every loaded file is on; with the game's own framing nothing changes. */
+static void (__attribute__((sysv_abi)) *scenery_step)(void);
+static SpartanSceneryFile *scenery_files;
+static SpartanSceneryFind scenery_find;
+void spartanport_camera_set_scenery(uintptr_t step, uintptr_t files, uintptr_t find) {
+    scenery_step = (void (__attribute__((sysv_abi)) *)(void))step;
+    scenery_files = (SpartanSceneryFile *)files;
+    scenery_find = (SpartanSceneryFind)find;
+}
+static void scenery_open(void) {
+    /* The names are searched once per loaded file: a file of the list is told by its place and names. */
+    static struct { const SpartanSceneryFile *file; const void *level, *names; uint64_t special[2]; } known[32];
+    static unsigned next;
+    for (SpartanSceneryFile *file = scenery_files->next; file && file != scenery_files; file = file->next) {
+        unsigned i = 0;
+        if (!file->names || !file->level) continue;
+        while (i < 32 && (known[i].file != file || known[i].level != file->level || known[i].names != file->names)) ++i;
+        if (i == 32) {
+            uint32_t parts = 0;
+            for (uint32_t n = 0; n < SPARTAN_SCENERY_PARTS; ++n) parts += file->part[n] != NULL;
+            if (!parts) continue;
+            i = next;
+            known[i].file = NULL;
+            if (!spartanport_scenery_find_special(file, scenery_find, known[i].special)) continue;
+            known[i].file = file;
+            known[i].level = file->level;
+            known[i].names = file->names;
+            next = (next + 1) % 32;
+            if (camera_log) {
+                printf("Free camera: %u scenery parts, left to the game %#llx %#llx\n", parts,
+                       (unsigned long long)known[i].special[0], (unsigned long long)known[i].special[1]);
+                fflush(stdout);
+            }
+        }
+        spartanport_scenery_mark(file, known[i].special);
+    }
+}
+void spartanport_new_game_tick(int live);  /* src/runtime_new_game.c: the same frame step serves it */
+ABI void spartanport_camera_scenery(void) {
+    if (camera_state.enabled && spartanport_camera_live() &&
+        (shoulder_share > 0 || camera_state.yaw != 0 || camera_state.pitch != 0))
+        scenery_open();
+    scenery_step();
+    spartanport_new_game_tick(!camera_title);
 }
 
 /* While the player turns the camera (its angles changed since the view's last update) the game's
  * camera motion blur is held: the view moves by the port's orbit, not by the game's camera. */
 static float camera_blur_yaw, camera_blur_pitch;
 static void camera_hold_blur(unsigned char *render_view) {
-    if (camera_state.yaw == camera_blur_yaw && camera_state.pitch == camera_blur_pitch) return;
+    /* Over the shoulder he fills the picture and moves with the camera: always held there. */
+    if (shoulder_share <= 0 && camera_state.yaw == camera_blur_yaw && camera_state.pitch == camera_blur_pitch) return;
     camera_blur_yaw = camera_state.yaw;
     camera_blur_pitch = camera_state.pitch;
     spartanport_camera_hold_blur(render_view);
+}
+
+/* What the overlay needs of this frame (src/runtime_health.c). In play: the player has the controls, no scene's
+ * move plays on Kratos, and something moves: with the game paused its camera and Kratos both stand still. */
+void spartanport_health_view(const unsigned char *render_view, uint64_t kratos, const float *at, uint64_t table,
+                             uint32_t locked, float seconds, int play);
+static void health_tell(const unsigned char *render_view) {
+    if (!spartanportgpu_health_wanted() || !spartanport_health_enter()) return;
+    static const float STILL = 0.5f;
+    static float last[19], still;
+    static struct timespec before;
+    static unsigned writes;
+    float now[19] = {0};
+    struct timespec clock;
+    memcpy(now, render_view + SPARTAN_CAMERA_WORLD, 16 * sizeof(float));
+    camera_body_position(now + 16);
+    clock_gettime(CLOCK_MONOTONIC, &clock);
+    const float seconds = (float)(clock.tv_sec - before.tv_sec) + (float)(clock.tv_nsec - before.tv_nsec) * 1e-9f;
+    before = clock;
+    still = writes == camera_writes && !memcmp(last, now, sizeof(now)) ? still + (seconds < 0.1f ? seconds : 0.1f) : 0;
+    memcpy(last, now, sizeof(last));
+    writes = camera_writes;
+    const int menu = camera_menu();
+    if (spartanport_health_logging()) {
+        static int told = -1;
+        const int why = (!spartanport_camera_live()) | (!camera_controlled()) << 1 | shoulder_stage() << 2 | (still >= STILL) << 3 | shoulder_scripted << 4 | menu << 5;
+        if (why != told) {
+            printf("Health log: scene%s%s%s%s%s%s%s\n", why & 1 ? " title" : "", why & 2 ? " no-control" : "", why & 4 ? " stage-move" : "",
+                   why & 8 ? " still" : "", why & 32 ? " menu" : "", why & 16 ? " (scripted camera, bars stay)" : "",
+                   why & 47 ? ": no bars" : ": play");
+            fflush(stdout);
+        }
+        told = why;
+    }
+    const uint64_t kratos = shoulder_kratos_global ? *shoulder_kratos_global : 0;
+    const uint64_t table = target_table && *target_table >= 0x10000 && !(*target_table & 7) ? *target_table : 0;
+    spartanport_health_view(render_view, kratos >= 0x10000 && !(kratos & 7) ? kratos : 0, now + 16, table,
+                            target_held ? target_now.number : 0, seconds,
+                            spartanport_camera_live() && camera_controlled() && !shoulder_stage() && !menu && still < STILL);
+    spartanport_health_leave();
 }
 
 /* Called by the hook's stub on every view update (shadow maps, reflections, 2D, the game's camera).
@@ -996,6 +1581,7 @@ ABI void spartanport_camera_apply(unsigned char *render_view, uint64_t caller) {
         camera_node = node;
         camera_has_written = camera_has_clean = 0;
         camera_recenter();
+        shoulder_note(1);
     }
     camera_sign = spartanport_camera_sign(render_view);
     unsigned char *camera = (unsigned char *)(uintptr_t)node;
@@ -1004,12 +1590,17 @@ ABI void spartanport_camera_apply(unsigned char *render_view, uint64_t caller) {
         if ((state.yaw != 0 || state.pitch != 0) && spartanport_camera_live())
             spartanport_camera_orbit(render_view, &state, camera_up);
         camera_hold_blur(render_view);
+        health_tell(render_view);
         return;
     }
     const unsigned char *matrix = camera + SPARTAN_CAMERA_NODE_MATRIX;
-    if (!camera_has_written || memcmp(matrix, camera_written, sizeof(camera_written))) camera_take_clean(matrix);
+    if (!camera_has_written || memcmp(matrix, camera_written, sizeof(camera_written))) {
+        camera_take_clean(matrix);
+        shoulder_note(1);
+    }
     float world[16];
     camera_turn_node(camera, world, 0);
     spartanport_camera_set_view(render_view, world);
     camera_hold_blur(render_view);
+    health_tell(render_view);
 }

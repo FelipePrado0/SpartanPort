@@ -96,5 +96,14 @@ int main() {
     }
     assert(order == expected);
     assert(recycled.empty()); // no stream left an empty chunk behind
+
+    // A state made unknown (new command buffer, block stream, host pass) forgets the pipeline a
+    // native material draw left bound, so the next one binds again.
+    Vulkan::DynamicState state;
+    state.bound_pipeline = vk::Pipeline{reinterpret_cast<VkPipeline>(std::uintptr_t{1})};
+    state.settled = true;
+    state.Invalidate();
+    assert(!state.bound_pipeline);
+    assert(!state.settled);
     std::printf("PASS: record streams keep block order (%u chunks acquired)\n", acquired);
 }

@@ -3,7 +3,8 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 mkdir -p out
 # Windows: MSYS2 CLANG64 (packages in packaging/windows/README.md). The GPU library is static
-# there and CMake links spartanport-probe.exe as well; no PGO (GCC-only flags), LTO off by default.
+# there and CMake links spartanport-probe.exe as well. PGO and LTO are off by default:
+# SPARTAN_PGO=generate writes pgo/ while the game runs, SPARTAN_PGO=use SPARTAN_LTO=ON builds with it.
 case $(uname -s) in
 MINGW*|MSYS*)
     # shellcheck source=msys2-env.sh
@@ -22,7 +23,14 @@ MINGW*|MSYS*)
             git -C gpu/third_party/fsr-vulkan apply --ignore-whitespace "$PWD/$patch"
         fi
     done
-    cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSPARTAN_PGO=off \
+    mkdir -p pgo
+    if [[ ${SPARTAN_PGO:-off} == use ]] && compgen -G 'pgo/*.profraw' >/dev/null; then
+        llvm-profdata merge -o pgo/spartanport.profdata pgo/*.profraw
+    elif [[ ${SPARTAN_PGO:-off} == use && ! -f pgo/spartanport.profdata ]]; then
+        cp packaging/windows/spartanport.profdata pgo/ # the recorded one that released builds use
+    fi
+    cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DSPARTAN_PGO="${SPARTAN_PGO:-off}" -DSPARTAN_PGO_DIR="$(cygpath -m "$PWD/pgo")" \
         -DSPARTAN_LTO="${SPARTAN_LTO:-OFF}" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null
     echo "GPU library and loader: LTO ${SPARTAN_LTO:-OFF}"
     if ! ninja -C out/gpu spartanport-probe spartanport-gpu-capabilities spartanport-play > out/gpu-build.log 2>&1; then
@@ -34,27 +42,39 @@ MINGW*|MSYS*)
     mkdir -p out/shaders && cp shaders/*.spm out/shaders/
     echo "Built $PWD/out/spartanport-probe.exe"
     if [[ ${1:-} == --test ]]; then
-        clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_services.c src/compat_win.c -lbcrypt -o out/services-test.exe
-        out/services-test.exe
-        clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_savedata.c src/compat_win.c -lbcrypt -o out/savedata-test.exe
-        out/savedata-test.exe
-        ninja -C out/gpu reg-dirty-test frame-pacing-test graphics-settings-test hud-rule-test player-hook-test ledge-hook-test slot-vector-test subresource-extent-test irq-controller-test stage-profile-test vertex-table-test record-stream-test spin-lock-test image-up-to-date-test cpu-sampler-test readback-bounds-test
+        for test in services savedata; do
+            clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc "tests/test_$test.c" tests/windows_no_dialogs.c src/compat_win.c -lbcrypt -o "out/$test-test.exe"
+            "out/$test-test.exe"
+        done
+        ninja -C out/gpu reg-dirty-test frame-pacing-test graphics-settings-test hud-rule-test health-test health-hook-test player-hook-test ledge-hook-test cloth-hook-test draw-block-hook-test slot-vector-test subresource-extent-test irq-controller-test stage-profile-test vertex-table-test native-mesh-test record-stream-test vertex-layout-test draw-pipe-copies-test spin-lock-test image-up-to-date-test seats-test cpu-sampler-test readback-bounds-test png-decode-test save-list-test overlay-layout-test menu-confirm-swap-test
         out/gpu/reg-dirty-test.exe
         out/gpu/frame-pacing-test.exe
         out/gpu/graphics-settings-test.exe
         out/gpu/hud-rule-test.exe
+        out/gpu/health-test.exe
+        out/gpu/health-hook-test.exe
         out/gpu/player-hook-test.exe
         out/gpu/ledge-hook-test.exe
+        out/gpu/cloth-hook-test.exe
+        out/gpu/draw-block-hook-test.exe
         out/gpu/slot-vector-test.exe
         out/gpu/subresource-extent-test.exe
         out/gpu/irq-controller-test.exe
         out/gpu/stage-profile-test.exe
         out/gpu/vertex-table-test.exe
+        out/gpu/native-mesh-test.exe
         out/gpu/record-stream-test.exe
+        out/gpu/vertex-layout-test.exe
+        out/gpu/draw-pipe-copies-test.exe
         out/gpu/spin-lock-test.exe
         out/gpu/image-up-to-date-test.exe
+        out/gpu/seats-test.exe
         out/gpu/cpu-sampler-test.exe
         out/gpu/readback-bounds-test.exe
+        out/gpu/png-decode-test.exe
+        out/gpu/save-list-test.exe
+        out/gpu/overlay-layout-test.exe
+        out/gpu/menu-confirm-swap-test.exe
     fi
     exit 0
     ;;
@@ -141,6 +161,8 @@ if [[ ${1:-} == --test ]]; then
     out/sema-test
     "$CC" -std=c11 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_content.c src/runtime_content.c -o out/content-test
     out/content-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -Isrc tests/test_new_game.c src/runtime_new_game.c -o out/new-game-test
+    out/new-game-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_mp3.c src/runtime_mp3.c out/libatrac9.a -lm "${libraries[@]}" -o out/mp3-test
     out/mp3-test tests/data/sine.mp3
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_videodec.c "${libraries[@]}" -o out/videodec-test
@@ -154,19 +176,29 @@ if [[ ${1:-} == --test ]]; then
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -c src/isa_rewrite.c -I. -Isrc -o out/isa_rewrite.o
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -mbmi -mlzcnt -I. -Isrc tests/test_isa_stub.c out/isa_rewrite.o out/isa_emulate.o -o out/isa-stub-test
     out/isa-stub-test tests/data/isa_fixture.bin
-    ninja -C out/gpu reg-dirty-test frame-pacing-test graphics-settings-test hud-rule-test slot-vector-test subresource-extent-test irq-controller-test stage-profile-test vertex-table-test record-stream-test spin-lock-test image-up-to-date-test cpu-sampler-test readback-bounds-test
+    ninja -C out/gpu reg-dirty-test frame-pacing-test graphics-settings-test hud-rule-test health-test health-hook-test slot-vector-test subresource-extent-test irq-controller-test stage-profile-test vertex-table-test native-mesh-test record-stream-test vertex-layout-test draw-pipe-copies-test spin-lock-test image-up-to-date-test seats-test cpu-sampler-test readback-bounds-test png-decode-test save-list-test overlay-layout-test menu-confirm-swap-test
     out/gpu/reg-dirty-test
     out/gpu/frame-pacing-test
     out/gpu/graphics-settings-test
     out/gpu/hud-rule-test
+    out/gpu/health-test
+    out/gpu/health-hook-test
     out/gpu/slot-vector-test
     out/gpu/subresource-extent-test
     out/gpu/irq-controller-test
     out/gpu/stage-profile-test
     out/gpu/vertex-table-test
+    out/gpu/native-mesh-test
     out/gpu/record-stream-test
+    out/gpu/vertex-layout-test
+    out/gpu/draw-pipe-copies-test
     out/gpu/spin-lock-test
     out/gpu/image-up-to-date-test
+    out/gpu/seats-test
     out/gpu/cpu-sampler-test
     out/gpu/readback-bounds-test
+    out/gpu/png-decode-test
+    out/gpu/save-list-test
+    out/gpu/overlay-layout-test
+    out/gpu/menu-confirm-swap-test
 fi

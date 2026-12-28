@@ -392,33 +392,5 @@ class WindowsPipeTransport(unittest.TestCase):
                 presence.close()
 
 
-class LauncherSwitch(unittest.TestCase):
-    def setUp(self):
-        sys.path.insert(0, str(ROOT / 'launcher'))
-        import spartanport_launcher_win as launcher
-        self.launcher = launcher
-
-    def environment(self, **settings):
-        values = {**self.launcher.APP_DEFAULTS, **settings}
-        with mock.patch.object(self.launcher, 'game_profile_of', return_value=(None, None)):
-            return self.launcher.game_environment(values)
-
-    def test_off_by_default(self):
-        self.assertFalse(self.launcher.APP_DEFAULTS['discord_rpc'])
-        self.assertEqual(self.environment()['SPARTAN_DISCORD'], '0')
-
-    def test_checked_enables_it(self):
-        self.assertEqual(self.environment(discord_rpc=True)['SPARTAN_DISCORD'], '1')
-
-    def test_label_is_translated(self):
-        import spartanport_lang
-        self.assertEqual(spartanport_lang.table('es')['Show Discord Rich Presence'], 'Mostrar Discord Rich Presence')
-        self.assertIn('Discord', spartanport_lang.table('pt')['Show Discord Rich Presence'])
-        self.assertEqual(spartanport_lang.table('es')[
-            'Shows only the game name and the time played on your Discord profile.'],
-            'Muestra en tu perfil de Discord solo el nombre del juego y el tiempo jugado.')
-        self.assertEqual(spartanport_lang.table('es')['Game multisampling'], 'Multisampling del juego')
-
-
 if __name__ == '__main__':
     unittest.main()

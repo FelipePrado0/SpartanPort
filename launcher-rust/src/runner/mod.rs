@@ -11,6 +11,7 @@ pub mod hud_layout;
 pub mod isa_rewrite;
 pub mod link_libc;
 pub mod link_modules;
+pub mod new_game_menu;
 pub mod pause_menu;
 pub mod plan;
 pub mod prepare;
@@ -1158,11 +1159,12 @@ pub fn switch_text_mounts(
 }
 
 /// Of the title screen's copy: a change rebuilds it.
-const TITLE_VERSION: u32 = 1;
+const TITLE_VERSION: u32 = 4;
 
-/// Step 13: the title screen's darkening and fades across a picture wider than 16:9, on a copy of
-/// `SHELL.WAD` in `out/title` kept while the game's file and the picture's shape stay the same. At
-/// 16:9 and narrower, or when the copy fails, the game keeps its own file.
+/// Step 13: the title screen's copy of `SHELL.WAD` in `out/title`, kept while the game's file and the
+/// picture's shape stay the same: the question New Game+ asks
+/// (`new_game_menu`) and, past 16:9, its darkening and fades across the whole picture. What fails
+/// only reaches the Log, and the game keeps its own.
 pub fn title_mounts(
     game: &Path,
     out: &Path,
@@ -1171,12 +1173,12 @@ pub fn title_mounts(
 ) -> Vec<String> {
     let target = out.join("title");
     let source = game.join(hud_layout::TITLE_WAD);
-    if !layout.wide() || !source.is_file() {
+    if !source.is_file() {
         let _ = std::fs::remove_dir_all(&target);
         return Vec::new();
     }
     let copy = target.join("SHELL.WAD");
-    let made = || -> std::io::Result<usize> {
+    let made = || -> std::io::Result<String> {
         let meta = std::fs::metadata(&source)?;
         let modified = meta
             .modified()?
@@ -1189,9 +1191,9 @@ pub fn title_mounts(
         );
         let stamp_file = target.join("stamp.txt");
         if let Ok(text) = std::fs::read_to_string(&stamp_file) {
-            if let Some((kept, found)) = text.rsplit_once('\n') {
-                if kept == stamp && copy.is_file() {
-                    return found.parse().map_err(std::io::Error::other);
+            if let Some((kept, said)) = text.split_once('\n') {
+                if kept == stamp {
+                    return Ok(said.to_string());
                 }
             }
         }
@@ -1199,19 +1201,34 @@ pub fn title_mounts(
         std::fs::create_dir_all(&target)?;
         let mut data = std::fs::read(&source)?;
         let (found, _) = hud_layout::apply_title(&mut data, layout);
-        if found > 0 {
-            crate::core::fs::atomic_write(&copy, &data)?;
-        }
-        crate::core::fs::atomic_write(&stamp_file, format!("{stamp}\n{found}").as_bytes())?;
-        Ok(found)
-    };
-    match made() {
-        Ok(found) => {
-            log(format!(
+        let mut said = Vec::new();
+        if layout.wide() {
+            said.push(format!(
                 "Title screen: {found}/3 screen quads widened ({})",
                 layout.title_key()
             ));
-            if found == 0 {
+        }
+        let asks = match new_game_menu::patch(&data) {
+            Ok(patched) => {
+                data = patched;
+                true
+            }
+            Err(error) => {
+                said.push(format!("New Game+: {error}; not offered"));
+                false
+            }
+        };
+        if found > 0 || asks {
+            crate::core::fs::atomic_write(&copy, &data)?;
+        }
+        let said = said.join("\n");
+        crate::core::fs::atomic_write(&stamp_file, format!("{stamp}\n{said}").as_bytes())?;
+        Ok(said)
+    };
+    match made() {
+        Ok(said) => {
+            said.lines().for_each(|line| log(line.to_string()));
+            if !copy.is_file() {
                 return Vec::new();
             }
             vec![
@@ -1220,7 +1237,7 @@ pub fn title_mounts(
             ]
         }
         Err(error) => {
-            log(format!("Title screen: {error}; its darkening stays 16:9"));
+            log(format!("Title screen: {error}; the game keeps its own"));
             Vec::new()
         }
     }
@@ -1760,7 +1777,10 @@ mod tests {
         );
         assert_eq!(
             log,
-            ["Title screen: 1/3 screen quads widened (title k 1.3438)"]
+            [
+                "Title screen: 1/3 screen quads widened (title k 1.3438)",
+                "New Game+: no SMI_Shell in this WAD; not offered"
+            ]
         );
         let mut expected = original.clone();
         assert_eq!(hud_layout::apply_title(&mut expected, &wide).0, 1);
@@ -1769,7 +1789,7 @@ mod tests {
             std::fs::read(game.join(hud_layout::TITLE_WAD)).unwrap(),
             original
         );
-        // The same size again reuses the copy; 16:9 mounts nothing and removes it.
+        // The same size again reuses the copy; at 16:9 this WAD has nothing to change.
         let mut again = Vec::new();
         assert_eq!(
             title_mounts(&game, &out, &wide, &mut |line| again.push(line)),
@@ -1778,8 +1798,9 @@ mod tests {
         assert_eq!(again, log);
         let mut quiet = Vec::new();
         let narrow = hud_layout::Layout::new(1920, 1080, 100);
-        assert!(title_mounts(&game, &out, &narrow, &mut |line| quiet.push(line)).is_empty());
-        assert!(quiet.is_empty() && !out.join("title").exists());
+        assert!(title_mounts(&game, &out, &narrow, &mut |line| { quiet.push(line) }).is_empty());
+        assert_eq!(quiet, log[1..]);
+        assert!(!copy.exists());
     }
 
     #[test]

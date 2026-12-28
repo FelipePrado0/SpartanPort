@@ -113,6 +113,10 @@ public:
         if (K32GetModuleInformation(GetCurrentProcess(), exe, &info, sizeof(info))) {
             exe_begin = reinterpret_cast<std::uintptr_t>(info.lpBaseOfDll);
             exe_end = exe_begin + info.SizeOfImage;
+            const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+                exe_begin + reinterpret_cast<const IMAGE_DOS_HEADER*>(exe_begin)->e_lfanew);
+            exe_text_begin = exe_begin + nt->OptionalHeader.BaseOfCode;
+            exe_text_end = exe_text_begin + nt->OptionalHeader.SizeOfCode;
         }
         GetModuleFileNameW(exe, file, MAX_PATH);
         exe_name = Utf8(file);
@@ -201,13 +205,13 @@ private:
             if (it == threads.end()) {
                 const HANDLE handle =
                     OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
-                                   THREAD_QUERY_LIMITED_INFORMATION,
+                                   THREAD_QUERY_INFORMATION, // StackTop: ThreadBasicInformation
                                FALSE, entry.th32ThreadID);
                 if (!handle) {
                     continue;
                 }
                 it = threads.emplace(entry.th32ThreadID,
-                                     Sampled{handle, 0, false, 0, StackTop(handle)})
+                                     Sampled{.handle = handle, .stack_top = StackTop(handle)})
                          .first;
             }
             // Threads name themselves after they start: look again until they have a name.
@@ -282,8 +286,9 @@ private:
             return 0;
         }
         const auto read = [&](std::uint64_t at) -> std::uint64_t {
-            return at >= context.Rsp && at + 8 <= top ? *reinterpret_cast<const std::uint64_t*>(at)
-                                                     : 0;
+            // `at + 8` would wrap for a frame pointer that holds a small negative number.
+            return at >= context.Rsp && at <= top - 8 ? *reinterpret_cast<const std::uint64_t*>(at)
+                                                      : 0;
         };
         std::uint64_t first = 0;
         if (const std::uint64_t ret = read(context.Rsp); InExe(ret)) {
@@ -309,7 +314,40 @@ private:
             }
             frame = next;
         }
+        // A wait inside Windows breaks the frame pointer chain: the first words up the stack that
+        // follow a call instruction of the executable name it.
+        if (!first) {
+            for (std::uint64_t at = context.Rsp, end = at + 512 * 8; at < end; at += 8) {
+                const std::uint64_t ret = read(at);
+                if (!InExe(ret) || !AfterCall(ret)) {
+                    continue;
+                }
+                if (!first) {
+                    first = ret;
+                } else {
+                    caller2 = ret;
+                    break;
+                }
+            }
+        }
         return first;
+    }
+
+    /// The bytes before `ret` are a call: E8 rel32, or FF /2 (register or memory).
+    [[nodiscard]] bool AfterCall(std::uint64_t ret) const {
+        if (ret < exe_text_begin + 8 || ret >= exe_text_end) {
+            return false;
+        }
+        const auto* code = reinterpret_cast<const std::uint8_t*>(ret);
+        if (code[-5] == 0xe8) {
+            return true;
+        }
+        for (int size = 2; size <= 7; ++size) {
+            if (code[-size] == 0xff && (code[-size + 1] & 0x38) == 0x10) {
+                return true;
+            }
+        }
+        return false;
     }
 
     void Dump() {
@@ -363,7 +401,7 @@ private:
     }
 
     std::string path;
-    std::uintptr_t exe_begin = 0, exe_end = 0;
+    std::uintptr_t exe_begin = 0, exe_end = 0, exe_text_begin = 0, exe_text_end = 0;
     std::string exe_name;
     Table table{20};
     std::unordered_map<DWORD, Sampled> threads;

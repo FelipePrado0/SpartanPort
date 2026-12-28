@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_precompile_state.h"
 #include "spartanport_hdr_targets.h"
 #include "spartanport_overlay.h"
+#include "spartanport_save_photo.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "spartanport_settings.h"
 #include "spartanport_graphics.h"
@@ -266,9 +267,10 @@ std::filesystem::path ScreenshotPath(bool generated) {
     return dir / name;
 }
 
-/// Records the copy of `image` (layout TransferSrcOptimal) and saves it once the GPU is done.
+/// Records the copy of `image` (layout TransferSrcOptimal) and saves it once the GPU is done: as a
+/// screenshot, or as the photo of the save being made.
 void CaptureScreenshot(const Instance& instance, Scheduler& scheduler, vk::CommandBuffer cmdbuf,
-                       const Frame& frame) {
+                       const Frame& frame, bool save_photo = false) {
     const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                        .size = VkDeviceSize(frame.width) * frame.height * 4,
                                        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
@@ -297,13 +299,21 @@ void CaptureScreenshot(const Instance& instance, Scheduler& scheduler, vk::Comma
                                       format = frame.format, hdr = frame.is_hdr,
                                       sdr_white_nits = frame.sdr_white_nits,
                                       sdr_peak_nits = frame.sdr_peak_nits,
-                                      path = ScreenshotPath(frame.is_generated)] {
+                                      save_photo,
+                                      path = save_photo ? std::filesystem::path{}
+                                                        : ScreenshotPath(frame.is_generated)] {
         vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
         std::vector<u8> rgba;
         const bool converted =
             ScreenshotToRgba8(static_cast<const u8*>(info.pMappedData), width, height, format, hdr,
                               sdr_white_nits, sdr_peak_nits, rgba);
         vmaDestroyBuffer(allocator, buffer, allocation);
+        if (save_photo) {
+            if (converted) {
+                SpartanSavePhoto::Captured(rgba.data(), int(width), int(height));
+            }
+            return;
+        }
         if (!converted) {
             LOG_ERROR(Render_Vulkan, "Screenshot: unsupported format {}", vk::to_string(format));
             SpartanOverlay::ShowNotice("Screenshot failed: unsupported image format");
@@ -349,15 +359,20 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     const vk::Device device = instance.GetDevice();
 
     // Create presentation frames.
-    present_frames.resize(num_images);
-    for (u32 i = 0; i < num_images; i++) {
+    // spartanport: the frames beyond num_images have no image until 3x or 4x frame generation runs.
+    present_frames.resize(FrameGenerationPolicy::FramePoolSize(
+        int(num_images), FrameGenerationPolicy::MaxGeneratedFrames));
+    for (u32 i = 0; i < present_frames.size(); i++) {
         Frame& frame = present_frames[i];
         frame.id = i;
         auto fence = Check<"create present done fence">(
             device.createFence({.flags = vk::FenceCreateFlagBits::eSignaled}));
         frame.present_done = fence;
-        free_queue.push(&frame);
+        if (i < num_images) {
+            free_queue.push(&frame);
+        }
     }
+    frames_in_use = num_images;
 
     // Two filtered frames per presented one with frame generation: twice the outputs in turn.
     aa_pass.Create(device, instance.GetAllocator(), num_images * 2);
@@ -753,15 +768,14 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     };
 
     draw_scheduler.EndRendering();
-    const auto cmdbuf = draw_scheduler.CommandBuffer();
+    auto cmdbuf = draw_scheduler.CommandBuffer();
     cmdbuf.pipelineBarrier2(vk::DependencyInfo{
         .imageMemoryBarrierCount = 1,
         .pImageMemoryBarriers = &pre_barrier,
     });
-    // spartanport: frame generation, the frame between the previous one and this one.
-    const vk::Image generated_image = rasterizer->GetUpscaler().GetFrameGeneration().Generate(
-        cmdbuf, upscaled, upscaled ? display.image : vk::Image{},
-        upscaled ? display.format : vk::Format::eUndefined);
+    // spartanport: the frame shown, for frame generation (8-bit RGBA in shader-read layout).
+    vk::Image fg_source{};
+    vk::Format fg_format{};
 
     VideoCore::ImageViewInfo view_info{};
     view_info.format = GetFrameViewFormat(attribute.attrib.pixel_format);
@@ -794,6 +808,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
         };
         cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
+        fg_source = display.image;
+        fg_format = display.format;
     } else {
         auto& image = texture_cache.GetImage(image_id);
         if (frame_dump) {
@@ -821,8 +837,16 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                                 vk::PipelineStageFlagBits2::eComputeShader,
                             vk::AccessFlagBits2::eShaderRead);
             runtime.FlushBarriers();
+            fg_source = image.GetImage();
+            fg_format = image.info.pixel_format;
         }
     }
+    // spartanport: frame generation, the frames between the previous one and this one (it may
+    // submit the command buffer when its context is made again).
+    auto& frame_generation = rasterizer->GetUpscaler().GetFrameGeneration();
+    const u32 generated_count = frame_generation.Generate(
+        cmdbuf, fg_source, fg_format, image_size.width, image_size.height);
+    cmdbuf = draw_scheduler.CommandBuffer();
     expected_ratio = static_cast<float>(image_size.width) / static_cast<float>(image_size.height);
 
     // spartanport: FSR 1, RCAS and its strength come from the in-game menu, every frame.
@@ -911,8 +935,20 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     frame->sdr_white_nits = pp_settings.hdr >= 2 ? pp_settings.hdr_paper_white : 0.0f; // native: UI white
     frame->sdr_peak_nits = pp_settings.hdr == 2 ? pp_settings.hdr_peak : pp_settings.hdr == 3 ? 10000.0f : 0.0f;
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
-    if (generated_image) {
-        // The same passes over the generated frame, into a frame of its own.
+    if (generated_count > 1) {
+        // This real frame and its generated ones are all held until Present: a pool made for 2x
+        // would run dry here.
+        const int base = int(present_frames.size()) - FrameGenerationPolicy::FramePoolSize(
+                                                          0, FrameGenerationPolicy::MaxGeneratedFrames);
+        const u32 wanted =
+            u32(FrameGenerationPolicy::FramePoolSize(base, int(generated_count)));
+        std::scoped_lock lock{free_mutex};
+        while (frames_in_use < wanted) {
+            free_queue.push(&present_frames[frames_in_use++]);
+        }
+    }
+    for (u32 i = 0; i < generated_count; ++i) {
+        // The same passes over each generated frame, into a frame of its own.
         Frame* generated = GetRenderFrame();
         const auto generated_barrier = vk::ImageMemoryBarrier2{
             .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -928,14 +964,13 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                                  .pImageMemoryBarriers = &generated_barrier});
         const vk::ImageView generated_view = fsr_pass.Render(
             cmdbuf,
-            apply_aa(rasterizer->GetUpscaler().GetFrameGeneration().GeneratedView(view_info.format),
-                     game_pq),
+            apply_aa(frame_generation.GeneratedView(i, view_info.format), game_pq),
             image_size, {generated->width, generated->height}, fsr_settings, game_pq);
         generated->sdr_white_nits = frame->sdr_white_nits;
         generated->sdr_peak_nits = frame->sdr_peak_nits;
         pp_pass.Render(cmdbuf, generated_view, image_size, *generated, pp_settings);
         generated->is_generated = true;
-        frame->generated = generated;
+        frame->generated.push_back(generated);
     }
     if (frame_dump) {
         // The presented image as the swapchain blit reads it (General after the pass).
@@ -952,9 +987,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // Flush frame creation commands.
     frame->ready_semaphore = draw_scheduler.GetWorkSemaphore()->Handle();
     frame->ready_tick = draw_scheduler.CurrentTick();
-    if (frame->generated) {
-        frame->generated->ready_semaphore = frame->ready_semaphore;
-        frame->generated->ready_tick = frame->ready_tick;
+    for (Frame* generated : frame->generated) {
+        generated->ready_semaphore = frame->ready_semaphore;
+        generated->ready_tick = frame->ready_tick;
     }
     SubmitInfo info{};
     draw_scheduler.Flush(info);
@@ -974,7 +1009,11 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             const u64 tick = recent_frame_ticks.front();
             recent_frame_ticks.pop_front();
             if (recent_frame_ticks.size() == frames_ahead) {
-                draw_scheduler.Wait(tick);
+                // The wait moves to the recording thread, before the next frame's first draw:
+                // here it held the GPU command thread, and the game's thread that waits for it.
+                if (!rasterizer->DeferFrameWait(tick)) {
+                    draw_scheduler.Wait(tick);
+                }
             }
         }
     }
@@ -1124,8 +1163,9 @@ void Presenter::PresentLoadingFrame() {
 
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
     using Clock = std::chrono::steady_clock;
-    const auto real_deadline = !is_reusing_frame && is_game_frame
-        ? frame_pacing.RealDeadline(Clock::now()) : Clock::time_point{};
+    if (!is_reusing_frame && is_game_frame) {
+        frame_pacing.RealDeadline(Clock::now());
+    }
     struct Profile {
         Clock::time_point window = Clock::now(), last_present{};
         double pacing_ms = 0, acquire_ms = 0, submit_ms = 0, present_ms = 0;
@@ -1137,11 +1177,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         static thread_local Profile totals;
         profile = &totals;
     }
-    // spartanport: frame generation: the generated frame first, the real one halfway to the next.
-    if (Frame* generated = std::exchange(frame->generated, nullptr)) {
-        Present(generated, false, false);
+    // spartanport: frame generation: the generated frames first, the real one last, evenly spaced
+    // up to the next group.
+    const auto generated_frames = std::exchange(frame->generated, {});
+    for (int i = 0; i < int(generated_frames.size()); ++i) {
+        Present(generated_frames[i], false, false);
         const auto sleep_start = profile ? Clock::now() : Clock::time_point{};
-        std::this_thread::sleep_until(real_deadline);
+        std::this_thread::sleep_until(frame_pacing.Deadline(i + 1, int(generated_frames.size())));
         if (profile) {
             profile->pacing_ms += std::chrono::duration<double, std::milli>(
                 Clock::now() - sleep_start).count();
@@ -1256,10 +1298,20 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                          vk::ImageLayout::eTransferDstOptimal,
                          MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height),
                          vk::Filter::eLinear);
-        if (VideoCore::ConsumeGameOnlyScreenshotRequests() != 0) {
+        // diagnostic (18/12): SPARTAN_SCREENSHOT_AT_PRESENT=N saves presents N to N+7 (generated
+        // frames end in -fg), to check frame generation without a key press.
+        static const u64 shot_at = std::getenv("SPARTAN_SCREENSHOT_AT_PRESENT")
+            ? std::strtoull(std::getenv("SPARTAN_SCREENSHOT_AT_PRESENT"), nullptr, 10) : 0;
+        static u64 presents = 0;
+        const bool timed_shot = shot_at && ++presents >= shot_at && presents < shot_at + 8;
+        if (VideoCore::ConsumeGameOnlyScreenshotRequests() != 0 || timed_shot) {
             CaptureScreenshot(instance, scheduler, cmdbuf, *frame);
         }
+        if (!frame->is_generated && SpartanSavePhoto::ConsumeRequest()) {
+            CaptureScreenshot(instance, scheduler, cmdbuf, *frame, true);
+        }
         // spartanport: the settings menu / FPS counter over the frame, at display resolution.
+        SpartanOverlay::SetHealthFrame(frame->health, float(frame->width) / float(frame->height));
         const bool overlay = SpartanOverlay::Visible();
         const std::array post_barriers{
             vk::ImageMemoryBarrier{
@@ -1431,6 +1483,7 @@ Frame* Presenter::GetRenderFrame() {
         frame->is_hdr != swapchain.GetHDR()) {
         RecreateFrame(frame, expected_frame_width, expected_frame_height);
     }
+    frame->health = {};
 
     return frame;
 }

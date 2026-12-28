@@ -7,28 +7,25 @@ use std::time::Duration;
 pub const SEEN_KEY: &str = "notes_seen";
 
 const EN: &str = "\
-- Field of view changes live while you play (overlay, pause menu, or hold F9 and press Up/Down); \
-the title screen keeps the game's own view.
-- F7 really hides the combat HUD.
-- On wide screens the HUD and the button prompts sit at the screen's corners, or in the 16:9 \
-middle if you prefer; HUD size from 50 to 150%.
-- Pause, menus and the title screen are darkened across the whole wide screen.
-- The overlay shows your CPU and GPU; the logs say more about your PC and settings.
-- A tidier launcher: new tabs, shorter texts, Discord and GitHub buttons.
-- Warnings before playing when something looks wrong; they never block the game.
-- Support: report a bug in one click and a short FAQ. Nothing is ever sent on its own.";
+- Native renderer, on by default: about twice the frame rate at 480p and 1080p, with the frame rate \
+unlimited.
+- Unlimited engine frame rate, off by default (Performance page).
+- The port's menu fills the screen and now opens with F1, no longer with Insert.
+- Over The Shoulder camera with target lock (Cheats page).
+- Health bars for enemies and bosses, and damage numbers (Graphics page).
+- New Game+ with three ways to start, on a difficulty you already finished.
+- Frame generation up to 4x, with or without an upscaler.
+- A new save screen with a photo of each place, and room for 512 saves.";
 
 const PT: &str = "\
-- O campo de visão muda ao vivo enquanto você joga (overlay, menu de pausa, ou segure F9 e aperte \
-Cima/Baixo); a tela título mantém a visão do jogo.
-- O F7 esconde de verdade o HUD de combate.
-- Em telas largas o HUD e os botões de ação ficam nos cantos da tela, ou no meio 16:9 se preferir; \
-tamanho do HUD de 50 a 150%.
-- Pausa, menus e tela título escurecem a tela larga inteira.
-- O overlay mostra sua CPU e GPU; os logs dizem mais sobre o seu PC e as configurações.
-- Launcher mais organizado: abas novas, textos mais curtos, botões do Discord e do GitHub.
-- Avisos antes de jogar quando algo parece errado; eles nunca bloqueiam o jogo.
-- Suporte: relatório de bug em um clique e uma FAQ curta. Nada é enviado sozinho.";
+- Renderizador nativo, ligado por padrão: cerca do dobro do FPS em 480p e 1080p, com o FPS sem limite.
+- FPS do motor sem limite, desligado por padrão (página Desempenho).
+- O menu do port ocupa a tela inteira e agora abre com F1, não mais com Insert.
+- Câmera Over The Shoulder com trava de alvo (página Cheats).
+- Barras de vida dos inimigos e dos chefes, e números de dano (página Gráficos).
+- New Game+ com três formas de começar, numa dificuldade que você já terminou.
+- Geração de quadros até 4x, com ou sem upscaler.
+- Tela de saves nova, com uma foto de cada lugar e espaço para 512 saves.";
 
 const TAG_API: &str = "https://api.github.com/repos/FelipePrado0/SpartanPort/releases/tags/";
 const BODY_LIMIT: u64 = 256 * 1024;

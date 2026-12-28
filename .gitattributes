@@ -19,3 +19,4 @@ launcher-rust/fixtures/runner/**/*.WAD binary
 launcher-rust/fixtures/runner/**/*.prx binary
 launcher-rust/fixtures/runner/**/*.sfo binary
 launcher-rust/fixtures/runner/**/*.elf binary
+*.profdata binary

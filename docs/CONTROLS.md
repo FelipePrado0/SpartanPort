@@ -67,22 +67,33 @@ so in every language (on copies of the language files in the port's data folder)
 launcher, set `SPARTAN_SWITCH_ATTACKS=1`. How the game picks Kratos' moves, for further changes:
 [moves.md](moves.md).
 
-## Free camera (experimental)
+## Free camera
 
-Off by default. Turn it on with *Free camera (experimental)* on the launcher's Controls page, under
-*Controller* in the port's menu (Insert) or in the game's Options → Controls. The right stick, or
+Off by default. Turn it on with *Free camera* on the launcher's Cheats page, under
+*Controls* in the port's menu (F1) or in the game's Options → Controls. The right stick, or
 the mouse while the game holds it, then turns the camera all the way around Kratos and up over
 him, and the camera keeps that angle while he moves; the mouse follows *Right stick sensitivity*,
 and with L2 held it aims as before. Kratos runs the way the camera looks, and L1 + right stick
 dodges.
 
-In play, G (remappable) or a tap of R3 alone switches it off and on: off is the game's own camera,
+In play, G (remappable) or a tap of L3 alone switches it off and on: off is the game's own camera,
 for boss fights and set pieces. The game takes the camera back by itself for its camera cuts,
 quick-time events, the title screen and the pause menu. The camera stops short of walls and rocks
 (the level's own collision, not the invisible walls at cliff edges), rises over Kratos when he
 stands against a wall and does not go below his feet. Many places were built for the game's camera
 only, so other angles can show unfinished backs of the scenery. Without the launcher, set
 `SPARTAN_FREE_CAMERA=1`; `SPARTAN_FREE_CAMERA_LIMITS=yaw,pitch` (degrees) limits how far it turns.
+
+## Over The Shoulder camera
+
+Off by default. Turn it on with *Over The Shoulder camera*, next to *Free camera*; it takes the free
+camera's place. The camera stays close behind Kratos and the right stick or the mouse turns it. G or a
+tap of L3 switches it off and on; quick-time events, cutscenes, climbs, the flights through shafts and
+the largest fights use the game's own camera.
+
+With *Target lock* on (the default), T (remappable) or a tap of R3 keeps this camera on an enemy, with
+a mark on it. The right stick or the mouse goes to the next enemy at that side, and the same key lets
+it go.
 
 ## In-game button icons
 

@@ -47,6 +47,8 @@ void spartanport_camera_steer(float x, float y, float seconds, int recenter) {
 static unsigned camera_writes;
 unsigned spartanport_camera_writes(void) { return camera_writes; }
 static int camera_live=1;
+static int camera_targets;
+void spartanport_camera_target(void) { ++camera_targets; }
 int spartanport_camera_live(void) { return camera_live; }
 static int mouse_locked, camera_looks;
 static float camera_look_x, camera_look_y;
@@ -422,7 +424,8 @@ int main(void) {
     data=read_pad();
     assert(data.buttons==0 && data.touch_count==0);
 
-    /* The settings menu takes the input and ends a click; the source starts a new one after. */
+    /* The settings menu takes the input and ends a click. A source still held when it closes
+     * stays hidden until released: Escape closes the menu and is also the pause key. */
     inject(path,"touchpad_right");
     usleep(60000);
     data=read_pad();
@@ -432,7 +435,21 @@ int main(void) {
     assert(data.buttons==0 && data.touch_count==0);
     capture=0;
     data=read_pad();
-    assert(!(data.buttons & BTN_TOUCHPAD) && touch_at(&data,1440));
+    assert(data.buttons==0 && data.touch_count==0);
+    usleep(60000);
+    data=read_pad();
+    assert(data.buttons==0 && data.touch_count==0);
+    inject(path,"");
+    data=read_pad();
+    assert(data.buttons==0 && data.touch_count==0);
+    usleep(220000);
+    data=read_pad();
+    assert(data.buttons==0 && data.touch_count==0);
+    /* Released, the next press clicks again. */
+    inject(path,"touchpad_right");
+    usleep(60000);
+    data=read_pad();
+    assert(touch_at(&data,1440));
     inject(path,"");
     data=read_pad(); /* the release is seen here: the tail starts */
     usleep(220000);
@@ -465,10 +482,21 @@ int main(void) {
     inject(path,"rx=255");
     data=read_pad();
     assert(data.right_x==255 && camera_recenters==1 && camera_steers==steers);
-    usleep(200000);  /* past QTE_ACTIVE_US without a frame */
+    usleep(200000);  /* past QTE_ACTIVE_US without a frame: the next prompt may come */
+    data=read_pad();
+    assert(data.right_x==255 && camera_recenters==2);
+    usleep(4000000);  /* five seconds, as the frame rate's cap */
+    data=read_pad();
+    assert(data.right_x==255 && camera_recenters==3);
+    usleep(1000000);
     data=read_pad();
     assert(data.right_x==128 && camera_steers==steers+1);
     spartanport_qte.block=0;
+    /* A held button is a prompt as the others. */
+    ++spartanport_qte.kinds[SPARTAN_QTE_COUNT_CHARGED];
+    data=read_pad();
+    assert(data.right_x==255 && camera_recenters==4);
+    usleep(5100000);
     /* The keyboard's camera key (G) turns it off: the game's camera, and the stick is the game's
      * again; the key itself never reaches the game. Again, on. */
     inject(path,"camera rx=255");
@@ -481,6 +509,14 @@ int main(void) {
     inject(path,"camera rx=128");  /* a size of its own: on Windows the file is told apart by mtime and size */
     data=read_pad();
     assert(camera_toggles==2 && camera_on);
+    /* The keyboard's lock key (T): one press, one switch of the target lock, and no weapon step. */
+    inject(path,"lock");
+    data=read_pad();
+    assert(camera_targets==1 && !(data.buttons & (TARGET_LOCK|BTN_UP|BTN_DOWN|BTN_LEFT|BTN_RIGHT)));
+    data=read_pad();
+    assert(camera_targets==1);
+    inject(path,"rx=128");
+    data=read_pad();
     /* The mouse turns the camera by an angle (0.12° a px at 100 %) while the game has the mouse,
      * not with L2 held (the items' aim keeps it) nor once the window lets go of it. */
     inject(path,"ry=128");
@@ -668,6 +704,17 @@ int main(void) {
     data=read_pad();
     assert(data.touch_count==0 && data.buttons==0);
     capture=0;
+    /* The click still held when the menu closes stays hidden until released. */
+    data=read_pad();
+    assert(data.buttons==0);
+    usleep(60000);
+    data=read_pad();
+    assert(data.buttons==0);
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_TOUCHPAD,false));
+    pump();
+    data=read_pad();
+    assert(data.buttons==0);
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_TOUCHPAD,true));
     /* The click without a finger is played as a left click. */
     assert(SDL_SetJoystickVirtualTouchpad(joystick,0,0,false,0,0,0));
     assert(SDL_SetJoystickVirtualTouchpad(joystick,0,1,false,0,0,0));
@@ -710,17 +757,24 @@ int main(void) {
     usleep(220000);
     data=read_pad();
     assert(data.buttons==0 && data.touch_count==0);
-    /* Free camera: a tap of R3 alone switches it; R3 with L2 (the port's menu) or R2 (the trophy
+    /* Free camera: a tap of L3 alone switches it, one of R3 the target lock; R3 with L2 (the port's menu) or R2 (the trophy
      * list) does not, though overlay_chords has hidden that trigger from the game by then. */
     camera_stick=1;
-    const int toggles=camera_toggles;
+    const int toggles=camera_toggles, targets=camera_targets;
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_LEFT_STICK,true));
+    pump();
+    data=read_pad();
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_LEFT_STICK,false));
+    pump();
+    data=read_pad();
+    assert(camera_toggles==toggles+1 && camera_targets==targets);
     assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_RIGHT_STICK,true));
     pump();
     data=read_pad();
     assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_RIGHT_STICK,false));
     pump();
     data=read_pad();
-    assert(camera_toggles==toggles+1);
+    assert(camera_toggles==toggles+1 && camera_targets==targets+1);
     const SDL_GamepadAxis triggers[]={SDL_GAMEPAD_AXIS_LEFT_TRIGGER,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER};
     for (int i=0;i<2;++i) {
         assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_RIGHT_STICK,true));
@@ -732,7 +786,7 @@ int main(void) {
         assert(SDL_SetJoystickVirtualAxis(joystick,triggers[i],0));
         pump();
         data=read_pad();
-        assert(camera_toggles==toggles+1);
+        assert(camera_toggles==toggles+1 && camera_targets==targets+1);
     }
     /* R2 held short of a DualSense's click is hidden from the game but still makes a chord. */
     r2_under_click=true;
@@ -743,7 +797,7 @@ int main(void) {
     assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_RIGHT_STICK,false));
     pump();
     data=read_pad();
-    assert(camera_toggles==toggles+1);
+    assert(camera_toggles==toggles+1 && camera_targets==targets+1);
     camera_stick=0;
     SDL_CloseJoystick(joystick);
     if (gamepad) SDL_CloseGamepad(gamepad);
@@ -751,5 +805,5 @@ int main(void) {
     assert(SDL_DetachVirtualJoystick(id));
     SDL_Quit();
     unlink(path);
-    puts("PASS: pad ABI, staged left/right clicks, L1 chord, engine frame rate combo, QTE frame rate cap (all prompt kinds), free camera stick and R3 tap, SDL touch coordinates, overlay capture, switch attacks");
+    puts("PASS: pad ABI, staged left/right clicks, L1 chord, engine frame rate combo, QTE frame rate cap (all prompt kinds), free camera stick, L3 and R3 taps, SDL touch coordinates, overlay capture, switch attacks");
 }

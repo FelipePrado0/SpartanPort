@@ -8,7 +8,7 @@ alterada: os bytes do patch são escritos na cópia do programa que o port carre
 texturas, sons ou textos, veja o [guia de mods](MODS.pt-BR.md).
 
 Os nomes do launcher aparecem em português, com o nome em inglês entre parênteses. O menu dentro do
-jogo (Insert ou R3 + L2) é em inglês.
+jogo (F1 ou R3 + L2) é em inglês.
 
 **Índice:** [Patches embutidos](#patches-embutidos) · [Onde escolher](#onde-escolher) ·
 [O que acontece ao abrir o jogo](#o-que-acontece-ao-abrir-o-jogo) · [Lendo o log](#lendo-o-log) ·
@@ -28,8 +28,9 @@ então também funcionam em outros builds cujo código bate.
 | **Bug Fix - Texture Corruption Fix** | Corrige texturas corrompidas dando ao jogo uma video arena maior (mais memória de vídeo) | Aplicado sempre que a resolução de renderização é **Native**; um patch de resolução o substitui | cuesta4 |
 | **Skip Any Video With X Button** | Permite pular qualquer cinemática com o X | Página **Jogo**, ligado por padrão | cuesta4 |
 | **Skip Intro** | Pula os logos ao abrir | Página **Jogo**, desligado por padrão | cuesta4 |
-| **Resolution Patch - &lt;tamanho&gt;** (21 tamanhos, de 480p a 5120 × 2160) | Define a resolução de renderização e a video arena; os tamanhos ultrawide também alargam o campo de visão (Hor+) | **Resolução de renderização** (página **Desempenho** do launcher, ou o menu do jogo); um por vez | kvicken + cuesta4 (480p, 720p, 1440p, 1800p, 4K); SpartanPort (900p e os tamanhos ultrawide, 16:10 e 4:3) |
-| **Frame Rate Patch - 240 FPS** | Sobe o limite de quadros do motor e corrige a swing energy para bater com a simulação original de 60 Hz | Aplicado em toda abertura; a **Taxa de quadros do motor** escolhida (60, 100, 120, 144, 180 ou 240) é escrita ao vivo | kvicken, SpartanPort |
+| **High FPS Wall Seam Fix** | Deixa o Kratos passar pela emenda de uma parede do Reino de Hades, onde ele ficava preso com o motor em FPS alto | Página **Jogo**, ligado por padrão | SpartanPort |
+| **Resolution Patch - &lt;tamanho&gt;** (28 tamanhos, de 480p a 8K, com 11520 × 2160 para três telas lado a lado e tamanhos em pé para telas giradas) | Define a resolução de renderização e a video arena; os tamanhos ultrawide também alargam o campo de visão (Hor+) | **Resolução de renderização** (página **Desempenho** do launcher, ou o menu do jogo); um por vez | kvicken + cuesta4 (480p, 720p, 1440p, 1800p, 4K); SpartanPort (900p e os tamanhos ultrawide, 48:9, 16:10, 4:3, em pé, 5K e 8K) |
+| **Frame Rate Patch - 240 FPS** | Sobe o limite de quadros do motor e corrige a swing energy para bater com a simulação original de 60 Hz | Aplicado em toda abertura; a **Taxa de quadros do motor** escolhida (qualquer valor inteiro de 30 a 240, 120 por padrão) é escrita ao vivo | kvicken, SpartanPort |
 | Frame Rate Patch - 120 FPS / 144 FPS / 100 FPS | O mesmo patch com limite de 120, 144 ou 100 | O launcher não usa mais; ficam no arquivo para outros usos | kvicken / kvicken, SpartanPort |
 
 Observações:
@@ -56,7 +57,7 @@ autor e nota. Patches de resolução e de taxa de quadros não aparecem aqui: el
 ![A seção Patches do jogo da página Jogo do launcher](images/game-patches.pt-BR.png)
 
 - **Resolução de renderização** (*Render resolution*): página **Desempenho** do launcher, ou o menu
-  do jogo (Insert ou R3 + L2 → **Performance**). Uma resolução nova vale na próxima abertura
+  do jogo (F1 ou R3 + L2 → **Performance**). Uma resolução nova vale na próxima abertura
   (**Apply and restart** no jogo).
 - **Taxa de quadros do motor** (*Engine frame rate*): página **Desempenho** do launcher, ou o menu do
   jogo, onde muda ao vivo.
@@ -69,7 +70,7 @@ autor e nota. Patches de resolução e de taxa de quadros não aparecem aqui: el
 1. O launcher monta a lista: as escolhas da página **Jogo**, as correções sempre ligadas, os patches
    de resolução e de taxa de quadros do **Desempenho** e os patches dos mods ativados que vêm ligados
    por padrão.
-2. O `scripts/patches.py` procura cada ponto de cada patch no seu `eboot.bin`, pela assinatura. Um
+2. O launcher procura cada ponto de cada patch no seu `eboot.bin`, pela assinatura. Um
    patch só entra quando **todos** os pontos dele são encontrados; senão ele fica de fora inteiro e o
    log diz por quê.
 3. As escritas vão para `out/patches.bin`, e o carregador as aplica no código do jogo na memória antes
@@ -78,7 +79,7 @@ autor e nota. Patches de resolução e de taxa de quadros não aparecem aqui: el
 
 ## Lendo o log
 
-O `user/last_run.log` (ou **Avançado → Registro** no launcher) mostra o que entrou:
+O `user/last_run.log` (ou **Suporte → Log** no launcher) mostra o que entrou:
 
 ```text
 Patches: CUSA01623 01.02, eboot.bin sha256 d85c8135d330c3b601bf5dc3f1dd86bd6119fb8a9fce372bed2c9785f9a79299

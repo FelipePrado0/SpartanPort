@@ -242,7 +242,13 @@ pub fn rows(state: &State, lang: &str) -> Vec<SelectRow> {
     ]
 }
 
-/// Engine frame rate: any whole rate from 30 to 240, as the Insert menu, plus a 60 button.
+/// With the unlimited engine frame rate the frame rate limit and the engine rate follow the real
+/// frame rate: their controls are locked and read "Unlimited".
+fn locked_unlimited<'a>(lang: &str) -> Element<'a, Message> {
+    text(tr(lang, "Unlimited")).into()
+}
+
+/// Engine frame rate: any whole rate from 30 to 240, as the F1 menu, plus a 60 button.
 fn engine_fps_slider<'a>(state: &State) -> Element<'a, Message> {
     let fps = state
         .store
@@ -312,6 +318,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let selects = rows(state, lang);
     let pick = |key: &str| select_from(&selects, key);
 
+    let unlimited = state.store.flag("engine_fps_unlimited");
     // Spec 3.3.0 item 10: the less used shader rows wait under a fold.
     let shaders_open = state.folds.contains(SHADERS_FOLD);
     let more_shaders: Element<'_, Message> = if shaders_open {
@@ -372,7 +379,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         row(
             state.rtl,
             &tr(lang, "Frame rate limit"),
-            pick("fps_limit"),
+            if unlimited { locked_unlimited(lang) } else { pick("fps_limit") },
             Some(&hint("The engine frame rate (below) is the highest it can go.")),
         ),
         row(
@@ -386,9 +393,18 @@ pub fn view(state: &State) -> Element<'_, Message> {
         row(
             state.rtl,
             &tr(lang, "Engine frame rate"),
-            engine_fps_slider(state),
+            if unlimited { locked_unlimited(lang) } else { engine_fps_slider(state) },
             Some(&hint(
                 "The highest frame rate the game itself runs at (a game patch)."
+            )),
+        ),
+        checkbox(
+            state.rtl,
+            "engine_fps_unlimited",
+            &tr(lang, "Unlimited engine frame rate"),
+            state.store.flag("engine_fps_unlimited"),
+            Some(&hint(
+                "The engine frame rate follows the real frame rate, past 240, keeping the game at normal speed. Locks the frame rate limit and the engine frame rate."
             )),
         ),
         checkbox(
@@ -509,6 +525,15 @@ pub fn view(state: &State) -> Element<'_, Message> {
             state.store.flag("partial_height_views"),
             Some(&hint(
                 "Keeps powers and weapon effects at full FPS. Switch it off if a screen effect (blur, distortion, the color change of a power) looks stretched, shifted or wrong."
+            )),
+        ),
+        checkbox(
+            state.rtl,
+            "native_renderer",
+            &restart("Native renderer (experimental)"),
+            state.store.flag("native_renderer"),
+            Some(&hint(
+                "The game draws its depth, shadow, velocity and material passes itself instead of through the PS4 GPU emulation. Needs the two-stage GPU pipeline. Experimental: switch it off if shadows or objects look wrong."
             )),
         ),
         row(

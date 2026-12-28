@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// spartanport: graphics options of the in-game menu (Insert / R3+L2), kept in spartanport.ini. The live ones
+// spartanport: graphics options of the in-game menu (F1 / R3+L2), kept in spartanport.ini. The live ones
 // apply on the next frame; the startup ones (patches, GPU readback modes) are read by run.py and
 // apply through "Apply and restart". The launcher reads and writes the same keys.
 #pragma once
@@ -8,7 +8,9 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstdint>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -65,6 +67,30 @@ inline std::pair<int, int> ResolutionSize(std::string_view name) {
         if (w > 0 && h > 0) return {w, h};
     }
     return ResolutionSizes[0].second;
+}
+/// A resolution's aspect ratio as the menus show it: 2560x1080 and 3440x1440 are both "21:9".
+inline std::string AspectLabel(std::string_view name) {
+    const auto [w, h] = ResolutionSize(name);
+    constexpr const char* labels[] = {"16:9", "16:10", "21:9", "32:9", "48:9", "4:3", "9:16", "3:4"};
+    constexpr double ratios[] = {16.0 / 9, 1.6, 2.37, 32.0 / 9, 48.0 / 9, 4.0 / 3, 9.0 / 16, 0.75};
+    for (unsigned i = 0; i < std::size(labels); ++i) {
+        if (std::abs(double(w) / h - ratios[i]) < 0.05) return labels[i];
+    }
+    const int divisor = std::gcd(w, h);
+    return std::to_string(w / divisor) + ":" + std::to_string(h / divisor);
+}
+/// The resolution of `aspect` nearest in pixels to names[current]; current when that aspect has none.
+inline int NearestOfAspect(const std::vector<std::string>& names, int current, const std::string& aspect) {
+    const auto pixels = [&](int i) {
+        const auto [w, h] = ResolutionSize(names[i]);
+        return int64_t(w) * h;
+    };
+    int best = -1;
+    for (int i = 0; i < int(names.size()); ++i) {
+        if (AspectLabel(names[i]) != aspect) continue;
+        if (best < 0 || std::llabs(pixels(i) - pixels(current)) < std::llabs(pixels(best) - pixels(current))) best = i;
+    }
+    return best < 0 ? current : best;
 }
 /// Engine frame rates: any whole rate from 30 to 240 (#831); 60 is the game's own (59.94). The
 /// launch takes the 240 FPS patch and the rate is written live (SpartanSettings::SyncEngineFps).
@@ -336,6 +362,19 @@ inline int StepEngineFps(int current, int direction, int highest) {
                              : (current - 1) / EngineFpsStep * EngineFpsStep;
     if (direction > 0 ? current < 144 && next > 144 : current > 144 && next < 144) next = 144;
     return std::clamp(next, MinEngineFps, top);
+}
+
+/// Unlimited engine rate (spartanport.ini engine_fps_unlimited), the vblank it runs with.
+inline constexpr int MaxUnlimitedEngineFps = 1000;
+/// The next unlimited rate from the real flip rate of the last window. The game's frame timing
+/// steps the real frame time clamped to 1..4 of its own frames, so the rate must stay between the
+/// real rate and 4 times it: 2x leaves room both ways. Changed only when the real rate leaves
+/// rate/3.5..0.8 x rate (the present limit follows the rate, so reaching it means "go higher").
+inline int UnlimitedEngineFps(int rate, double real) {
+    if (real > rate * 0.8 || real * 3.5 < rate) {
+        return std::clamp(int(real * 2.0 + 0.5), MaxEngineFps, MaxUnlimitedEngineFps);
+    }
+    return rate;
 }
 
 } // namespace SpartanGraphics

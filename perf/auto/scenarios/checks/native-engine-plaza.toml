@@ -1,0 +1,21 @@
+# The scene of the native renderer's FPS pairs.
+# This is the scenario the
+# rounds of 2026-11-27 ran: cidade-olimpia.toml plus the engine mesh hook. Its settle and window
+# times are cidade-olimpia.toml's and were not compared with the missing file.
+name = "native-engine-plaza"
+description = "City of Olympia plaza (recorded route, camera still), 1080p, with the engine mesh hook (SPARTAN_NATIVE_MESH=engine, as the launcher's native renderer switch): the 60 s window of the native renderer's FPS pairs. Run with --toggles 2147483648 (bit 31, the native path). For an experiment, copy the file, change the name and add the variable at the end of [env]."
+start = "load"
+route = "../cidade-olimpia.pad"
+load_index = 22
+expect_save = "SD-261110045516"
+settle_s = 15
+duration_s = 60
+min_draws = 600
+capture = false  # the plaza's enemies move: the frame structure differs between runs
+timeout_s = 480
+
+[ini]
+render_resolution = "native"
+
+[env]
+SPARTAN_NATIVE_MESH = "engine"

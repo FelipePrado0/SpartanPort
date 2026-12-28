@@ -48,7 +48,11 @@ jobs:
             vulkan-headers:p vulkan-loader:p vulkan-memory-allocator:p glslang:p
             sdl3:p fmt:p boost:p robin-map:p xxhash:p ffmpeg:p zydis:p
             spirv-tools:p spirv-headers:p spirv-cross:p
+      # With the recorded profile (packaging/windows/README.md) and link-time optimization.
       - name: Build
+        env:
+          SPARTAN_PGO: use
+          SPARTAN_LTO: "ON"
         run: bash build.sh
       # The launcher is built by cargo outside MSYS2 (package.sh needs its exe).
       - uses: dtolnay/rust-toolchain@stable

@@ -78,7 +78,7 @@ impl Step {
             Step::Folders => "Choose the folder of your game dump. The update folder is optional.",
             Step::Gpu => "The game runs on this graphics card.",
             Step::Video => {
-                "Resolution and frame rate. The in-game menu (Insert or R3+L2) changes the same values."
+                "Resolution and frame rate. The in-game menu (F1 or R3+L2) changes the same values."
             }
         }
     }

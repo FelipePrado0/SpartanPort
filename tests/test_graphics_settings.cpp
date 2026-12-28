@@ -3,18 +3,23 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <fcntl.h>
 #if defined(_WIN32)
 #include <io.h>
 #else
 #include <unistd.h>
 #endif
+#include "spartanport_arena.h"
 #include "spartanport_graphics.h"
 #include "spartanport_settings.h"
 #include "../gpu/spartanportgpu.h"
+#include "../src/atomic_file.h"
 #include "../src/graphics_hook.h"
 
 // src/probe.c's side of Options > Graphics (src/graphics_hook.h).
@@ -220,7 +225,93 @@ static void TestEngineFpsCap(const char* path) {
     SetEnvironment("SPARTAN_AUTO_SAFE_FPS", "");
 }
 
+// The ini is replaced whole: a save that fails, or a crash during one, keeps the old settings.
+static void TestSaveKeepsTheOldFile(const char* path) {
+    namespace fs = std::filesystem;
+    const std::string temp = std::string(path) + ".tmp", link = std::string(path) + ".link";
+    const std::string old = "fov_scale=130\nkept=1\n";
+    auto& v = SpartanSettings::Get();
+    const auto reset = [&] { std::ofstream(path) << old; };
+
+    // The old content is never emptied: a second name of the old file still has all of it.
+    reset();
+    fs::create_hard_link(path, link);
+    v.fov_scale = 150;
+    SpartanSettings::Save();
+    assert(Read(path).find("fov_scale=150\n") != std::string::npos);
+    assert(Read(link.c_str()) == old);
+    fs::remove(link);
+    assert(!fs::exists(temp));
+
+    // The temporary file cannot be made: the old one stays, with one line in the log.
+    reset();
+    fs::create_directory(temp);
+    const std::string log = CaptureLog([] { SpartanSettings::Save(); });
+    assert(Read(path) == old);
+    assert(log == std::string("Settings: cannot write ") + path + "\n");
+    fs::remove(temp);
+
+    // A crash between the write and the replace: the leftover is not read, and the next save replaces it.
+    std::ofstream(temp) << "fov_scale=1";
+    SpartanSettings::Load();
+    assert(v.fov_scale == 130);
+    SpartanSettings::Save();
+    assert(Read(path).find("fov_scale=130\n") != std::string::npos && !fs::exists(temp));
+
+    // The writes fail (a full disk; here a descriptor that refuses them).
+    reset();
+    static AtomicFile out;
+    assert(!atomic_file_open(&out, path, "w"));
+#if defined(_WIN32)
+    const int refuses = open("NUL", O_RDONLY);
+#else
+    const int refuses = open("/dev/null", O_RDONLY);
+#endif
+    assert(refuses >= 0 && dup2(refuses, fileno(out.file)) >= 0);
+    close(refuses);
+    std::fputs("new", out.file);
+    assert(atomic_file_commit(&out) == -1);
+    assert(Read(path) == old && !fs::exists(temp));
+
+#if defined(_WIN32)
+    const auto hold = [&](DWORD share) {
+        return CreateFileA(path, GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr);
+    };
+    // A reader that does not share the file's removal for as long as the save tries: the old file stays.
+    HANDLE reader = hold(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    SpartanSettings::Save();
+    assert(Read(path) == old && !fs::exists(temp));
+    // One that lets go meanwhile (an antivirus, the launcher reading it): the save goes through.
+    std::thread release([&] { Sleep(30); CloseHandle(reader); });
+    SpartanSettings::Save();
+    release.join();
+    assert(Read(path).find("fov_scale=130\n") != std::string::npos);
+#else
+    // A linked ini stays a link and keeps its permissions; a read-only one is left alone, as before.
+    fs::create_symlink(path, link);
+    fs::permissions(path, fs::perms(0640));
+    SetEnvironment("SPARTAN_CONFIG", link.c_str());
+    v.fov_scale = 140;
+    SpartanSettings::Save();
+    assert(fs::is_symlink(link) && Read(path).find("fov_scale=140\n") != std::string::npos);
+    assert(fs::status(path).permissions() == fs::perms(0640));
+    SetEnvironment("SPARTAN_CONFIG", path);
+    fs::remove(link);
+    reset();
+    fs::permissions(path, fs::perms(0444));
+    if (geteuid() != 0) {
+        SpartanSettings::Save();
+        assert(Read(path) == old);
+    }
+    fs::permissions(path, fs::perms(0644));
+#endif
+    v.fov_scale = SpartanGraphics::FovScaleNeutral;
+}
+
 int main() {
+#if defined(_WIN32)
+    _set_error_mode(_OUT_TO_STDERR);
+#endif
     assert(G::ParseDisplayMode("borderless") == G::Borderless && G::ParseDisplayMode("bogus") == G::Windowed);
     // Monitor preference (window.cpp): empty means the primary display, and that default is distinct
     // from an explicit index 0. The launcher's value is untrusted text, so anything else falls back.
@@ -274,6 +365,33 @@ int main() {
     assert(G::StepEngineFps(240, 1, 240) == 240 && G::StepEngineFps(30, -1, 240) == 30);
     assert(G::StepEngineFps(120, 1, 120) == 120 && G::StepEngineFps(118, 1, 120) == 120);
     assert(G::StepEngineFps(200, -1, 120) == 115);  // a saved rate above this launch's patch
+    // Unlimited engine rate: 2x the real rate, 240 to 1000, changed only outside rate/3.5..0.8 x rate.
+    assert(G::UnlimitedEngineFps(240, 130.0) == 240);   // 130 sits inside 69..192 at 240
+    assert(G::UnlimitedEngineFps(240, 238.0) == 476);   // reached the present limit: go higher
+    assert(G::UnlimitedEngineFps(476, 300.0) == 476);
+    assert(G::UnlimitedEngineFps(800, 100.0) == 240);   // slowed: back down
+    assert(G::UnlimitedEngineFps(800, 700.0) == 1000);  // the top
+    assert(G::UnlimitedEngineFps(240, 40.0) == 240);    // never below the 240 patch
+    // Arena mirror: ring offsets keep the address mod 256 and wrap at the end; a lookup maps the
+    // two used parts of an arena and nothing across them or outside.
+    {
+        namespace A = SpartanArena;
+        A::ring_capacity = 0x1000;
+        A::ring_position = 0;
+        assert(A::Place(0x1040, 100) == 0x40);
+        assert(A::Place(0x2010, 100) == 0x110);  // after the last copy, same mod 256
+        assert(A::Place(0x3080, 4000) == 0x80);  // past the end: back to the start
+        A::Copy c{};
+        c.arenas[0] = {0x10000, 0x100, 0x300, 0x10400, 0x200, 0x800};
+        uint64_t at = 0;
+        assert(A::Lookup(c, 0x10010, 16, at) && at == 0x210);
+        assert(A::Lookup(c, 0x10310, 16, at) && at == 0x810);
+        assert(!A::Lookup(c, 0x100f8, 16, at));  // crosses the end of the front part
+        assert(!A::Lookup(c, 0x10200, 16, at));  // the free middle
+        assert(!A::Lookup(c, 0x20000, 16, at));  // another arena
+        A::ring_capacity = 0;
+        A::ring_position = 0;
+    }
     assert(G::ParseFramesQueued(2) == 2 && G::ParseFramesQueued(0) == 0 && G::ParseFramesQueued(5) == 1);
     assert(G::ParseRcasStrength(100) == 100 && G::ParseRcasStrength(101) == 75 && G::ParseRcasStrength(-1) == 75);
     assert(G::RcasAttenuation(100) == 0.0f && G::RcasAttenuation(0) == 2.0f && G::RcasAttenuation(75) == 0.5f);
@@ -947,6 +1065,43 @@ int main() {
     assert(Read(path).find("enemy_health_bar=0\n") != std::string::npos);
 
     {
+        // Health bars and damage numbers: off by default, a bar from before the choice of place stays at the
+        // top, and what the file holds comes back as it was.
+        namespace S = SpartanSettings;
+        const auto load = [&](const char* text) { std::ofstream(path) << text; S::Load(); };
+        const S::Values fresh;
+        assert(!fresh.enemy_health_bar && !fresh.boss_health_bar && !fresh.enemy_names && fresh.damage_numbers == S::NumbersOff);
+        assert(fresh.enemy_bar_place == S::BarOver && fresh.enemy_bar_when == S::BarHit && fresh.enemy_bar_value == S::ValueNumber);
+        assert(fresh.enemy_bar_style == S::StyleClassic && fresh.enemy_bar_colour == 0 && fresh.enemy_bar_distance == 1);
+        assert(fresh.enemy_bar_scale == 100 && fresh.enemy_bar_opacity == 100);
+        v.enemy_bar_place = S::BarOver;
+        load("enemy_health_bar=1\n");
+        assert(v.enemy_health_bar && v.enemy_bar_place == S::BarTop);
+        S::Save();
+        assert(Read(path).find("enemy_bar_place=top\n") != std::string::npos);
+        load("enemy_bar_place=over\nenemy_health_bar=1\n"); // in any order
+        assert(v.enemy_bar_place == S::BarOver);
+        load("enemy_health_bar=0\n");
+        assert(!v.enemy_health_bar && v.enemy_bar_place == S::BarOver);
+        load("enemy_bar_when=locked\nboss_health_bar=1\ndamage_numbers=numbers+combo\nenemy_names=1\nenemy_bar_value=percent\n"
+             "enemy_bar_style=notched\nenemy_bar_colour=silver\nenemy_bar_distance=no limit\nenemy_bar_scale=150\n"
+             "enemy_bar_opacity=40\n");
+        S::Save();
+        const std::string saved = Read(path);
+        for (const char* line : {"enemy_bar_when=locked\n", "boss_health_bar=1\n", "damage_numbers=numbers+combo\n",
+                                 "enemy_names=1\n", "enemy_bar_value=percent\n", "enemy_bar_style=notched\n",
+                                 "enemy_bar_colour=silver\n", "enemy_bar_distance=no limit\n", "enemy_bar_scale=150\n",
+                                 "enemy_bar_opacity=40\n"})
+            assert(saved.find(line) != std::string::npos);
+        load("enemy_bar_when=x\nboss_health_bar=0\ndamage_numbers=9\nenemy_names=\nenemy_bar_value=\nenemy_bar_style=-1\n"
+             "enemy_bar_colour=pink\nenemy_bar_distance=1000\nenemy_bar_scale=9999\nenemy_bar_opacity=1\n");
+        assert(v.enemy_bar_when == S::BarHit && !v.boss_health_bar && v.damage_numbers == S::NumbersOff && !v.enemy_names);
+        assert(v.enemy_bar_value == S::ValueNumber && v.enemy_bar_style == S::StyleClassic && v.enemy_bar_colour == 0);
+        assert(v.enemy_bar_distance == 1 && v.enemy_bar_scale == 200 && v.enemy_bar_opacity == 20);
+        load("enemy_bar_scale=abc\nenemy_bar_opacity=\n");
+        assert(v.enemy_bar_scale == 100 && v.enemy_bar_opacity == 100);
+    }
+    {
         std::ofstream out(path);
         out << "menu_confirm_swap=1\n";
     }
@@ -1023,6 +1178,10 @@ int main() {
     assert(std::string(text(0xf6d)) == "[ArrowSpacer]Off[ArrowSpacer]");
     assert(std::string(text(0xf6f)) == "[ArrowSelectionL]On[ArrowSelectionR]" && v.free_camera);
     assert(Read(path).find("free_camera=1\n") != std::string::npos);
+    assert(std::string(text(0xf6f)) == "[ArrowSelectionL]Shoulder[ArrowSelectionR]" && v.shoulder_camera && !v.free_camera);
+    assert(Read(path).find("shoulder_camera=1\n") != std::string::npos);
+    assert(std::string(text(0xf6f)) == "[ArrowSelectionL]Off[ArrowSelectionR]" && !v.shoulder_camera && !v.free_camera);
+    text(0xf6f);
     assert(std::string(text(0xf6e)).find("On") != std::string::npos);
     v.anisotropy = 16;
     spartanportgpu_native_setting(0xfb7);
@@ -1262,6 +1421,41 @@ int main() {
     assert(v.engine_fps == 30 && Read(path).find("engine_fps=30\n") != std::string::npos);
     SpartanSettings::SyncEngineFps();
     assert(live_fps == 30 && live_fps_integer == 30);
+    // Unlimited: the picked rate replaces the player's, only with the 240 patch; saved in the ini.
+    v.engine_fps_unlimited = true;
+    v.engine_fps_auto = 0;
+    assert(!SpartanSettings::EngineFpsUnlimited()); // ticked during this launch: applied on restart
+    v.startup_engine_fps_unlimited = true;
+    assert(SpartanSettings::EngineFpsUnlimited() && SpartanSettings::EngineFpsChosen() == 240);
+    v.engine_fps_auto = 476;
+    SpartanSettings::SyncEngineFps();
+    assert(live_fps == 476 && live_fps_integer == 476);
+    v.applied_engine_fps = 120;
+    assert(!SpartanSettings::EngineFpsUnlimited() && SpartanSettings::EngineFpsChosen() == 30);
+    v.applied_engine_fps = 240;
+    SpartanSettings::Save();
+    assert(Read(path).find("engine_fps_unlimited=1\n") != std::string::npos);
+    // Locked while unlimited: the Display menu's frame rate limit and engine rate rows and the
+    // shortcut change nothing and read "Unlimited"; the change asks for Apply and restart.
+    {
+        const int saved_limit = v.fps_limit;
+        v.fps_limit = 60; // a saved limit: the locked row must still read "Unlimited"
+        const int engine = v.engine_fps, limit = v.fps_limit;
+        spartanportgpu_native_setting(0xfd3);
+        spartanportgpu_native_setting(0xfe2);
+        assert(v.engine_fps == engine && v.fps_limit == limit);
+        assert(std::string(text(0xfc3)).find("Unlimited") != std::string::npos);
+        assert(std::string(text(0xfc2)).find("Unlimited") != std::string::npos);
+        assert(SpartanSettings::StepEngineFps(1) == 0 && v.engine_fps == engine);
+        v.engine_fps_unlimited = false; // unticked: this launch stays unlimited until Apply and restart
+        assert(SpartanSettings::EngineFpsUnlimited() && SpartanSettings::GraphicsNeedRestart());
+        v.fps_limit = saved_limit;
+    }
+    v.engine_fps_unlimited = false;
+    v.startup_engine_fps_unlimited = false;
+    v.engine_fps_auto = 0;
+    SpartanSettings::SyncEngineFps();
+    assert(live_fps == 30);
     assert(!SpartanSettings::GraphicsNeedRestart());
     v.engine_fps_global = nullptr;
     v.engine_fps_int_global = nullptr;
@@ -1310,7 +1504,13 @@ int main() {
     const bool blur_before = v.motion_blur;
     assert(std::string(text(0xf97)) == "On" && v.motion_blur != blur_before);  // toggles toggle with f90 too
     assert(SpartanSettings::TextureLodBias(-1) == 0.0f && SpartanSettings::TextureLodBias(9) == 0.0f);
+    // The size the game draws at: the one of the start, not the one just picked in the menu.
+    SetEnvironment("SPARTAN_RENDER_RES", "");
+    v.startup_render_resolution = G::ParseResolution("1080x1920");
+    v.render_resolution = 0;
+    assert(SpartanSettings::PictureSize() == std::pair(1080, 1920));
     TestEngineFpsCap(path);
+    TestSaveKeepsTheOldFile(path);
     std::remove(path);
     std::puts("PASS: graphics settings");
 }

@@ -2,11 +2,13 @@
 //! Only the table; reading and writing live in `settings` and `store`.
 
 use crate::core::options::{
-    Choice, AIM_STYLES, ANISOTROPY, ANTI_ALIASING, AUDIO_CHANNELS, DISPLAY_MODES, DRAW_PIPE,
-    ENGINE_FPS_CHOICES, FPS_LIMITS, FRAMES_QUEUED, FRAME_GENERATION, GLYPH_KEYS, GLYPH_STYLES,
-    KEY_COLORS, KEY_COLOR_STYLES, LANGUAGES, LIVE_RESOLUTION, MENU_CONFIRM_STYLES, NO_MSAA,
-    OUTPUTS, PRESETS, READBACKS, STICK_PROMPTS, STREAM_MEMORY, UI_LANGUAGES, UI_SCALES, UPSCALERS,
-    VIDEO_BACKENDS,
+    Choice, AIM_STYLES, ANISOTROPY, ANTI_ALIASING, AUDIO_CHANNELS, DAMAGE_NUMBERS, DISPLAY_MODES,
+    DRAW_PIPE, ENEMY_BAR_COLOURS, ENEMY_BAR_DISTANCES, ENEMY_BAR_PLACES, ENEMY_BAR_STYLES,
+    ENEMY_BAR_TIMES, ENEMY_BAR_VALUES, ENGINE_FPS_CHOICES, FPS_LIMITS, FRAMES_QUEUED,
+    FRAME_GENERATION, FRAME_GENERATION_FRAMES, GLYPH_KEYS, GLYPH_STYLES, KEY_COLORS,
+    KEY_COLOR_STYLES, LANGUAGES, LIVE_RESOLUTION, MENU_CONFIRM_STYLES, NO_MSAA, OUTPUTS,
+    OVERLAY_INTERVALS, PRESETS, READBACKS, STICK_PROMPTS, STREAM_MEMORY, UI_LANGUAGES, UI_SCALES,
+    UPSCALERS, VIDEO_BACKENDS,
 };
 
 /// The file a setting lives in.
@@ -299,6 +301,13 @@ pub static SETTINGS: &[Setting] = &[
         Bool(false),
         env("SPARTAN_VK_VALIDATION", ""),
     ),
+    // The game draws its depth, shadow, velocity and material passes itself only for "1".
+    app(
+        "native_renderer",
+        Flag,
+        Bool(true),
+        env("SPARTAN_NATIVE_RENDERER", ""),
+    ),
     app("close_on_play", Flag, Bool(false), None),
     // The runner reads SPARTAN_DISCORD only to switch it off ("0"), so absent has no default.
     app("discord_rpc", Flag, Bool(true), env("SPARTAN_DISCORD", "")),
@@ -315,7 +324,7 @@ pub static SETTINGS: &[Setting] = &[
         Text("keyboard"),
         env("SPARTAN_STICK_PROMPTS", ""),
     ),
-    app("controls_layout", Kind::Int, Int(5), None),
+    app("controls_layout", Kind::Int, Int(6), None),
     // Off unless set: the runner patches the tutorials only for "1" (`run.py` `switch_text_mounts`).
     app(
         "switch_attacks",
@@ -412,12 +421,27 @@ pub static SETTINGS: &[Setting] = &[
         true,
         31,
     ),
-    ini("frame_generation_frames", Kind::Int, Text("1"), false, 32),
+    ini(
+        "frame_generation_frames",
+        Pick(FRAME_GENERATION_FRAMES),
+        Text("1"),
+        true,
+        32,
+    ),
     // F2: the engine at 60 FPS while a QTE prompt is up, read by the game itself.
     ini("auto_safe_fps", Flag, Bool(true), true, 33),
     // FXAA / SMAA of the finished frame, read by the game from spartanport.ini.
     ini("anti_aliasing", Pick(ANTI_ALIASING), Text("off"), true, 34),
     ini("free_camera", Flag, Bool(false), true, 35),
+    ini("shoulder_camera", Flag, Bool(false), true, 35),
+    ini("target_lock", Flag, Bool(true), true, 35),
+    ini(
+        "overlay_interval",
+        Pick(OVERLAY_INTERVALS),
+        Text("0.5"),
+        true,
+        35,
+    ),
     // The in-game menu's cheats and multipliers (#1135), read by the game from spartanport.ini.
     ini("cheat_health", Flag, Bool(false), true, 36),
     ini("cheat_magic", Flag, Bool(false), true, 37),
@@ -443,6 +467,63 @@ pub static SETTINGS: &[Setting] = &[
     // The combat HUD in the 16:9 middle past 16:9 instead of the corners, placed by the launcher at
     // start (runner/hud_layout.rs).
     ini("hud_centered", Flag, Bool(false), true, 52),
+    ini("engine_fps_unlimited", Flag, Bool(false), true, 53),
+    // The bars over the enemies and the damage numbers, read by the game live: the in-game menu
+    // writes the same keys (gpu/shim/spartanport_settings.cpp).
+    ini("enemy_health_bar", Flag, Bool(false), true, 54),
+    ini(
+        "enemy_bar_place",
+        Pick(ENEMY_BAR_PLACES),
+        Text("over"),
+        true,
+        54,
+    ),
+    ini(
+        "enemy_bar_when",
+        Pick(ENEMY_BAR_TIMES),
+        Text("hit"),
+        true,
+        54,
+    ),
+    ini(
+        "enemy_bar_distance",
+        Pick(ENEMY_BAR_DISTANCES),
+        Text("medium"),
+        true,
+        54,
+    ),
+    ini(
+        "enemy_bar_style",
+        Pick(ENEMY_BAR_STYLES),
+        Text("classic"),
+        true,
+        54,
+    ),
+    ini(
+        "enemy_bar_value",
+        Pick(ENEMY_BAR_VALUES),
+        Text("number"),
+        true,
+        54,
+    ),
+    ini("enemy_names", Flag, Bool(false), true, 54),
+    ini(
+        "enemy_bar_colour",
+        Pick(ENEMY_BAR_COLOURS),
+        Text("red"),
+        true,
+        54,
+    ),
+    ini("boss_health_bar", Flag, Bool(false), true, 54),
+    ini(
+        "damage_numbers",
+        Pick(DAMAGE_NUMBERS),
+        Text("off"),
+        true,
+        54,
+    ),
+    ini("enemy_bar_scale", Kind::Int, Int(100), true, 54),
+    ini("enemy_bar_opacity", Kind::Int, Int(100), true, 54),
     ini("object_motion", Flag, Bool(true), false, 2),
     ini("output_res", Pick(OUTPUTS), Text("1920x1080"), false, 4),
     ini(
@@ -585,27 +666,27 @@ mod tests {
                 "cheat_very_hard"
             ]
         );
-        assert_eq!(keys.last(), Some(&"hud_centered"));
+        assert_eq!(keys.last(), Some(&"enemy_bar_opacity"));
         let shown: Vec<_> = rows.iter().filter(|s| s.written).map(|s| s.key).collect();
         assert_eq!(shown, SHOWN_INI_KEYS.iter().copied().collect::<Vec<_>>());
     }
 
     #[test]
-    fn shown_ini_keys_are_the_49_controls_of_the_window() {
-        assert_eq!(SHOWN_INI_KEYS.len(), 49);
+    fn shown_ini_keys_are_the_66_controls_of_the_window() {
+        assert_eq!(SHOWN_INI_KEYS.len(), 66);
         for seeded in ["monitor", "hdr", "glyph_style"] {
             assert!(SHOWN_INI_KEYS.contains(&seeded), "{seeded}");
         }
         assert!(INI_FLAGS.contains(&"hdr"));
-        for shown in ["upscaler", "preset", "frame_generation"] {
-            assert!(SHOWN_INI_KEYS.contains(&shown), "{shown}");
-        }
-        for parked in [
-            "object_motion",
-            "output_res",
-            "live_resolution",
+        for shown in [
+            "upscaler",
+            "preset",
+            "frame_generation",
             "frame_generation_frames",
         ] {
+            assert!(SHOWN_INI_KEYS.contains(&shown), "{shown}");
+        }
+        for parked in ["object_motion", "output_res", "live_resolution"] {
             assert!(!SHOWN_INI_KEYS.contains(&parked), "{parked}");
         }
     }
@@ -665,7 +746,7 @@ mod tests {
     fn text_reads_the_default_of_an_absent_key() {
         let mut s = Settings(serde_json::Map::new());
         assert_eq!(s.text("stream_memory"), "cached");
-        assert_eq!(s.text("controls_layout"), "5");
+        assert_eq!(s.text("controls_layout"), "6");
         s.set("stream_memory", json!("host"));
         assert_eq!(s.text("stream_memory"), "host");
     }
