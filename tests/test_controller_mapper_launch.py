@@ -9,9 +9,7 @@ from unittest import mock
 
 from paths import ROOT
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'launcher'))
 import run
-import spartanport_launcher_win as launcher
 from controller_mappings import FILENAME, mapping_line
 
 
@@ -37,19 +35,6 @@ class LaunchTest(unittest.TestCase):
                     run.main()
             self.assertEqual(error.exception.code, 20)
             self.assertEqual(seen, [profile])
-
-    def test_updater_preserves_profiles(self):
-        self.assertIn(FILENAME, launcher.USER_FILES)
-
-    def test_mapper_is_not_opened_over_a_running_game(self):
-        app = launcher.Launcher.__new__(launcher.Launcher)
-        app.process = mock.Mock()
-        app.process.poll.return_value = None
-        app.messagebox = mock.Mock()
-        with mock.patch.object(launcher.controller_mapper, 'MapperWindow') as window:
-            app.open_controller_mapper()
-        window.assert_not_called()
-        app.messagebox.showinfo.assert_called_once()
 
 
 if __name__ == '__main__':

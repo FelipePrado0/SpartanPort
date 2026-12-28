@@ -156,6 +156,7 @@ s32 PS4_SYSV_ABI sceVideoOutIsFlipPending(s32 handle) {
 s32 PS4_SYSV_ABI sceVideoOutSubmitFlip(s32 handle, s32 bufferIndex, s32 flipMode, s64 flipArg) {
     // spartanport: the game stops here while the menu or the trophy list pauses it.
     SpartanOverlay::WaitWhilePaused();
+    if (SpartanHealth::Wanted()) SpartanHealth::Shared().FlipQueued(bufferIndex);
     auto* port = driver->GetPort(handle);
     if (!port) {
         LOG_ERROR(Lib_VideoOut, "Invalid handle = {}", handle);
@@ -374,6 +375,9 @@ s32 PS4_SYSV_ABI sceVideoOutGetDeviceCapabilityInfo(
     return ORBIS_OK;
 }
 
+extern "C" uint64_t runtime_wait_begin(void);
+extern "C" void runtime_wait_end(const char* what, uint64_t start, const char* detail, long long arg);
+
 s32 PS4_SYSV_ABI sceVideoOutWaitVblank(s32 handle) {
     auto* port = driver->GetPort(handle);
     if (!port) {
@@ -382,7 +386,9 @@ s32 PS4_SYSV_ABI sceVideoOutWaitVblank(s32 handle) {
 
     std::unique_lock lock{port->vo_mutex};
     const auto prev_counter = port->vblank_status.count;
+    const u64 wait_start = runtime_wait_begin(); // spartanport: wait log (SPARTAN_WAIT_SUMS)
     port->vblank_cv.wait(lock, [&]() { return prev_counter != port->vblank_status.count; });
+    runtime_wait_end("vblank wait", wait_start, "videoout", 0);
     return ORBIS_OK;
 }
 

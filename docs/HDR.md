@@ -6,10 +6,11 @@ targets cut off at white (fire, sky, magic, light shafts), with RenoDX's **Vanil
 game's own tone curve without its SDR clip, rolled off to the display's peak. White and everything below
 look as in SDR.
 
-Everything HDR is on the menu's **HDR** page. Native HDR is switched there (ini `hdr_native`, env
+Turn HDR on with **Allow HDR output** on the launcher's **Graphics** page. Every HDR option is in the F1
+menu, **Display** tab, under **HDR output**. Native HDR is switched there (ini `hdr_native`, env
 `SPARTAN_HDR_NATIVE`, off by default, applies on restart).
 
-## The HDR page
+## HDR output (F1 menu, Display tab)
 
 | Setting | ini key | Default | What it does |
 |---|---|---|---|
@@ -70,7 +71,7 @@ Changing any of these is a value the passes read; nothing is recompiled, so no s
      Vanilla+), one factor per pixel, so hue and saturation stay; white and below are untouched;
    - to Rec.2020, RenoDX's gamut compression and clamp of the brightest channel to the peak, then PQ.
 
-   The Image page's picture controls (brightness, contrast, saturation, gamma) work on a clipped SDR value, so they do
+   The Display tab's picture controls (brightness, contrast, saturation, gamma) work on a clipped SDR value, so they do
    not apply with Native HDR.
 
 5. **The prerendered videos** (`hdr_video.comp`, `SceneTargets::VideoFrame`). The game converts each video
@@ -99,13 +100,13 @@ comparison with the mod's Vanilla+ looked very close. Two things differ:
 ## Limits
 
 - **Upscalers and reduced render sizes.** They redirect the same images, so the float targets stay off
-  (the HDR page shows a line); the picture then goes through the same display pass with highlights at
+  (HDR output shows a line); the picture then goes through the same display pass with highlights at
   white, and the HUD at HDR brightness.
 - **Screenshots** (F12) are SDR PNGs: white is white, and highlights above it clip.
 - **Video Upscaling** assumes the video quad covers the image it draws into, as it does in this game
   (it fills the screen); the output size is limited to 1x to 4x the frame.
 - `SPARTAN_HDR_FLOAT_TARGETS=0` keeps the 8-bit targets with the native display pass, for comparison.
-- The HDR page's texts are in English only, like the HDR rows before it.
+- The HDR texts are translated like the rest of the F1 menu.
 
 ## Credits
 

@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <filesystem>
+#include <map>
+#include <memory>
+#include <string_view>
 #include <xxhash.h>
 #include "video_core/amdgpu/liverpool.h"
 
@@ -39,9 +42,10 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
       tile_manager{instance, scheduler, runtime, buffer_cache.GetStreamBuffer()},
       readback_linear_images{EmulatorSettings.IsReadbackLinearImagesEnabled()} {
 
-    std::printf("GPU: deferred image readback %s (64 copies, 64 MiB pending limit)%s\n",
+    std::printf("GPU: deferred image readback %s (64 copies, 64 MiB pending limit)%s%s\n",
                 deferred_readbacks ? "enabled" : "disabled",
-                stale_readbacks ? "; CPU reads use the previous frame's copy" : "");
+                stale_readbacks ? "; CPU reads use the previous frame's copy" : "",
+                lazy_readbacks ? "; on demand (SPARTAN_NATIVE_READBACK=1)" : "");
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     trigger_gc_samplers = max_samplers * 3 / 4;
@@ -139,11 +143,21 @@ void TextureCache::RetireReadbacks() {
                         cpu_overwrote = true;
                     }
                 }
+                bool written = false;
                 if (!cpu_overwrote) {
                     entry.payload.Invalidate();
-                    mem->TryWriteBacking(std::bit_cast<u8*>(entry.address),
-                                         entry.payload.mapped, entry.size);
+                    written = mem->TryWriteBacking(std::bit_cast<u8*>(entry.address),
+                                                   entry.payload.mapped, entry.size);
                     ++readbacks_completed;
+                }
+                if (written && entry.size <= 64_KB) {
+                    const u64 hash = XXH3_64bits(entry.payload.mapped, entry.size);
+                    published_copies[entry.address] = {entry.size, entry.owner, hash};
+                    // Without this a second copy in flight took this one for a CPU write and was
+                    // dropped, and the image's next refresh waited for the GPU.
+                    pending_readbacks.Republish(entry, hash);
+                } else {
+                    published_copies.erase(entry.address);
                 }
                 if (entry.watched) WatchReadback<false>(entry.address, entry.size);
             }
@@ -192,6 +206,16 @@ bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
             if (exact && pending_readbacks.RequiredTick(address, size)) ++readbacks_neighbors;
             return false;
         }
+        // A buffer beside a pending copy: guest memory is read only for its CPU-modified pages. With
+        // none, its bytes are already in the arena and the copy's publication changes none of them.
+        // Two 64x32x16 volumes that share a page, one read back every other frame, waited here for
+        // the GPU each time the other was published on demand (PublishLazily).
+        if (source == ReadbackSource::BufferObtain && ExactReadbackWaits() &&
+            !pending_readbacks.RequiredTick(address, size, true) &&
+            !buffer_cache.IsRegionCpuModified(address, size)) {
+            ++readbacks_neighbors;
+            return false;
+        }
     }
     const auto resolve = [this, address, size, source, exact] {
         const bool diag = Vulkan::WaitDiagnostics::Enabled();
@@ -233,6 +257,125 @@ void TextureCache::CancelReadbacks(VAddr address, u64 size, bool exact) {
         if (entry.watched) WatchReadback<false>(entry.address, entry.size);
         ++readbacks_canceled;
     }, exact);
+}
+
+// spartanport (SPARTAN_FRAME_STATS): what touches the memory of image readbacks after them
+// (NoteReadbackTouch).
+namespace {
+struct ReadbackWatch {
+    u64 size;
+    u32 width, height;
+    vk::Format format;
+    u32 accesses; ///< since its last readback
+    u32 lines;    ///< printed for it
+};
+std::mutex readback_watch_mutex;
+std::map<VAddr, ReadbackWatch> readback_watches;
+std::unordered_set<u64> readback_touches_said;
+u32 readback_touch_lines = 0;
+u64 readback_watch_max_size = 0; ///< how far before an address a watch can start and reach it
+// 1 MiB granules holding a watched readback (hashed: a collision only costs a lookup).
+std::array<std::atomic<bool>, 4096> readback_watch_granules{};
+
+std::atomic<bool>& WatchGranule(VAddr granule) {
+    return readback_watch_granules[(granule * 0x9e3779b97f4a7c15ull) >> 52];
+}
+
+// A readback was queued: its accesses are counted again from zero.
+void WatchReadbackTouches(const ImageInfo& info, u64 size) {
+    if (size == 0) {
+        return;
+    }
+    std::scoped_lock lock{readback_watch_mutex};
+    auto it = readback_watches.find(info.guest_address);
+    if (it == readback_watches.end()) {
+        if (readback_watches.size() >= 512) {
+            return;
+        }
+        it = readback_watches
+                 .emplace(info.guest_address, ReadbackWatch{0, info.size.width, info.size.height,
+                                                            info.pixel_format, 0, 0})
+                 .first;
+    }
+    if (size > it->second.size) {
+        it->second.size = size;
+        readback_watch_max_size = std::max(readback_watch_max_size, size);
+        for (VAddr g = info.guest_address >> 20; g <= (info.guest_address + size - 1) >> 20; ++g) {
+            WatchGranule(g).store(true, std::memory_order_relaxed);
+        }
+    }
+    it->second.accesses = 0;
+}
+
+// "void Vulkan::Rasterizer::BindBuffers(const Shader::Info&, ...)" -> "Vulkan::Rasterizer::BindBuffers";
+// a plain label stays as it is.
+std::string_view ShortFunction(std::string_view name) {
+    const auto paren = name.find('(');
+    if (paren == std::string_view::npos) {
+        return name;
+    }
+    name = name.substr(0, paren);
+    if (const auto space = name.rfind(' '); space != std::string_view::npos) {
+        name = name.substr(space + 1);
+    }
+    return name;
+}
+} // namespace
+
+void TextureCache::NoteReadbackTouch(VAddr address, u64 size, const char* what, const char* where,
+                                     u32 line, const Image* image) {
+    if (!SpartanStats::enabled || size == 0) {
+        return;
+    }
+    const VAddr first = address >> 20, last = (address + size - 1) >> 20;
+    bool watched = last - first > 64; // a huge range is looked up
+    for (VAddr g = first; g <= last && !watched; ++g) {
+        watched = WatchGranule(g).load(std::memory_order_relaxed);
+    }
+    if (!watched) {
+        return;
+    }
+    std::scoped_lock lock{readback_watch_mutex};
+    auto it = readback_watches.lower_bound(address - std::min(address, readback_watch_max_size));
+    for (; it != readback_watches.end() && it->first < address + size; ++it) {
+        auto& watch = it->second;
+        if (it->first + watch.size <= address) {
+            continue;
+        }
+        ++watch.accesses;
+        u64 key = it->first * 0x9e3779b97f4a7c15ull ^ reinterpret_cast<uintptr_t>(what) * 31 ^
+                  reinterpret_cast<uintptr_t>(where) * 0xbf58476d1ce4e5b9ull ^ u64(line) << 40;
+        if (image) {
+            key ^= image->info.guest_address * 7 ^ u64(image->info.pixel_format) << 20 ^
+                   u64(image->info.size.height) << 48;
+        }
+        if (watch.lines >= 6 || readback_touch_lines >= 600 || !readback_touches_said.insert(key).second) {
+            continue;
+        }
+        ++watch.lines;
+        ++readback_touch_lines;
+        char image_text[192] = "";
+        if (image) {
+            const auto& info = image->info;
+            const bool same = info.guest_address == it->first && info.pixel_format == watch.format &&
+                              info.size.width == watch.width && info.size.height == watch.height;
+            std::snprintf(image_text, sizeof(image_text), ", %s %#llx %ux%u %s tile %u",
+                          same ? "the same image" : "another image",
+                          (unsigned long long)info.guest_address, info.size.width, info.size.height,
+                          vk::to_string(info.pixel_format).c_str(), u32(info.tile_mode));
+        }
+        char line_text[16] = "";
+        if (line) {
+            std::snprintf(line_text, sizeof(line_text), ":%u", line);
+        }
+        const auto function = ShortFunction(where);
+        std::printf("Readback touch: %#llx %ux%u %s, access %u since its last readback: %s by %.*s%s, "
+                    "%#llx + %llu bytes%s\n",
+                    (unsigned long long)it->first, watch.width, watch.height,
+                    vk::to_string(watch.format).c_str(), watch.accesses, what, int(function.size()),
+                    function.data(), line_text, (unsigned long long)address, (unsigned long long)size,
+                    image_text);
+    }
 }
 
 // spartanport (SPARTAN_PERF_DIAG): a request PartialHeightViews answered with a taller cached image.
@@ -297,6 +440,157 @@ void TextureCache::ReportImageCreates() {
     partial_views = 0;
 }
 
+// The bytes a readback of the image writes at its address: mip 0 of every layer.
+static u64 DownloadSize(const ImageInfo& info) {
+    const u64 size = u64{info.pitch} * info.size.height * info.size.depth * info.resources.layers *
+                     (info.num_bits / 8);
+    ASSERT(size <= info.guest_size);
+    return size;
+}
+
+// The copy of those bytes into a buffer, at `offset`.
+static vk::BufferImageCopy DownloadCopy(const ImageInfo& info, u64 offset) {
+    return {
+        .bufferOffset = offset,
+        .bufferRowLength = info.pitch,
+        .bufferImageHeight = info.size.height,
+        .imageSubresource =
+            {
+                .aspectMask = info.props.is_depth ? vk::ImageAspectFlagBits::eDepth
+                                                  : vk::ImageAspectFlagBits::eColor,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = info.resources.layers,
+            },
+        .imageOffset = {0, 0, 0},
+        .imageExtent = {info.size.width, info.size.height, info.size.depth},
+    };
+}
+
+void TextureCache::PublishLazily() {
+    boost::container::small_vector<std::pair<ImageId, u64>, 8> lazy;
+    {
+        std::scoped_lock lock{download_images_mutex, lazy_mutex, readback_mutex};
+        const auto now = LazyTouch::Clock::now();
+        // A touched address goes back on demand only once no eager copy of it is pending: that copy
+        // protects its pages and writes them when it retires, over what the CPU would read by then.
+        const auto eager = [&](VAddr address, u64 size) {
+            const auto touch = lazy_cpu_touched.find(address);
+            return touch != lazy_cpu_touched.end() &&
+                   (!lazy_retry || touch->second.Eager(now) || pending_readbacks.RequiredTick(address, size) ||
+                    pending_readbacks.RequiredTick(address, size, true));
+        };
+        for (auto it = download_images.begin(); it != download_images.end();) {
+            const Image& image = slot_images[*it];
+            // Sized only when it would be read back, as RecordImageDownload does.
+            const u64 size =
+                True(image.flags & ImageFlagBits::GpuModified) ? DownloadSize(image.info) : 0;
+            if (size != 0 && !eager(image.info.guest_address, size) &&
+                Core::Memory::Instance()->ClampRangeSize(image.info.guest_address, size) == size) {
+                lazy.emplace_back(*it, size);
+                it = download_images.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (const auto& item : lazy) {
+        const ImageId image_id = item.first;
+        const u64 size = item.second;
+        Image& image = slot_images[image_id];
+        const VAddr address = image.info.guest_address;
+        const auto [arena, offset] = buffer_cache.ObtainBuffer(address, u32(size), true);
+        const vk::BufferImageCopy copy = DownloadCopy(image.info, offset);
+        runtime.DownloadImage(&image, arena, std::span{&copy, 1});
+        {
+            // As ApplyBackingWrites after an eager readback, but the texels are in the buffer.
+            std::scoped_lock lock{mutex};
+            ForEachImageInRegion(address, size, [&](ImageId other_id, Image& other) {
+                if (other_id != image_id &&
+                    False(other.flags & (ImageFlagBits::GpuModified | ImageFlagBits::Aliased))) {
+                    other.flags |= ImageFlagBits::GpuDirty;
+                    other.Unsteady();
+                }
+            });
+            invalidation_generation.fetch_add(2, std::memory_order_acq_rel);
+        }
+        std::scoped_lock lock{lazy_mutex};
+        auto [entry, added] = lazy_published.try_emplace(address, size);
+        if (!added && entry->second != size) {
+            tracker.UpdatePageWatchers<false, true>(address, entry->second);
+            entry->second = size;
+            added = true;
+        }
+        if (added) {
+            tracker.UpdatePageWatchers<true, true>(address, size);
+            static u32 said = 0;
+            if (said < 64) {
+                ++said;
+                std::printf("Readback on demand: %#llx %ux%u %s, %llu bytes\n",
+                            static_cast<unsigned long long>(address), image.info.size.width,
+                            image.info.size.height, vk::to_string(image.info.pixel_format).c_str(),
+                            static_cast<unsigned long long>(size));
+            }
+        }
+        has_lazy_readbacks.store(true, std::memory_order_release);
+    }
+}
+
+void TextureCache::ReleaseLazyReadbacks(VAddr address, u64 size, bool assume_locks) {
+    if (!has_lazy_readbacks.load(std::memory_order_acquire)) {
+        return;
+    }
+    // Whole pages are protected: a touch of other bytes on them counts too.
+    const auto touches = [address, size](const std::pair<const VAddr, u64>& entry) {
+        const VAddr first = PageManager::GetPageAddr(entry.first);
+        const VAddr end = PageManager::GetNextPageAddr(entry.first + entry.second - 1);
+        return address < end && first < address + size;
+    };
+    if (!assume_locks) {
+        // The command below blocks the caller while the GPU thread waits for the draw recording
+        // thread: only for a touch of a published page, as ResolveReadbacks tests first.
+        std::scoped_lock lock{lazy_mutex};
+        if (std::ranges::none_of(lazy_published, touches)) {
+            return;
+        }
+    }
+    const auto release = [this, touches] {
+        boost::container::small_vector<std::pair<VAddr, u64>, 4> touched;
+        {
+            std::scoped_lock lock{lazy_mutex};
+            for (auto it = lazy_published.begin(); it != lazy_published.end();) {
+                if (touches(*it)) {
+                    touched.emplace_back(*it);
+                    auto& touch = lazy_cpu_touched[it->first];
+                    const u32 before = touch.touches;
+                    const u32 seconds = touch.Touch(LazyTouch::Clock::now());
+                    if (touch.touches != before) { // once per length
+                        std::printf("Readback on demand: the CPU touched %#llx (%llu bytes), read back "
+                                    "eagerly %s (%u s)\n",
+                                    static_cast<unsigned long long>(it->first),
+                                    static_cast<unsigned long long>(it->second),
+                                    lazy_retry ? "for a while" : "from now on", lazy_retry ? seconds : 0u);
+                    }
+                    it = lazy_published.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            has_lazy_readbacks.store(!lazy_published.empty(), std::memory_order_release);
+        }
+        for (const auto& [lazy_address, lazy_size] : touched) {
+            // Memory gets the texels from the buffer (waits for the GPU), then the CPU its access.
+            buffer_cache.ReadMemory(lazy_address, lazy_size, false, true);
+            tracker.UpdatePageWatchers<false, true>(lazy_address, lazy_size);
+        }
+    };
+    if (assume_locks) {
+        release();
+    } else {
+        liverpool->SendCommand<true>(release);
+    }
+}
+
 // spartanport: every copy is recorded first and the GPU is waited for once. A wait per image (as
 // before) left the GPU mostly idle in the game's gameplay, at about 2 FPS.
 void TextureCache::ProcessDownloadImages() {
@@ -306,14 +600,16 @@ void TextureCache::ProcessDownloadImages() {
     if (deferred_readbacks) {
         // Upload workers must finish reading RAM before these pages become inaccessible.
         scheduler.WaitHostCopies();
+        if (lazy_readbacks) {
+            PublishLazily();
+        }
         std::scoped_lock readback_lock{readback_mutex};
         RetireReadbacks();
         std::unique_lock lock{download_images_mutex};
         for (const ImageId image_id : download_images) {
             const auto& image = slot_images[image_id];
             if (False(image.flags & ImageFlagBits::GpuModified)) continue;
-            const u64 size = u64{image.info.pitch} * image.info.size.height *
-                image.info.size.depth * image.info.resources.layers * (image.info.num_bits / 8);
+            const u64 size = DownloadSize(image.info);
             if (!pending_readbacks.CanFit(size)) {
                 ++readbacks_waited;
                 scheduler.Finish();
@@ -342,11 +638,29 @@ void TextureCache::ProcessDownloadImages() {
                         }
                     }
                     pending_readbacks.Push(copy->guest_address, copy->size,
-                        scheduler.CurrentTick(), copy->staging);
+                        scheduler.CurrentTick(), copy->staging, image.image_uid);
                     readback_bounds.Add(copy->guest_address, copy->size);
                     has_pending_readbacks.store(true, std::memory_order_release);
                     readback_generation.fetch_add(1, std::memory_order_release);
                     ++readbacks_queued;
+                    SpartanStats::Count(SpartanStats::coverage.readbacks);
+                    // Once per image (at most 256 lines): the emulation reads linear images the GPU
+                    // wrote back to memory, for the CPU (download_images: FindTexture as storage,
+                    // FindRenderTarget).
+                    if (SpartanStats::enabled) {
+                        WatchReadbackTouches(image.info, copy->size);
+                        static std::unordered_set<u64> said;
+                        const u64 key = image.info.guest_address ^ u64(image.info.pixel_format) << 48;
+                        if (said.size() < 256 && said.insert(key).second) {
+                            std::printf("Readback: %#llx %ux%u %s tile %u, %llu bytes, written as %s\n",
+                                        (unsigned long long)image.info.guest_address, image.info.size.width,
+                                        image.info.size.height, vk::to_string(image.info.pixel_format).c_str(),
+                                        u32(image.info.tile_mode), (unsigned long long)copy->size,
+                                        image.usage.render_target ? "render target"
+                                        : image.usage.storage     ? "storage image"
+                                                                  : "other");
+                        }
+                    }
                     readbacks_peak_bytes = std::max(readbacks_peak_bytes, pending_readbacks.Bytes());
                 }
             }
@@ -367,10 +681,12 @@ void TextureCache::ProcessDownloadImages() {
                 if (stale_readbacks) {
                     std::printf("Readback byte rule: %llu CPU writes went on without waiting\n",
                                 static_cast<unsigned long long>(readbacks_released));
-                    std::printf("Readback exact waits: %llu image uploads/frees skipped a copy "
+                    std::printf("Readback exact waits: %llu buffers/image uploads/frees skipped a copy "
                                 "on a shared page\n",
                                 static_cast<unsigned long long>(readbacks_neighbors));
-                    readbacks_released = readbacks_neighbors = 0;
+                    std::printf("Readback own copies: %llu image refreshes spared\n",
+                                static_cast<unsigned long long>(readbacks_own));
+                    readbacks_released = readbacks_neighbors = readbacks_own = 0;
                 }
                 std::ranges::sort(readback_images, std::greater{}, &ReadbackImageStat::copies);
                 for (u32 i = 0; i < 4 && readback_images[i].copies; ++i) {
@@ -411,26 +727,10 @@ std::optional<TextureCache::PendingDownload> TextureCache::RecordImageDownload(I
     if (False(image.flags & ImageFlagBits::GpuModified)) {
         return std::nullopt;
     }
-    const u32 download_size = image.info.pitch * image.info.size.height * image.info.size.depth *
-                              image.info.resources.layers * (image.info.num_bits / 8);
-    ASSERT(download_size <= image.info.guest_size);
+    const u32 download_size = u32(DownloadSize(image.info));
     const auto download =
         runtime.GetStagingPool().Request(download_size, MemoryType::HostCached, 16, true);
-    const vk::BufferImageCopy image_download = {
-        .bufferOffset = download.offset,
-        .bufferRowLength = image.info.pitch,
-        .bufferImageHeight = image.info.size.height,
-        .imageSubresource =
-            {
-                .aspectMask = image.info.props.is_depth ? vk::ImageAspectFlagBits::eDepth
-                                                        : vk::ImageAspectFlagBits::eColor,
-                .mipLevel = 0,
-                .baseArrayLayer = 0,
-                .layerCount = image.info.resources.layers,
-            },
-        .imageOffset = {0, 0, 0},
-        .imageExtent = {image.info.size.width, image.info.size.height, image.info.size.depth},
-    };
+    const vk::BufferImageCopy image_download = DownloadCopy(image.info, download.offset);
     runtime.DownloadImage(&image, download.buffer, std::span{&image_download, 1});
     return PendingDownload{image.info.guest_address, download_size, download};
 }
@@ -562,6 +862,7 @@ bool TextureCache::CommitAliasWriter(AliasState& state) {
 
 void TextureCache::CopyAlias(ImageId src_id, ImageId dst_id, const Extent3D& extent) {
     Image& dst = slot_images[dst_id];
+    SpartanStats::copy_origin = "texture cache: alias of the same memory (other format or tiling)";
     runtime.CopyAliasImage(&slot_images[src_id], &dst, {extent.width, extent.height, extent.depth});
     dst.flags |= ImageFlagBits::GpuModified;
     dst.flags &= ~ImageFlagBits::Dirty;
@@ -624,7 +925,12 @@ std::optional<u64> TextureCache::MaybeDirtyHash(const Image& image) {
     if (Core::Memory::Instance()->ClampRangeSize(address, size) != size) {
         return std::nullopt;
     }
-    return XXH3_64bits(std::bit_cast<const u8*>(address), size);
+    // Through the backing view: another image on the same page may keep it read-protected. A guest
+    // thread faulting here holds the cache mutex and would wait for the GPU thread, which waits for
+    // the draw recording thread, which waits for that mutex (a freeze).
+    const auto bytes = std::make_unique_for_overwrite<u8[]>(size);
+    Core::Memory::Instance()->CopySparseMemory(address, bytes.get(), size);
+    return XXH3_64bits(bytes.get(), size);
 }
 
 void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
@@ -637,13 +943,18 @@ void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
     }
     image.flags |= ImageFlagBits::MaybeCpuDirty;
     UntrackImage(image_id);
+    image.Unsteady();
+    invalidation_generation.fetch_add(2, std::memory_order_acq_rel);
 }
 
 void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
     std::scoped_lock lock{mutex};
     const auto pages_start = PageManager::GetPageAddr(addr);
     const auto pages_end = PageManager::GetNextPageAddr(addr + size - 1);
+    // Most faults are on pages without images (vertices, constants): those unsettle no set.
+    bool any = false;
     ForEachImageInRegion(pages_start, pages_end - pages_start, [&](ImageId image_id, Image& image) {
+        any = true;
         const auto image_begin = image.info.guest_address;
         const auto image_end = image.info.guest_address + image.info.guest_size;
         if (image.Overlaps(addr, size)) {
@@ -668,7 +979,11 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
             // We will check it's hash later to see if it really was modified.
             MarkAsMaybeDirty(image_id, image);
         }
+        image.Unsteady();
     });
+    if (any) {
+        invalidation_generation.fetch_add(2, std::memory_order_acq_rel);
+    }
 }
 
 void TextureCache::NoteBackingWrite(VAddr address, u64 size) {
@@ -698,8 +1013,10 @@ void TextureCache::ApplyBackingWrites() {
             }
             image.flags |= ImageFlagBits::CpuDirty;
             UntrackImage(image_id);
+            image.Unsteady();
         });
     }
+    invalidation_generation.fetch_add(2, std::memory_order_acq_rel);
 }
 
 void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
@@ -715,11 +1032,44 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
         // Ensure image is reuploaded when accessed again.
         InvalidateAlias(image);
         image.flags |= ImageFlagBits::GpuDirty;
+        image.Unsteady();
     });
+    invalidation_generation.fetch_add(2, std::memory_order_acq_rel);
+}
+
+bool TextureCache::HasGpuOnlyTexels(VAddr address, size_t size) {
+    std::scoped_lock lock{mutex};
+    bool found = false;
+    ForEachImageInRegion(address, size, [&found](ImageId, Image& image) {
+        found |= image.SafeToDownload();
+        return found;
+    });
+    return found;
+}
+
+void TextureCache::InvalidateOverlapsFromGPU(VAddr address, size_t size) {
+    ResolveReadbacks(address, size, true, ReadbackSource::GpuPartialWrite);
+    std::scoped_lock lock{mutex};
+    ForEachImageInRegion(address, size, [&](ImageId, Image& image) {
+        InvalidateAlias(image);
+        image.flags |= ImageFlagBits::GpuDirty;
+        image.Unsteady();
+    });
+    invalidation_generation.fetch_add(2, std::memory_order_acq_rel);
 }
 
 void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
     CancelReadbacks(cpu_addr, size);
+    if (has_lazy_readbacks.load(std::memory_order_acquire)) {
+        std::scoped_lock lock{lazy_mutex};
+        std::erase_if(lazy_published, [&](const auto& entry) {
+            if (entry.first >= cpu_addr + size || cpu_addr >= entry.first + entry.second) {
+                return false;
+            }
+            tracker.UpdatePageWatchers<false, true>(entry.first, entry.second);
+            return true;
+        });
+    }
     std::scoped_lock lk{mutex};
 
     ImageIds deleted_images;
@@ -804,6 +1154,7 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         new_image.flags &= ~ImageFlagBits::Dirty;
         // When creating a depth buffer through overlap resolution don't clear it on first use.
         new_image.info.meta_info.htile_clear_mask = 0;
+        SpartanStats::copy_origin = "texture cache: color and depth image over the same memory";
         runtime.CopyColorAndDepth(&old_image, &new_image);
 
         // Free the cache image.
@@ -813,6 +1164,44 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
 
     // Will be handled by view
     return cache_image_id;
+}
+
+// spartanport: the top rows of a cached image with the same layout. SpartanPort reads its
+// frame buffers as R8G8B8A8Uint with a height that changes every frame during Rage of
+// Sparta and weapon effects; as a "pool allocation" (ResolveOverlap), each read created and
+// uploaded a new ~8 MB image (FPS 120 -> 40). Whether request `a` can be a view of image `b`:
+// - Only an integer view of another format: same-format requests here are real pool
+//   reuse (with them, normalized sampling read the wrong rows and blew out exposure).
+// - Only for shaders that read with integer coordinates (ImageResource::needs_native):
+//   normalized sampling of the taller image would read and clamp at the wrong rows.
+// - The request's width can be the pitch: at 3440x1440 the reads are 3456 wide (pitch
+//   3456) against a 3440-wide frame buffer; the extra columns are padding.
+// - Known limit: the view keeps the cached size. A size query sees it, and accesses past
+//   the requested extent but inside the cached one reach the frame buffer instead of
+//   being dropped (robustImageAccess2 bounds by the taller image).
+static bool PartialHeightView(const ImageInfo& a, const ImageInfo& b,
+                              TextureCache::BindingType binding, bool native_reads) {
+    using BindingType = TextureCache::BindingType;
+    const auto is_integer = [](vk::Format format) {
+        const std::string_view numeric = vk::componentNumericFormat(format, 0);
+        return numeric == "UINT" || numeric == "SINT";
+    };
+    // Launcher: Performance, "Fast screen effects" (SPARTAN_PARTIAL_HEIGHT_VIEWS=0 turns it off).
+    static const bool partial_views_enabled = [] {
+        const char* value = std::getenv("SPARTAN_PARTIAL_HEIGHT_VIEWS");
+        return !value || value[0] != '0';
+    }();
+    return partial_views_enabled && !SpartanToggle::Disabled(SpartanToggle::PartialHeightViews) &&
+           a.guest_address == b.guest_address &&
+           (binding == BindingType::Texture || binding == BindingType::Storage) && native_reads &&
+           a.pixel_format != b.pixel_format && is_integer(a.pixel_format) &&
+           a.num_bits * a.guest_samples == b.num_bits * b.guest_samples && a.pitch == b.pitch &&
+           a.tile_mode == b.tile_mode && a.type == b.type && a.size.width <= b.pitch &&
+           a.size.height < b.size.height && a.size.depth == 1 && b.size.depth == 1 &&
+           a.resources.levels == 1 && a.resources.layers == 1 && b.resources.levels == 1 &&
+           b.resources.layers == 1 && !a.props.is_block && !b.props.is_block &&
+           !a.props.is_depth && !b.props.is_depth &&
+           IsVulkanFormatCompatible(b.pixel_format, a.pixel_format);
 }
 
 std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& image_info,
@@ -828,45 +1217,13 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
     if (image_info.guest_address == cache_image.info.guest_address) {
         const u32 lhs_block_size = image_info.num_bits * image_info.guest_samples;
         const u32 rhs_block_size = cache_image.info.num_bits * cache_image.info.guest_samples;
-        // spartanport: the top rows of a cached image with the same layout. SpartanPort reads its
-        // frame buffers as R8G8B8A8Uint with a height that changes every frame during Rage of
-        // Sparta and weapon effects; as a "pool allocation" below, each read created and uploaded
-        // a new ~8 MB image (FPS 120 -> 40).
-        // - Only an integer view of another format: same-format requests here are real pool
-        //   reuse (with them, normalized sampling read the wrong rows and blew out exposure).
-        // - Only for shaders that read with integer coordinates (ImageResource::needs_native):
-        //   normalized sampling of the taller image would read and clamp at the wrong rows.
-        // - The request's width can be the pitch: at 3440x1440 the reads are 3456 wide (pitch
-        //   3456) against a 3440-wide frame buffer; the extra columns are padding.
-        // - Known limit: the view keeps the cached size. A size query sees it, and accesses past
-        //   the requested extent but inside the cached one reach the frame buffer instead of
-        //   being dropped (robustImageAccess2 bounds by the taller image).
-        const auto& a = image_info;
-        const auto& b = cache_image.info;
-        const auto is_integer = [](vk::Format format) {
-            const std::string_view numeric = vk::componentNumericFormat(format, 0);
-            return numeric == "UINT" || numeric == "SINT";
-        };
-        // Launcher: Performance, "Fast screen effects" (SPARTAN_PARTIAL_HEIGHT_VIEWS=0 turns it off).
-        static const bool partial_views_enabled = [] {
-            const char* value = std::getenv("SPARTAN_PARTIAL_HEIGHT_VIEWS");
-            return !value || value[0] != '0';
-        }();
-        if (partial_views_enabled && !SpartanToggle::Disabled(SpartanToggle::PartialHeightViews) &&
-            (binding == BindingType::Texture || binding == BindingType::Storage) && native_reads &&
-            a.pixel_format != b.pixel_format && is_integer(a.pixel_format) &&
-            lhs_block_size == rhs_block_size && a.pitch == b.pitch && a.tile_mode == b.tile_mode &&
-            a.type == b.type && a.size.width <= b.pitch && a.size.height < b.size.height &&
-            a.size.depth == 1 && b.size.depth == 1 && a.resources.levels == 1 &&
-            a.resources.layers == 1 && b.resources.levels == 1 && b.resources.layers == 1 &&
-            !a.props.is_block && !b.props.is_block && !a.props.is_depth && !b.props.is_depth &&
-            IsVulkanFormatCompatible(b.pixel_format, a.pixel_format)) {
+        if (PartialHeightView(image_info, cache_image.info, binding, native_reads)) {
             // With partial images left from before at this address, FindImage's later iterations
             // compare the merged image against the taller ones, so the loop ends on the full
             // image (a taller non-integer image falls to the pool path and keeps the merged one).
             // Counted only on the request's own comparison (a is the merged image afterwards).
             if (Vulkan::WaitDiagnostics::Enabled() && !merged_image_id) {
-                NotePartialView(a, b, binding);
+                NotePartialView(image_info, cache_image.info, binding);
             }
             return {cache_image_id, -1, -1};
         }
@@ -1115,6 +1472,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                                 XXH3_64bits(std::bit_cast<const u8*>(address), layout.size);
                         }
                     }
+                    SpartanStats::copy_origin = "texture cache: mip merged into a larger image";
                     runtime.CopyMip(&cache_image, &merged_image, mip, slice);
                 }
                 // spartanport: a descriptor bound to the retired child must move to the parent.
@@ -1157,6 +1515,7 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     const bool src_has_gpu_data = src_image.SafeToDownload() || src_image.info.guest_samples > 1;
     RefreshImage(new_image);
     if (src_has_gpu_data) {
+        SpartanStats::copy_origin = "texture cache: image expanded (more layers or mips)";
         runtime.CopyImage(&src_image, &new_image);
     }
 
@@ -1208,7 +1567,10 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             return false;
         }
         const Image& image = slot_images[cached.image_id];
+        // An aliased image is looked up again: a taller one registered since may serve it
+        // (prefer_tall below).
         return True(image.flags & ImageFlagBits::Registered) &&
+               False(image.flags & ImageFlagBits::Aliased) &&
                image.info.guest_address == info.guest_address &&
                image.info.guest_size == info.guest_size && image.info.size == info.size &&
                image.info.pixel_format == info.pixel_format;
@@ -1260,6 +1622,23 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             continue;
         }
         image_id = cache_id;
+    }
+    // SPARTAN_NATIVE_ALIAS=1: a request that a taller image at its address can serve with a
+    // partial height view takes that image even when its own shorter one exists, so the two stop
+    // copying into each other (e.g. a compute pass writes R8G8B8A8Uint 1920x272 into the frame
+    // sampled as R8G8B8A8Unorm 1920x480). The shorter image is left unused.
+    static const bool prefer_tall = [] {
+        const char* value = spartanport_native_switch("SPARTAN_NATIVE_ALIAS", "1");
+        return value && value[0] == '1';
+    }();
+    if (prefer_tall && image_id && !exact_fmt) {
+        for (const auto& cache_id : image_ids) {
+            const auto& tall = slot_images[cache_id].info;
+            if (tall.size.height > slot_images[image_id].info.size.height &&
+                PartialHeightView(info, tall, desc.type, desc.needs_native)) {
+                image_id = cache_id;
+            }
+        }
     }
 
     // spartanport (SPARTAN_PERF_DIAG): what was cached here, read before overlap resolution may free it.
@@ -1414,6 +1793,11 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
     if (refresh) {
         UpdateImage(image_id);
     }
+    if (SpartanStats::enabled) {
+        const char* use = desc.type == BindingType::Storage ? "storage image" : "sampled image";
+        NoteReadbackTouch(image.info.guest_address, image.info.guest_size, use, "texture binding", 0,
+                          &image);
+    }
     if (desc.type == BindingType::Storage) {
         PublishAliasWrite(image_id);
     }
@@ -1440,8 +1824,15 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
         std::unique_lock lk{download_images_mutex};
         download_images.emplace(image_id);
     }
+    if (!image.usage.render_target) {
+        image.Unsteady(); // held images are no targets (HoldSteady)
+    }
     image.usage.render_target = 1u;
     UpdateImage(image_id);
+    if (SpartanStats::enabled) {
+        NoteReadbackTouch(image.info.guest_address, image.info.guest_size, "render target",
+                          "target binding", 0, &image);
+    }
     PublishAliasWrite(image_id);
 
     // Register meta data for this color buffer
@@ -1463,8 +1854,15 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
 ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc) {
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
+    if (!image.usage.depth_target) {
+        image.Unsteady(); // held images are no targets (HoldSteady)
+    }
     image.usage.depth_target = 1u;
     UpdateImage(image_id);
+    if (SpartanStats::enabled) {
+        NoteReadbackTouch(image.info.guest_address, image.info.guest_size, "depth target",
+                          "target binding", 0, &image);
+    }
 
     // Register meta data for this depth buffer
     if (desc.info.meta_info.htile_addr) {
@@ -1501,8 +1899,36 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
     return slot_images[image_id].FindView(desc.view_info, false);
 }
 
+// A page neighbor of a small GPU-written image was written, and memory still holds the last copy
+// published from this very image: its texels are newer than memory, nothing to upload. Without
+// this the refresh waited for the GPU to publish the next copy and uploaded that back (the 1x1
+// exposure, ~3 ms of the recording thread every few frames).
+bool TextureCache::OwnCopyInMemory(const Image& image) {
+    if (!deferred_readbacks || (image.flags & ImageFlagBits::Dirty) != ImageFlagBits::MaybeCpuDirty ||
+        False(image.flags & ImageFlagBits::GpuModified) || image.info.guest_size > 64_KB) {
+        return false;
+    }
+    std::scoped_lock lock{readback_mutex};
+    const auto it = published_copies.find(image.info.guest_address);
+    if (it == published_copies.end() || it->second.uid != image.image_uid ||
+        it->second.size != image.info.guest_size ||
+        !pending_readbacks.OnlyFrom(image.image_uid, image.info.guest_address, image.info.guest_size)) {
+        return false;
+    }
+    const auto hash = MaybeDirtyHash(image);
+    if (!hash || *hash != it->second.hash) {
+        return false;
+    }
+    ++readbacks_own;
+    return true;
+}
+
 void TextureCache::RefreshImage(Image& image) {
     if (False(image.flags & ImageFlagBits::Dirty) || image.info.guest_samples > 1) {
+        return;
+    }
+    if (OwnCopyInMemory(image)) {
+        image.flags &= ~ImageFlagBits::MaybeCpuDirty;
         return;
     }
     ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
@@ -1622,6 +2048,15 @@ vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
     }
 
     return it->second.Handle();
+}
+
+u64 TextureCache::SamplerEpoch() const noexcept {
+    // What GetSampler reads besides its arguments, as it reads it, and the evictions.
+    const auto& spartan = SpartanSettings::Get();
+    const volatile int32_t* power_up_menu = spartan.power_up_menu_global.load();
+    const bool in_power_up_menu = power_up_menu && *power_up_menu != 0;
+    return sampler_evictions.load(std::memory_order_relaxed) << 32 |
+           u64(u32(spartan.texture_quality.load())) << 1 | u64(in_power_up_menu);
 }
 
 void TextureCache::RegisterImage(ImageId image_id) {
@@ -1869,6 +2304,10 @@ void TextureCache::GarbageCollectImages() {
             return true;
         }
         auto& image = slot_images[image_id];
+        // Sets that hold it touch it only every SteadyTicks: it may be in use.
+        if (image.steady && gc_tick - image.lru_touched_tick < SteadyTicks) {
+            return false;
+        }
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                          ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
@@ -1963,6 +2402,7 @@ void TextureCache::GarbageCollectSamplers() {
         scheduler.DeferOperation([retired = std::move(sampler)] { (void)retired; });
         samplers.erase(hash);
         sampler_lru_cache.Free(lru_id);
+        sampler_evictions.fetch_add(1, std::memory_order_relaxed); // handles kept by callers are stale
         return false;
     };
 

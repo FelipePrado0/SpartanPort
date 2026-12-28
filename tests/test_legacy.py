@@ -133,100 +133,6 @@ class LegacyTest(unittest.TestCase):
         self.assertTrue((port / legacy.LEGACY_EXE).exists())
 
 
-class UpgradeFromFormerNameTest(unittest.TestCase):
-    """A player of the last release under the former name starts SpartanPort: the launcher settings
-    (then in AppData or ~/.config) land next to the game settings, and saves stay or are copied."""
-
-    def setUp(self):
-        import sys
-        sys.path.insert(0, str(ROOT / 'launcher'))
-        import spartanport_launcher_win as launcher
-        self.launcher = launcher
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        self.old_config = self.root / 'config' / f'{OLD}-launcher'
-        self.old_config.mkdir(parents=True)
-        (self.old_config / 'settings.json').write_text('{"game_dir": "E:/game"}', encoding='utf-8')
-        (self.old_config / 'game_icon.ico').write_bytes(b'icon')
-
-    def start(self, data, windows):
-        from unittest import mock
-        with mock.patch.multiple(self.launcher, DATA_DIR=data, CONFIG_DIR=data, CONFIG_FILE=data / 'settings.json',
-                                 LEGACY_CONFIG_FILE=self.old_config / 'settings.json', WINDOWS=windows,
-                                 FROZEN=False):
-            self.launcher.move_from_legacy_name()
-            return self.launcher.load_app_settings()
-
-    def test_the_old_settings_folder_name_is_the_former_one(self):
-        self.assertEqual(self.launcher.LEGACY_CONFIG_FILE.parent.name, f'{OLD}-launcher')
-
-    def test_windows_settings_move_and_saves_stay(self):
-        port = self.root / 'port'  # the data folder is the port folder; an update keeps it
-        (port / 'user' / 'savedata').mkdir(parents=True)
-        (port / 'user' / 'savedata' / 'slot0.bin').write_bytes(b'save')
-        (port / f'{OLD}.ini').write_text('engine_fps=60\n', encoding='utf-8')
-        settings = self.start(port, windows=True)
-        self.assertEqual(settings['game_dir'], 'E:/game')
-        self.assertEqual((port / 'game_icon.ico').read_bytes(), b'icon')
-        self.assertEqual((port / 'spartanport.ini').read_text(encoding='utf-8'), 'engine_fps=60\n')
-        self.assertEqual((port / 'user' / 'savedata' / 'slot0.bin').read_bytes(), b'save')
-        self.assertTrue((self.old_config / 'settings.json').is_file())
-
-    def test_linux_appimage_settings_and_saves_are_copied(self):
-        share = self.root / 'share'
-        old = share / OLD
-        (old / 'user' / 'savedata').mkdir(parents=True)
-        (old / 'user' / 'savedata' / 'slot0.bin').write_bytes(b'save')
-        (old / f'{OLD}.ini').write_text('engine_fps=60\n', encoding='utf-8')
-        new = share / 'spartanport'
-        new.mkdir()  # AppRun makes it
-        settings = self.start(new, windows=False)
-        self.assertEqual(settings['game_dir'], 'E:/game')
-        self.assertEqual((new / 'game_icon.ico').read_bytes(), b'icon')
-        self.assertEqual((new / 'user' / 'savedata' / 'slot0.bin').read_bytes(), b'save')
-        self.assertEqual((new / 'spartanport.ini').read_text(encoding='utf-8'), 'engine_fps=60\n')
-        self.assertTrue((old / 'user' / 'savedata' / 'slot0.bin').is_file())
-
-    def test_settings_already_in_the_old_data_folder_win(self):
-        """A build between the release and the rename kept settings.json in the data folder: it is
-        newer than the one in ~/.config."""
-        share = self.root / 'share'
-        (share / OLD).mkdir(parents=True)
-        (share / OLD / 'settings.json').write_text('{"game_dir": "/newer"}', encoding='utf-8')
-        new = share / 'spartanport'
-        new.mkdir()
-        self.assertEqual(self.start(new, windows=False)['game_dir'], '/newer')
-
-    def test_start_moves_before_reading_settings(self):
-        import sys
-        from unittest import mock
-        calls = []
-        with mock.patch.object(self.launcher, 'move_from_legacy_name', lambda: calls.append('move')), \
-                mock.patch.object(self.launcher, 'load_app_settings',
-                                  side_effect=lambda: calls.append('load') or sys.exit(0)), \
-                mock.patch.object(sys, 'argv', ['launcher']), self.assertRaises(SystemExit):
-            self.launcher.main()
-        self.assertEqual(calls, ['move', 'load'])
-
-
-class LauncherStartTest(unittest.TestCase):
-    def test_the_update_installer_does_not_migrate(self):
-        """--install-update runs from the unpacked download: migrating there marks the move as done
-        without the player's files, and the installed launcher then skips them."""
-        import sys
-        from unittest import mock
-        sys.path.insert(0, str(ROOT / 'launcher'))
-        import spartanport_launcher_win as launcher
-        with mock.patch.object(launcher, 'move_from_legacy_name') as move, \
-                mock.patch.object(launcher, 'install_update', return_value=0), \
-                mock.patch.object(launcher, 'WINDOWS', True), \
-                mock.patch.object(sys, 'argv', ['launcher', '--install-update', 'C:/game', '1']), \
-                self.assertRaises(SystemExit):
-            launcher.main()
-        move.assert_not_called()
-
-
 class CrossPlatformShortcutMarkerTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -412,22 +318,6 @@ class WindowsDesktopShortcutTest(unittest.TestCase):
         self.assertTrue(legacy.retarget_desktop_shortcut(space_port, desktop=space_desktop))
         self.assertTrue(old.is_file(), 'Old shortcut must be preserved non-destructively')
         self.assertTrue((space_desktop / 'SpartanPort.lnk').is_file())
-
-    def test_launcher_move_from_legacy_name_integration(self):
-        import sys
-        sys.path.insert(0, str(ROOT / 'launcher'))
-        import spartanport_launcher_win as launcher
-        from unittest import mock
-        old = self.desktop / f'{legacy.LEGACY_TITLE}.lnk'
-        self.create_shortcut(old, self.port / legacy.LEGACY_PLAY_EXE)
-        with mock.patch.multiple(launcher, PORT_DIR=self.port, DATA_DIR=self.port,
-                                 UPDATE_DIR=self.root / 'updates', WINDOWS=True, FROZEN=True):
-            with mock.patch.object(legacy, '_windows_desktop', return_value=self.desktop):
-                launcher.move_from_legacy_name()
-        # Custom Play shortcut is preserved, SpartanPort.lnk is not created
-        self.assertTrue(old.is_file())
-        self.assertFalse((self.desktop / 'SpartanPort.lnk').exists())
-        self.assertTrue((self.port / legacy.SHORTCUT_MARKER).is_file())
 
 
 if __name__ == '__main__':

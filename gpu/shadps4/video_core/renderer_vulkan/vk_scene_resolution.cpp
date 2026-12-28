@@ -13,6 +13,7 @@
 #include "video_core/host_shaders/hdr_video_comp.h"
 #include "video_core/host_shaders/hdr_target_copy_frag.h"
 #include "spartanport_hdr_targets.h"
+#include "spartanport_settings.h"
 #include "spartanport_toggles.h"
 #include <bit>
 #include <cmath>
@@ -471,6 +472,7 @@ SceneTargets::Entry& SceneTargets::Get(VideoCore::ImageId id, u32 level) {
     }
     auto& entry = entries[key];
     original.scene_proxy = true;
+    original.Unsteady();
     if (!entry) {
         entry = std::make_unique<Entry>();
         entry->source = id;
@@ -523,6 +525,17 @@ SceneTargets::Target SceneTargets::Attachment(VideoCore::ImageId id,
     auto attachment_info = info;
     attachment_info.is_storage = true; // include stencil in attachment views
     return {e.image, View(e, original, attachment_info), e.layout, e.image.image_ci.usage};
+}
+vk::Image SceneTargets::EditProxy(const VideoCore::Image& image) {
+    const auto it = image.scene_proxy ? entries.find(Key(image.image_uid, 0)) : entries.end();
+    if (it == entries.end() || it->second->hdr || !it->second->state.dirty) {
+        return {};
+    }
+    auto& e = *it->second;
+    Transition(e, image.aspect_mask, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eTransfer,
+               vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite);
+    e.state.ProxyWrite();
+    return e.image;
 }
 bool SceneTargets::ProxyCurrent(const VideoCore::Image& image, u32 level, u32 levels) const {
     if (copying || !image.scene_proxy || image.info.props.is_depth || levels != 1) {
@@ -578,7 +591,9 @@ bool SceneTargets::HdrEligible(const VideoCore::Image& image) const {
     const auto& i = image.info;
     if (!image.backing || i.props.is_depth || i.props.is_block || i.size.depth != 1 ||
         i.resources.layers != 1 || i.resources.levels != 1 || i.num_samples != 1 ||
-        image.backing->num_samples != 1 || i.size.width < 1280 || i.size.height < 720) {
+        image.backing->num_samples != 1 ||
+        ((i.size.width < 1280 || i.size.height < 720) &&
+         std::pair(int(i.size.width), int(i.size.height)) != SpartanSettings::PictureSize())) {
         return false;
     }
     if (image.scene_proxy && !IsHdr(image) &&
@@ -609,6 +624,7 @@ SceneTargets::Entry& SceneTargets::GetHdr(VideoCore::ImageId id) {
     auto& original = *lookup(id, 0);
     auto& entry = entries[Key(original.image_uid, 0)];
     original.scene_proxy = true;
+    original.Unsteady();
     if (!entry) {
         entry = std::make_unique<Entry>();
         entry->source = id;

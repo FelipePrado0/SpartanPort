@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <map>
+#include <unordered_set>
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "spartanport_depth_of_field.h"
 #include "spartanport_hdr_targets.h"
+#include "spartanport_renderer_state.h"
 #include "spartanport_settings.h"
 #include "spartanport_toggles.h"
 #include "spartanport_vertex_table.h"
@@ -25,6 +29,8 @@
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "spartanport_copy.h"
+#include "spartanport_arena.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "spartanport_stage_profile.h"
@@ -34,6 +40,8 @@
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "native_renderer.h"
+#include "spartanport_guest_memory.h"
 
 #include <vulkan/vulkan_format_traits.hpp>
 
@@ -60,6 +68,45 @@ static void StageLap(SpartanStageProfile::Section section) {
         stage_laps.Lap(section, __rdtsc());
     }
 }
+
+// The same sections for the unmarked native draws and for the emulated ones (DrawRecord, also a
+// native draw given back to it) apart: their work per draw compared in one run.
+static SpartanStageProfile::Totals stage_unmarked_profile;
+static SpartanStageProfile::Totals stage_emulated_profile;
+
+static void ChargeDraw(SpartanStageProfile::Totals& path,
+                       const std::array<uint64_t, SpartanStageProfile::Count>& before) {
+    for (u32 i = 0; i < SpartanStageProfile::Count; ++i) {
+        path.cycles[i] += stage_profile.cycles[i] - before[i];
+    }
+    ++path.draws;
+}
+
+// spartanport: the arena mirror's ring buffer (spartanport_arena.h), one for the process: ~24 passes
+// of ~4 MB.
+static constexpr u64 ArenaMirrorCapacity = 96ull << 20;
+static std::unique_ptr<VideoCore::Buffer> arena_mirror_buffer;
+static u64 arena_mirror_hits = 0, arena_mirror_misaligned = 0; // stage A; SPARTAN_FRAME_STATS
+
+// spartanport: SPARTAN_NATIVE_KEEP_PIPELINE=1 (off by default): a native material draw does not
+// bind its pipeline again when the draw before it in the same open pass left it bound.
+static bool KeepPipeline() {
+    static const bool on = [] {
+        const char* value = std::getenv("SPARTAN_NATIVE_KEEP_PIPELINE");
+        return value && *value == '1';
+    }();
+    return on;
+}
+// The pipeline binds its material draws recorded and skipped: added by stage B, printed and
+// reset by stage A (SPARTAN_FRAME_STATS).
+static std::atomic<u64> material_binds_recorded{0}, material_binds_skipped{0};
+/// Material draws that pushed their buffers only, and all their descriptors (SPARTAN_FRAME_STATS).
+static std::atomic<u64> material_pushes_short{0}, material_pushes_full{0};
+// The texture sets of materials (BindMaterial): reused across passes, within one, checked.
+static std::atomic<u64> texture_sets_steady{0}, texture_sets_in_pass{0}, texture_sets_checked{0};
+// The mesh range cache's hits and misses (ObtainMeshRange), counted and printed the same way.
+static std::atomic<u64> mesh_range_hits{0}, mesh_range_misses{0};
+
 
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
@@ -91,10 +138,13 @@ struct Rasterizer::Owned {
     std::unique_ptr<CameraMotion> camera_motion;
     std::unique_ptr<SceneTargets> scene_targets;
     bool scene_started = false;
+    VAddr read_scene_color = 0;
+    u32 display_skip_draws = 0;
+    u32 prepass_start_buffers = 0;
     std::unique_ptr<ObjectMotion> object_motion;
     bool in_display_pass = false;
-    SpartanMotionBlur::Rule motion_blur_rule;
-    std::unique_ptr<TemporalUpscaler> upscaler;
+    alignas(64) SpartanMotionBlur::Rule motion_blur_rule; ///< stage A's, between stage B's
+    alignas(64) std::unique_ptr<TemporalUpscaler> upscaler;
     bool fault_process_pending = false;
     bool pipe_synced = false;
     std::vector<PendingWrite> pending_writes;
@@ -191,6 +241,9 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       camera_motion{owned->camera_motion},
       scene_targets{owned->scene_targets},
       scene_started{owned->scene_started},
+      read_scene_color{owned->read_scene_color},
+      display_skip_draws{owned->display_skip_draws},
+      prepass_start_buffers{owned->prepass_start_buffers},
       object_motion{owned->object_motion},
       in_display_pass{owned->in_display_pass},
       motion_blur_rule{owned->motion_blur_rule},
@@ -228,6 +281,26 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
         constant_ring = std::make_unique<ConstantRing>(instance, scheduler);
         draw_pipe = std::make_unique<DrawPipe>(&RunDrawPacket, &FlushBlock, this);
     }
+    // spartanport: the arena mirror's ring (src/arena_hook.h, SPARTAN_ARENA_MIRROR=1): the pass
+    // submit copies the engine's frame arenas into it; native draws bind from it.
+    if (const char* mirror = std::getenv("SPARTAN_ARENA_MIRROR"); mirror && std::strcmp(mirror, "1") == 0 && !arena_mirror_buffer) {
+        arena_mirror_buffer = std::make_unique<VideoCore::Buffer>(instance, 0, ArenaMirrorCapacity,
+                                                                  VideoCore::MemoryType::Stream,
+                                                                  "spartanport arena mirror");
+        if (!arena_mirror_buffer->mapped_data.empty()) {
+            SpartanArena::flush = [](void* owner, uint64_t offset, uint64_t size) {
+                static_cast<VideoCore::Buffer*>(owner)->Flush(offset, size);
+            };
+            SpartanArena::flush_owner = arena_mirror_buffer.get();
+            SpartanArena::ring_capacity = ArenaMirrorCapacity;
+            SpartanArena::ring.store(arena_mirror_buffer->mapped_data.data(), std::memory_order_release);
+            std::printf("Arena mirror: %llu MB ring\n", (unsigned long long)(ArenaMirrorCapacity >> 20));
+        }
+    }
+    if (KeepPipeline()) {
+        std::printf("Native renderer: material draws keep the pipeline already bound "
+                    "(SPARTAN_NATIVE_KEEP_PIPELINE)\n");
+    }
     // spartanport: a block stream ended early is stitched right before its commands.
     scheduler.SetBreakHook(&OnStreamBreak, this);
     // spartanport: this thread joins the texture binding helper before it changes image state.
@@ -256,6 +329,9 @@ Rasterizer::Rasterizer(Rasterizer& owner, ResolverTag)
       camera_motion{owner.owned->camera_motion},
       scene_targets{owner.owned->scene_targets},
       scene_started{owner.owned->scene_started},
+      read_scene_color{owner.owned->read_scene_color},
+      display_skip_draws{owner.owned->display_skip_draws},
+      prepass_start_buffers{owner.owned->prepass_start_buffers},
       object_motion{owner.owned->object_motion},
       in_display_pass{owner.owned->in_display_pass},
       motion_blur_rule{owner.owned->motion_blur_rule},
@@ -277,6 +353,10 @@ Rasterizer::~Rasterizer() {
     // The draw recording thread uses this object's own members: it stops before they go.
     if (owned) {
         owned->draw_pipe.reset();
+        // The arena mirror's ring goes with the device, not at static teardown, and only once no
+        // pass submit is still copying into it.
+        SpartanArena::Release();
+        arena_mirror_buffer.reset();
     }
 }
 
@@ -472,6 +552,9 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     } else {
         db_desc.first = {};
     }
+    if (upscaler->Enabled()) {
+        upscaler->FillSceneEdge(db_desc.first);
+    }
     // spartanport: the G-buffer pass (5+ color targets) holds the scene depth, and its constants the
     // main camera (shadow passes bind the same layout with the light's camera).
     gbuffer_draw = camera_motion->Enabled() && std::popcount(key.mrt_mask) >= 5 && db_desc.first;
@@ -497,7 +580,7 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
                 std::printf("Camera motion: depth-only draw %u: depth %ux%u indices %u mrt %x\n",
                             logged, depth_w, depth_h, u32(regs.num_indices), u32(key.mrt_mask));
             }
-            if (no_color && depth_w >= 1280 && depth_h >= 720 && depth_w * 10 > depth_h * 13) {
+            if (no_color && CameraVp::SceneSized(depth_w, depth_h, SpartanSettings::PictureSize())) {
                 const auto& vp = regs.viewports[0];
                 const auto& vp_ctl = regs.viewport_control;
                 static u32 depth_range_logs = 0;
@@ -532,7 +615,13 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
         if (camera_motion->Enabled() && !color_bound && db_desc.first &&
             regs.depth_control.depth_write_enable) {
             const auto& depth = texture_cache.GetImage(db_desc.first);
-            if (depth.info.size.width > depth.info.size.height) {
+            if (depth.info.size.width > depth.info.size.height ||
+                CameraVp::SceneSized(depth.info.size.width, depth.info.size.height,
+                                     SpartanSettings::PictureSize())) { // a portrait picture
+                if (upscaler->StartsAtPrepass() && !upscaler->SceneOpen()) {
+                    StartFrame({});
+                    prepass_start_buffers = 0;
+                }
                 prepass_depth = db_desc.first;
                 // the material pass draws with this depth (FSR 3.1 native HUD's texture detail)
                 scene_depth_address = regs.depth_buffer.DepthAddress();
@@ -627,8 +716,8 @@ void Rasterizer::EliminateFastClear() {
 // DrawPacket, u16 block indices, u32 block words (RegDirty::BlockWords each), then per stage a
 // PacketStage with its user data and flattened user data, then (verification) the full file.
 namespace {
-enum class PacketKind : u32 { Draw, Task, Dispatch, Special, Indirect, IndirectDispatch };
-static std::array<u64, 8> block_cuts{}; ///< DIAG
+enum class PacketKind : u32 { Draw, Task, Dispatch, Special, Indirect, IndirectDispatch, Native };
+static std::array<u64, 9> block_cuts{}; ///< DIAG
 struct TaskPacket {
     PacketKind kind;
     u32 size;
@@ -648,6 +737,8 @@ struct DrawPacket {
     AmdGpu::CbDbExtent db_extent;
     u64 ring_end; ///< constant ring position after this packet's copies
     u8 sharps_final; ///< Rasterizer::VertexTableSettled held when the packet was built
+    const char* where; ///< an emulated draw: why it is (Rasterizer::post_where, post_why)
+    const char* why;
 };
 struct PacketStage {
     const Shader::Info* info;
@@ -676,7 +767,8 @@ bool Rasterizer::DrawPipeWanted() {
     }
     // Stage B spins while draws flow. Measured ahead with 16 threads (+19%) and with 4 cores /
     // 8 threads (taskset, Steam Deck-like: +18%).
-    return SpartanThreads::Available() >= 8;
+    // The native renderer draws on stage B only: with it, on for every processor.
+    return SpartanRenderer::Wanted() || SpartanThreads::Available() >= 8;
 }
 
 bool Rasterizer::UseDrawPipe() const {
@@ -713,6 +805,14 @@ void Rasterizer::DrainDrawPipe(u32 reason, u32 line, const char* function) {
     if (const u64 waited = draw_pipe->drain_cycles - before) {
         drain_sites[function][line] += waited;
     }
+}
+
+bool Rasterizer::DeferFrameWait(u64 tick) {
+    if (!DrawPipe::OnStageB() && !(UseDrawPipe() && OnStageA() && draw_pipe->Idle())) {
+        return false;
+    }
+    frame_wait_tick = tick;
+    return true;
 }
 
 bool Rasterizer::IsGpuSideThread() const {
@@ -819,7 +919,8 @@ static bool DisableDepthOfField(void* constants) {
 }
 
 void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDraw* prepared,
-                           boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out) {
+                           boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out,
+                           bool large, RingMiss* misses) {
     const PreparedStage* prepared_stage = nullptr;
     if (prepared && !SpartanToggle::Disabled(SpartanToggle::PreparedResources)) {
         for (u32 i = 0; i < prepared->num_stages; ++i) {
@@ -833,15 +934,44 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
     }
     const u64 alignment = std::max<u64>(instance.StorageMinAlignment(),
                                         instance.UniformMinAlignment());
+    const auto miss = [misses](u32 index, const char* why, VAddr address, u64 size, bool null_sharp = false) {
+        if (misses && index < Shader::NUM_BUFFERS) {
+            misses[index] = {why, address, size, null_sharp};
+        }
+    };
+    // Draws of one memory epoch that bind the same buffer (most of the bytes repeat) share one
+    // copy; an epoch's bytes cannot change, so nothing is read again.
+    struct SharedCopy {
+        VAddr address;
+        u64 size, epoch, readbacks, end;
+        u32 offset;
+    };
+    static std::array<SharedCopy, 256> shared{}; // stage A only
     const auto copy = [&](u32 index, const void* source, VAddr address, u64 size) {
+        SharedCopy* reuse = nullptr;
+        if (!source && !SpartanDepthOfField::IsComposite(stage.pgm_hash, index, size)) {
+            reuse = &shared[(address >> 4 ^ size) * 0x9e3779b97f4a7c15ull >> 56];
+            if (reuse->address == address && reuse->size == size &&
+                reuse->epoch == liverpool->memory_epoch &&
+                reuse->readbacks == texture_cache.ReadbackGeneration() &&
+                constant_ring->Position() - reuse->end < ConstantRing::Capacity / 32) {
+                out.push_back({index, static_cast<u32>(size), reuse->offset, address});
+                return;
+            }
+        }
         const auto offset = constant_ring->Allocate(size, alignment);
         if (!offset) {
+            miss(index, "ring full", address, size);
             return;
         }
         u8* dst = constant_ring->Data(*offset);
         if (source) {
             std::memcpy(dst, source, size);
         } else {
+            if (SpartanStats::enabled) {
+                texture_cache.NoteReadbackTouch(address, size, "constant buffer copied into the ring",
+                                                "CollectRingBindings");
+            }
             // spartanport: the backing view does not fault on pages a pending image readback
             // protects, so wait here as the fault did. Stage B is drained first: the wait can
             // flush the command buffer it records into. Stage B can also publish a readback (and
@@ -866,10 +996,15 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
             DisableDepthOfField(dst);
         }
         constant_ring->Flush(*offset, size);
+        if (reuse) {
+            *reuse = {address, size, liverpool->memory_epoch, texture_cache.ReadbackGeneration(),
+                      constant_ring->Position(), static_cast<u32>(*offset)};
+        }
         out.push_back({index, static_cast<u32>(size), *offset, address});
     };
     for (u32 index = 0; index < stage.buffers.size(); ++index) {
         const auto& desc = stage.buffers[index];
+        miss(index, nullptr, 0, 0);
         if (desc.IsSpecial()) {
             if (desc.buffer_type == Shader::BufferType::Flatbuf &&
                 !stage.flattened_ud_buf.empty()) {
@@ -882,34 +1017,82 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
                                            : desc.GetSharp(stage);
         const VAddr address = vsharp.base_address;
         if (address == 0 || vsharp.GetSize() == 0) {
+            miss(index, "null V#", address, vsharp.GetSize(), true);
             continue;
         }
         const u64 size = memory->ClampRangeSize(address, vsharp.GetSize());
         if (desc.is_written) {
             NotePendingGpuWrite(address, size);
+            miss(index, "written by the shader", address, size);
             continue;
         }
         // The stream path of BufferCache::ObtainBuffer, taken here: small, read-only, not
-        // written by the GPU (now or by work still queued for the recording thread).
-        if (size == 0 || size > VideoCore::BufferCache::STREAM_THRESHOLD ||
-            buffer_cache.IsRegionGpuModified(address, size) || PendingWriteOverlaps(address, size)) {
+        // written by the GPU (now or by work still queued for the recording thread). `large`:
+        // up to 1 MiB, the bytes the CPU left there for this draw.
+        const char* why = size == 0 ? "unmapped"
+                          : size > (large ? 1_MB : VideoCore::BufferCache::STREAM_THRESHOLD) ? "large"
+                          : buffer_cache.IsRegionGpuModified(address, size) ? "written by the GPU"
+                          : PendingWriteOverlaps(address, size) ? "a GPU write queued for stage B"
+                                                                : nullptr;
+        if (why) {
+            miss(index, why, address, size);
             continue;
         }
         copy(index, nullptr, address, size);
     }
 }
 
-void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_prepared,
+namespace {
+// NativeMesh::kind, over SPARTAN_NATIVE_MATERIAL: a draw outside the engine's mesh calls
+// (SPARTAN_NATIVE_FULLSCREEN, SPARTAN_NATIVE_INDEXED): DrawRecord's order of targets and upscaler
+// hooks, no pass continuation, optional depth target.
+constexpr u32 NativeUnmarkedBit = 0x400;
+// Over NativeUnmarkedBit: a non-indexed draw (cmd.draw, no index buffer).
+constexpr u32 NativeNoIndexBit = 0x800;
+// NativeMesh::kind: a checked draw, which the emulation draws again right after (SPARTAN_NATIVE_VERIFY).
+constexpr u32 NativeVerifyBit = 0x100;
+
+// An engine material whose buffers the CPU wrote but that are too large for the ring's stream
+// threshold (its bones) is copied into the ring on stage A, as they are at the draw, and drawn
+// natively. SPARTAN_NATIVE_BONES=0 turns it off: such a material stays emulated.
+bool NativeBones() {
+    static const bool on = [] {
+        const char* v = std::getenv("SPARTAN_NATIVE_BONES");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
+// An engine material after this frame's upscale draws natively, as an unmarked draw does.
+// SPARTAN_NATIVE_AFTER_UPSCALE=0: it stays emulated.
+bool NativeAfterUpscale() {
+    static const bool on = [] {
+        const char* v = std::getenv("SPARTAN_NATIVE_AFTER_UPSCALE");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
+bool FirstSeen(u64 key);
+} // namespace
+
+bool Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_prepared,
                           bool is_indexed, u32 index_offset, const AmdGpu::ComputeProgram* cs,
-                          const IndirectDraw* indirect) {
+                          const IndirectDraw* indirect, const NativeMesh* native) {
     const bool profile_a = SpartanStageProfile::Enabled();
     if (profile_a) {
-        stage_a_laps.Start(__rdtsc());
+        // A native draw comes from Draw, whose lap is running: its work there is charged, not dropped.
+        if (native) {
+            stage_a_laps.Lap(SpartanStageProfile::ANative, __rdtsc());
+        } else {
+            stage_a_laps.Start(__rdtsc());
+        }
     }
     auto& dirty = liverpool->pipe_dirty;
     if (!pipe_synced) {
         // Stage B has not run yet: its register copy starts as this one.
         pipe_regs = liverpool->regs;
+        pipe_regs_written.Mark(0, AmdGpu::Regs::NumRegs);
         dirty.Clear();
         pipe_synced = true;
     }
@@ -917,12 +1100,17 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     u32 num_blocks = 0;
     // spartanport: sparse word iteration also works on libc++ without private bitset APIs.
     dirty.ForEach([&](u32 block) { blocks[num_blocks++] = static_cast<u16>(block); });
-    const auto stages =
-        pipeline ? pipeline->GetStages() : std::span<const Shader::Info* const>{};
+    const bool material = native && (native->kind & 0xff) == SPARTAN_NATIVE_MATERIAL;
+    const auto stages = pipeline && (!native || material) ? pipeline->GetStages()
+                                                          : std::span<const Shader::Info* const>{};
     // Constants: copied here into the ring, the recording thread only binds them.
     thread_local std::array<boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>,
                             Shader::MaxStageTypes>
         rings;
+    // An engine material (not an unmarked draw): why each buffer stayed out of the ring.
+    const bool engine_material = material && !(native->kind & NativeUnmarkedBit);
+    const bool bones = engine_material && NativeBones();
+    thread_local std::array<std::array<RingMiss, Shader::NUM_BUFFERS>, Shader::MaxStageTypes> ring_misses;
     u32 num_stages = 0;
     u32 size = sizeof(DrawPacket) + AlignPacket(num_blocks * sizeof(u16)) +
                num_blocks * AmdGpu::RegDirty::BlockWords * sizeof(u32);
@@ -931,7 +1119,11 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
             auto& ring = rings[num_stages];
             ring.clear();
             if (constant_ring && !SpartanToggle::Disabled(SpartanToggle::ConstantRing)) {
-                CollectRingBindings(*stage, used_prepared, ring);
+                CollectRingBindings(*stage, used_prepared, ring, bones, // sets every buffer's miss
+                                    engine_material ? ring_misses[num_stages].data() : nullptr);
+            } else if (engine_material) {
+                std::fill_n(ring_misses[num_stages].begin(), stage->buffers.size(),
+                            RingMiss{"constant ring off", 0, 0, false});
             }
             ++num_stages;
             size += sizeof(PacketStage) +
@@ -943,11 +1135,61 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     if (profile_a) {
         stage_a_laps.Lap(SpartanStageProfile::ARing, __rdtsc());
     }
+    // An unmarked draw binds what is not in the ring from the buffer cache, as the emulation does.
+    // An engine material stays emulated: bound on stage B, a buffer not copied here (large,
+    // written by the GPU, a write pending) would be read later than the draw. A null V# has no
+    // bytes to be late: BindMaterial binds a null descriptor, as BindBuffers does.
+    // A CPU-written one is copied here, as large as 1 MiB (SPARTAN_NATIVE_BONES=0: not)
+    // (CollectRingBindings); any other reason keeps the draw emulated.
+    const char* where = std::exchange(post_where, nullptr);
+    const char* why = std::exchange(post_why, nullptr);
+    if (engine_material) {
+        u32 index = 0;
+        for (const auto* stage : stages) {
+            if (!stage) {
+                continue;
+            }
+            const auto& misses = ring_misses[index];
+            const auto& ring = rings[index++];
+            for (u32 b = 0; b < stage->buffers.size() && native; ++b) {
+                if (stage->buffers[b].IsSpecial() ||
+                    std::ranges::any_of(ring, [b](const RingBinding& r) { return r.index == b; })) {
+                    continue;
+                }
+                const RingMiss& miss = misses[b];
+                if (miss.null_sharp) {
+                    continue;
+                }
+                native = nullptr; // the emulation binds it from the buffer cache
+                where = "engine material";
+                why = "buffer not in the constant ring";
+                // Once per shader, buffer and reason: what kept it out, its size, and who wrote it
+                // last (the buffer cache's page state: GPU-modified, or modified by the CPU since
+                // its last upload).
+                if (FirstSeen(((stage->pgm_hash ^ u64(b) << 56) * 0x9e3779b97f4a7c15ull ^
+                               reinterpret_cast<uintptr_t>(miss.why)) | 1)) {
+                    const bool mapped = miss.address != 0 && miss.size != 0;
+                    std::printf("Native renderer: an engine material stays emulated: shader %016llx "
+                                "buffer %u %#llx, %llu bytes: %s (GPU-modified %s, CPU-modified %s, "
+                                "GPU write queued %s)%s\n",
+                                (unsigned long long)stage->pgm_hash, b, (unsigned long long)miss.address,
+                                (unsigned long long)miss.size, miss.why ? miss.why : "unknown",
+                                mapped && buffer_cache.IsRegionGpuModified(miss.address, miss.size) ? "yes" : "no",
+                                mapped && buffer_cache.IsRegionCpuModified(miss.address, miss.size) ? "yes" : "no",
+                                mapped && PendingWriteOverlaps(miss.address, miss.size) ? "yes" : "no",
+                                bones ? "" : "; SPARTAN_NATIVE_BONES=0 keeps it emulated");
+                }
+            }
+        }
+    }
     if (cs) {
         size += AlignPacket(sizeof(AmdGpu::ComputeProgram));
     }
     if (indirect) {
         size += AlignPacket(sizeof(IndirectDraw));
+    }
+    if (native) {
+        size += AlignPacket(sizeof(NativeMesh));
     }
     const u32 interval = VerifyInterval();
     const bool verify = interval && (draw_pipe->packets % interval) == 0;
@@ -960,6 +1202,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     auto& packet = *reinterpret_cast<DrawPacket*>(out);
     packet.kind = cs         ? (indirect ? PacketKind::IndirectDispatch : PacketKind::Dispatch)
                   : indirect ? PacketKind::Indirect
+                  : native   ? PacketKind::Native
                   : pipeline ? PacketKind::Draw
                              : PacketKind::Special;
     packet.pipeline = pipeline;
@@ -973,6 +1216,8 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     packet.cb_extent = liverpool->last_cb_extent;
     packet.db_extent = liverpool->last_db_extent;
     packet.ring_end = constant_ring ? constant_ring->Position() : 0;
+    packet.where = where;
+    packet.why = why;
     // Bit set: on (off by default, as the TAA techniques).
     packet.sharps_final = packet.kind == PacketKind::Draw && used_prepared &&
                           SpartanToggle::Disabled(SpartanToggle::SharpsCheckedOnce) &&
@@ -1017,6 +1262,11 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
         std::memcpy(out, indirect, sizeof(IndirectDraw));
         out += AlignPacket(sizeof(IndirectDraw));
     }
+    if (native) {
+        static_assert(offsetof(NativeMesh, inputs) + sizeof(NativeMesh::inputs) == sizeof(NativeMesh));
+        std::memcpy(out, native, offsetof(NativeMesh, inputs) + native->num_inputs * sizeof(AmdGpu::Buffer));
+        out += AlignPacket(sizeof(NativeMesh));
+    }
     if (verify) {
         std::memcpy(out, &liverpool->regs, sizeof(AmdGpu::Regs));
         out += sizeof(AmdGpu::Regs);
@@ -1028,13 +1278,17 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
         ++stage_a_profile.draws;
     }
     PrintPipeStats();
+    return native != nullptr;
 }
 
 void Rasterizer::RetireSubmission() {
     if (!draw_pipe || !OnStageA()) {
         return;
     }
-    while (!pipe_keepalive.empty() && draw_pipe->Reached(pipe_keepalive.front().first)) {
+    // A few at a time: each hand-over takes a lock the idle-priority workers share.
+    constexpr size_t KeptBatch = 32;
+    while (pipe_keepalive.size() > KeptBatch && draw_pipe->Reached(pipe_keepalive.front().first)) {
+        draw_prep->Discard(std::move(pipe_keepalive.front().second));
         pipe_keepalive.pop_front();
     }
     if (!draw_pipe->Idle()) {
@@ -1056,6 +1310,59 @@ bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32 size, u64 to
     return true;
 }
 
+void Rasterizer::QueueFlip(std::function<void()> flip) {
+    u64 id;
+    {
+        std::scoped_lock lock{flips_mutex};
+        id = ++last_flip;
+        flips.push_back({id, liverpool->frames_done, std::move(flip)});
+        ++num_flips;
+    }
+    liverpool->SendOrderedCommand([this, id] {
+        RunInOrder([](Rasterizer& self,
+                      const u8* data) { self.RunFlips(*reinterpret_cast<const u64*>(data)); },
+                   &id, sizeof(id));
+    });
+}
+
+void Rasterizer::RunFlips(u64 id) {
+    while (true) {
+        std::function<void()> run;
+        {
+            std::scoped_lock lock{flips_mutex};
+            if (flips.empty() || (flips.front().id > id &&
+                                  flips.front().frame > liverpool->frames_closed.load(std::memory_order_acquire))) {
+                return;
+            }
+            run = std::move(flips.front().run);
+            flips.pop_front();
+            --num_flips;
+        }
+        run();
+    }
+}
+
+// The registers UpdateDynamicState reads, word by word: `viewport`, UpdateViewportScissorState's, and
+// `rest`, the other functions'. Without primitive_type, which DynamicInputs compares itself. A
+// register the Update*State functions start to read has to be added here (SPARTAN_PIPE_VERIFY
+// reports one left out).
+struct DynamicStateWords {
+    AmdGpu::RegWrites viewport, rest;
+    explicit DynamicStateWords(const AmdGpu::Regs& regs) {
+        const auto mark = [&](AmdGpu::RegWrites& words, const auto&... fields) {
+            (words.MarkField(regs, fields), ...);
+        };
+        mark(viewport, regs.screen_scissor, regs.window_offset, regs.window_scissor, regs.generic_scissor,
+             regs.viewport_scissors, regs.viewport_depths, regs.viewports, regs.viewport_control,
+             regs.mode_control, regs.clipper_control, regs.polygon_control);
+        mark(rest, regs.mode_control, regs.clipper_control, regs.polygon_control, regs.depth_render_control, regs.depth_render_override, regs.depth_bounds_min,
+             regs.depth_bounds_max, regs.depth_buffer, regs.depth_control, regs.stencil_control,
+             regs.stencil_ref_front, regs.stencil_ref_back, regs.poly_offset);
+        mark(rest, regs.primitive_restart_index, regs.enable_primitive_restart, regs.line_control,
+             regs.blend_constants);
+    }
+};
+
 const u8* Rasterizer::ParsePacket(Rasterizer& target, const u8* data) {
     const auto& packet = *reinterpret_cast<const DrawPacket*>(data);
     const u8* in = data + sizeof(DrawPacket);
@@ -1063,11 +1370,24 @@ const u8* Rasterizer::ParsePacket(Rasterizer& target, const u8* data) {
     in += AlignPacket(packet.num_blocks * sizeof(u16));
     auto& regs = target.pipe_regs;
     if (packet.regs_reset) {
-        regs.SetDefaults();
+        if (target.owned) {
+            AmdGpu::SetDefaults(regs, target.pipe_regs_written);
+        } else {
+            regs.SetDefaults();
+        }
+        target.dynamic_regs_changed = target.viewport_regs_changed = true;
     }
+    static const DynamicStateWords dynamic{regs};
     for (u32 i = 0; i < packet.num_blocks; ++i) {
-        std::memcpy(regs.reg_array.data() + blocks[i] * AmdGpu::RegDirty::BlockWords, in,
-                    AmdGpu::RegDirty::BlockWords * sizeof(u32));
+        target.pipe_regs_written.bits[blocks[i] / 64] |= u64{1} << (blocks[i] % 64);
+        u32* const now = regs.reg_array.data() + blocks[i] * AmdGpu::RegDirty::BlockWords;
+        const u32 viewport = dynamic.viewport.words[blocks[i]], rest = dynamic.rest.words[blocks[i]];
+        if ((viewport && !target.viewport_regs_changed) || (rest && !target.dynamic_regs_changed)) {
+            const u32 changed = AmdGpu::ChangedWords(now, reinterpret_cast<const u32*>(in));
+            target.viewport_regs_changed |= (changed & viewport) != 0;
+            target.dynamic_regs_changed |= (changed & rest) != 0;
+        }
+        std::memcpy(now, in, AmdGpu::RegDirty::BlockWords * sizeof(u32));
         in += AmdGpu::RegDirty::BlockWords * sizeof(u32);
     }
     ASSERT(packet.num_stages <= Shader::Info::MaxUdSnapshots);
@@ -1128,6 +1448,8 @@ void Rasterizer::ResolveBlock(Rasterizer& r, std::span<const std::pair<const u8*
         ParsePacket(r, data);
         stage_regs = &r.pipe_regs;
         r.sharps_final = packet.sharps_final;
+        r.record_where = packet.where;
+        r.record_why = packet.why;
         // A direct recording may end the stream early (Scheduler::BreakStream): the rest of the
         // block is then recorded directly, still in order.
         r.DrawRecord(static_cast<const GraphicsPipeline*>(packet.pipeline), packet.prepared,
@@ -1140,6 +1462,11 @@ void Rasterizer::ResolveBlock(Rasterizer& r, std::span<const std::pair<const u8*
         r.runtime.EndBlock();
     }
     // Else ended early by a direct recording: OnStreamBreak stitched and spliced it then.
+    // Guest copies this block queued (SmallGuestCopy: uploads under 1 MiB, texture chunks) sit
+    // in this thread's batch, which submission does not wait for (SpartanCopy::WaitAsync runs
+    // only the submitting thread's): hand them to the copy threads, or the GPU reads the staging
+    // before the guest bytes are in it (textures left wrong for good at scene load, 2026-11-25).
+    SpartanCopy::FlushBatch();
     Shader::Info::num_ud_snapshots = 0;
     r.num_ring_stages = 0;
     stage_regs = nullptr;
@@ -1237,6 +1564,8 @@ void Rasterizer::FlushBlock(void* context) {
         self.constant_ring->Stamp(ring_end);
     }
     self.block_packets.clear();
+    // The blocks recorded in between: a native run of this thread does not continue past them.
+    self.native_run = false;
     self.scheduler.KickRecording();
 }
 
@@ -1250,7 +1579,11 @@ bool Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     // register copy before the packet changes it, and is dropped while the bit is off (its
     // copy would go stale).
     const bool blocks_on = SpartanToggle::Disabled(SpartanToggle::ParallelBlocks);
-    if (blocks_on && !self.resolver) {
+    // Not on a task: the first draw's PostDraw fills this copy whole (pipe_synced) without
+    // marking blocks dirty, and tasks come before it at boot. Resolvers copied before kept zeros
+    // in registers the game never writes (viewport depth range, some shader resources).
+    if (blocks_on && !self.resolver &&
+        *reinterpret_cast<const PacketKind*>(data) != PacketKind::Task) {
         self.resolver = std::make_unique<Rasterizer>(self, ResolverTag{});
         self.resolver->pipe_regs = self.pipe_regs;
         static const u32 count = [] {
@@ -1268,6 +1601,13 @@ bool Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
         self.buffer_cache.obtain_lock = nullptr;
     }
     const auto kind = *reinterpret_cast<const PacketKind*>(data);
+    if (self.num_flips.load(std::memory_order_relaxed) && self.block_packets.empty() &&
+        self.block_group.empty()) {
+        self.RunFlips(0);
+    }
+    if (self.frame_wait_tick && kind != PacketKind::Task) {
+        self.scheduler.Wait(std::exchange(self.frame_wait_tick, 0));
+    }
     if (blocks_on && kind == PacketKind::Draw && self.scheduler.IsRecordingDeferred()) {
         // The resolvers apply its registers when they record or pass the packet.
         ParsePacket(self, data);
@@ -1303,8 +1643,9 @@ bool Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     }
     if (!self.block_packets.empty() || !self.block_group.empty()) {
         // What ends blocks (frame stats): the packet kinds, then draws kept out of blocks.
-        ++block_cuts[kind == PacketKind::Draw ? (self.scheduler.IsRecordingDeferred() ? 6 : 7)
-                                              : u32(kind)];
+        ++block_cuts[kind == PacketKind::Draw     ? (self.scheduler.IsRecordingDeferred() ? 6 : 7)
+                     : kind == PacketKind::Native ? 8
+                                                  : u32(kind)];
         FlushBlock(&self);
         StageLap(SpartanStageProfile::Record);
     }
@@ -1338,6 +1679,11 @@ bool Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     if (packet.kind == PacketKind::Indirect || packet.kind == PacketKind::IndirectDispatch) {
         indirect = reinterpret_cast<const IndirectDraw*>(in);
         in += AlignPacket(sizeof(IndirectDraw));
+    }
+    const NativeMesh* native_mesh = nullptr;
+    if (packet.kind == PacketKind::Native) {
+        native_mesh = reinterpret_cast<const NativeMesh*>(in);
+        in += AlignPacket(sizeof(NativeMesh));
     }
     if (packet.verify) {
         // The resource tables the GPU thread walked must read the same now: else a write
@@ -1399,6 +1745,14 @@ bool Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     ASSERT(static_cast<u32>(in - data) == size);
     stage_regs = &regs;
     StageLap(SpartanStageProfile::Packet);
+    self.native_continues = std::exchange(self.native_run, false);
+    if (self.depth_verify) {
+        if (self.depth_verify_armed) {
+            self.DepthVerifyFinish();
+        } else {
+            self.depth_verify_armed = true;
+        }
+    }
     if (packet.kind == PacketKind::Special) {
         // A draw FilterDraw handles (fast clear elimination, resolve, depth copy, skip).
         FrameCapture::Poll();
@@ -1421,13 +1775,41 @@ bool Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
                                 packet.is_indexed, *indirect);
         StageLap(SpartanStageProfile::Record);
         stage_profile.draws += profile;
+    } else if (packet.kind == PacketKind::Native) {
+        std::array<uint64_t, SpartanStageProfile::Count> before{};
+        if (profile) {
+            StageLap(SpartanStageProfile::Packet);
+            before = stage_profile.cycles;
+            self.draw_recorded = false;
+        }
+        self.DrawNativeMesh(static_cast<const GraphicsPipeline*>(packet.pipeline),
+                            packet.index_offset, *native_mesh, packet.prepared);
+        // Hands full chunks to the Vulkan recording thread as DrawRecord does: without it a run
+        // of native draws reached that thread only at the next emulated draw or fence, and the
+        // fences and submissions waited for the whole backlog (stage A "host copies" 0.5 -> 3.6 %).
+        self.scheduler.KickRecording();
+        StageLap(SpartanStageProfile::Record);
+        stage_profile.draws += profile;
+        if (profile && (self.draw_recorded || (native_mesh->kind & NativeUnmarkedBit))) {
+            ChargeDraw(self.draw_recorded ? stage_emulated_profile : stage_unmarked_profile, before);
+        }
     } else {
+        std::array<uint64_t, SpartanStageProfile::Count> before{};
+        if (profile) {
+            StageLap(SpartanStageProfile::Packet);
+            before = stage_profile.cycles;
+        }
         self.sharps_final = packet.sharps_final;
+        self.record_where = packet.where;
+        self.record_why = packet.why;
         self.DrawRecord(static_cast<const GraphicsPipeline*>(packet.pipeline), packet.prepared,
                         packet.is_indexed, packet.index_offset);
         self.sharps_final = false;
         StageLap(SpartanStageProfile::Record);
         stage_profile.draws += profile;
+        if (profile) {
+            ChargeDraw(stage_emulated_profile, before);
+        }
     }
     Shader::Info::num_ud_snapshots = 0;
     self.num_ring_stages = 0;
@@ -1444,7 +1826,7 @@ void Rasterizer::PrintPipeStats() {
         return;
     }
     static auto window = std::chrono::steady_clock::now();
-    static u64 last_packets = 0, last_drains = 0, last_drain_cycles = 0, last_busy = 0;
+    static u64 last_packets = 0, last_drains = 0, last_drain_cycles = 0, last_idle = 0;
     static u64 last_tsc = __rdtsc();
     const auto now = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(now - window).count();
@@ -1453,13 +1835,13 @@ void Rasterizer::PrintPipeStats() {
     }
     const u64 tsc = __rdtsc();
     const double cycles = double(tsc - last_tsc);
-    const u64 busy = draw_pipe->busy_cycles.load(std::memory_order_relaxed);
+    const u64 idle = draw_pipe->idle_cycles.load(std::memory_order_relaxed);
     std::printf("Draw pipe: %.0f draws/s pipelined, %.0f drains/s that waited, stage A waited "
                 "%.1f%%, stage B busy %.1f%%\n",
                 (draw_pipe->packets - last_packets) / seconds,
                 (draw_pipe->drains - last_drains) / seconds,
                 100.0 * (draw_pipe->drain_cycles - last_drain_cycles) / cycles,
-                100.0 * (busy - last_busy) / cycles);
+                std::max(0.0, 100.0 - 100.0 * (idle - last_idle) / cycles)); // a wait may span windows
     std::printf("  drains by reason/s:");
     for (u32 r = 0; r < DrawPipe::NumReasons; ++r) {
         if (const u64 n = draw_pipe->drains_by_reason[r]) {
@@ -1486,12 +1868,12 @@ void Rasterizer::PrintPipeStats() {
                     (breaks - last_breaks) / seconds, (blocks_parallel - last_parallel) / seconds,
                     (blocks_serial - last_serial) / seconds,
                     blocks ? double(block_draws - last_draws) / blocks : 0.0);
-        static std::array<u64, 8> last_cuts{};
+        static std::array<u64, 9> last_cuts{};
         static constexpr const char* cut_names[] = {"-", "task", "dispatch", "special", "indirect",
                                                     "indirect dispatch", "kept-out draw",
-                                                    "direct-mode draw"};
+                                                    "direct-mode draw", "native draw"};
         std::printf("; cuts/s:");
-        for (u32 i = 1; i < 8; ++i) {
+        for (u32 i = 1; i < 9; ++i) {
             std::printf(" %s %.0f", cut_names[i], (block_cuts[i] - last_cuts[i]) / seconds);
         }
         last_cuts = block_cuts;
@@ -1529,6 +1911,43 @@ void Rasterizer::PrintPipeStats() {
         last_a = stage_a_profile;
         std::printf("%s\n",
                     SpartanStageProfile::Format(delta_a, cycles, seconds, "Stage A profile:").c_str());
+        // Shares are of the whole window, microseconds per draw of that path's draws.
+        const auto print_path = [&](const SpartanStageProfile::Totals& now, SpartanStageProfile::Totals& last,
+                                    const char* label) {
+            SpartanStageProfile::Totals delta_path;
+            for (u32 i = 0; i < SpartanStageProfile::Count; ++i) {
+                delta_path.cycles[i] = now.cycles[i] - last.cycles[i];
+            }
+            delta_path.draws = now.draws - last.draws;
+            last = now;
+            std::printf("%s\n", SpartanStageProfile::Format(delta_path, cycles, seconds, label).c_str());
+        };
+        static SpartanStageProfile::Totals last_unmarked, last_emulated;
+        print_path(stage_unmarked_profile, last_unmarked, "Stage B profile, unmarked native draws:");
+        print_path(stage_emulated_profile, last_emulated, "Stage B profile, emulated draws:");
+    }
+    if (arena_mirror_buffer && SpartanArena::table.load(std::memory_order_relaxed)) {
+        std::printf("Arena mirror: %.0f native bindings/s from the mirror, %.0f/s misaligned\n",
+                    arena_mirror_hits / seconds, arena_mirror_misaligned / seconds);
+        arena_mirror_hits = arena_mirror_misaligned = 0;
+    }
+    if (KeepPipeline()) {
+        std::printf("Material pipeline binds: %.0f/s recorded, %.0f/s skipped\n",
+                    material_binds_recorded.exchange(0, std::memory_order_relaxed) / seconds,
+                    material_binds_skipped.exchange(0, std::memory_order_relaxed) / seconds);
+    }
+    std::printf("Material descriptors: %.0f/s pushed without the images, %.0f/s whole\n",
+                material_pushes_short.exchange(0, std::memory_order_relaxed) / seconds,
+                material_pushes_full.exchange(0, std::memory_order_relaxed) / seconds);
+    std::printf("Material texture sets: %.0f/s reused across passes, %.0f/s within a pass, %.0f/s checked\n",
+                texture_sets_steady.exchange(0, std::memory_order_relaxed) / seconds,
+                texture_sets_in_pass.exchange(0, std::memory_order_relaxed) / seconds,
+                texture_sets_checked.exchange(0, std::memory_order_relaxed) / seconds);
+    const u64 range_hits = mesh_range_hits.exchange(0, std::memory_order_relaxed);
+    const u64 range_misses = mesh_range_misses.exchange(0, std::memory_order_relaxed);
+    if (range_hits + range_misses) {
+        std::printf("Mesh ranges: %.0f/s reused, %.0f/s from the buffer cache\n", range_hits / seconds,
+                    range_misses / seconds);
     }
     drain_sites.clear();
     draw_pipe->drains_by_reason = {};
@@ -1537,7 +1956,7 @@ void Rasterizer::PrintPipeStats() {
     last_packets = draw_pipe->packets;
     last_drains = draw_pipe->drains;
     last_drain_cycles = draw_pipe->drain_cycles;
-    last_busy = busy;
+    last_idle = idle;
 }
 
 bool Rasterizer::FilterDrawPasses() const {
@@ -1568,7 +1987,9 @@ bool Rasterizer::MotionBlurSkipped(const GraphicsPipeline& pipeline) {
         return false;
     }
     const auto& blend = Regs().blend_control[0];
-    const bool skip = !SpartanSettings::Get().motion_blur.load(std::memory_order_relaxed);
+    const auto& settings = SpartanSettings::Get();
+    const bool skip = !settings.motion_blur.load(std::memory_order_relaxed) ||
+                      settings.shoulder_picture.load(std::memory_order_relaxed);
     using Action = SpartanMotionBlur::Action;
     const Action action = motion_blur_rule.Next(ps->pgm_hash, blend.enable, skip);
     if (action == Action::Draw) {
@@ -1584,9 +2005,2381 @@ bool Rasterizer::MotionBlurSkipped(const GraphicsPipeline& pipeline) {
     return true;
 }
 
+// spartanport: a native rectangle draw (renderer/native_renderer.h) in place of the emulated one.
+// While frames are hybrid, the images come from the texture cache and the T#, S#, the matrix's V#,
+// the target and the blend state from the registers the engine wrote; no pipeline is selected
+// and nothing goes through the draw pipe. Any missing piece leaves the draw to the emulation.
+namespace {
+/// Rule 2 of the native roadmap: the log says which native draw went back to the emulation and why
+/// (once per reason), and when the first native draw was made.
+bool NativeFallback(const char* why) {
+    static std::mutex lock;
+    static std::vector<const char*> said;
+    std::scoped_lock guard{lock};
+    if (std::find(said.begin(), said.end(), why) == said.end()) {
+        said.push_back(why);
+        std::printf("Native renderer: bloom upsample through the emulation (%s)\n", why);
+    }
+    return false;
+}
+} // namespace
+
+bool Rasterizer::DrawNativeRect() {
+    if (native_entry.pass != SPARTAN_NATIVE_BLOOM_UPSAMPLE || native_entry.vertex_bytes != 60) {
+        return NativeFallback("unknown pass or vertex layout");
+    }
+    const auto& regs = liverpool->regs;
+    const auto* ps = regs.ProgramForStage(0);
+    const auto& col_buf = regs.color_buffers[0];
+    if (!ps || !ps->Address<u32*>() || AmdGpu::GetParams(*ps).hash != native_entry.ps_hash ||
+        !col_buf || regs.color_target_mask.GetMask(0) == 0) {
+        return NativeFallback("pixel shader or target does not match the marked draw");
+    }
+    if (col_buf.GetNumberConversion() != AmdGpu::NumberConversion::None) {
+        return NativeFallback("target needs a number conversion on write");
+    }
+    const auto number = col_buf.GetFixedNumberFormat();
+    if (regs.blend_control[0].enable &&
+        (number == AmdGpu::NumberFormat::Uint || number == AmdGpu::NumberFormat::Sint)) {
+        return NativeFallback("blending into an integer target");
+    }
+    // The pass draws a triangle list in clip space with the standard viewport transform.
+    const auto& vte = regs.viewport_control;
+    if (native_entry.primitive != 4 || regs.IsClipDisabled() || !vte.xscale_enable ||
+        !vte.xoffset_enable || !vte.yscale_enable || !vte.yoffset_enable || vte.xy_transformed) {
+        return NativeFallback("primitive type or viewport transform not the standard one");
+    }
+    if (instance.MaxPushDescriptors() == 0) {
+        return NativeFallback("no push descriptors");
+    }
+    // The bloom upsample's interface: T# in pixel user data 4-11, S# in 12-15, the vertex
+    // shader's matrix behind the V# in vertex user data 8-11 (docs/plans, section 9.2).
+    AmdGpu::Image tsharp;
+    AmdGpu::Sampler ssharp;
+    AmdGpu::Buffer vsharp;
+    std::memcpy(&tsharp, &regs.ps_program.user_data[4], sizeof(tsharp));
+    std::memcpy(&ssharp, &regs.ps_program.user_data[12], sizeof(ssharp));
+    std::memcpy(&vsharp, &regs.vs_program.user_data[8], sizeof(vsharp));
+    Native::RectDraw draw;
+    if (tsharp.GetDataFmt() == AmdGpu::DataFormat::FormatInvalid || vsharp.GetSize() < 64 ||
+        !SpartanGuest::Read(draw.constants.data(), vsharp.base_address, 64)) {
+        return NativeFallback("texture or matrix not readable");
+    }
+    // x, y, z, u of each vertex, then the three v (20-byte vertices: position, texel coordinate).
+    for (u32 v = 0; v < 3; ++v) {
+        std::memcpy(&draw.constants[16 + v * 4], native_entry.vertices + v * 20, 16);
+        std::memcpy(&draw.constants[28 + v], native_entry.vertices + v * 20 + 16, 4);
+    }
+    DrainDrawPipe(DrawPipe::ReasonDraw);
+    VideoCore::TextureCache::ImageDesc target_desc(col_buf, CbExtent(0));
+    const Shader::ImageResource resource{};
+    VideoCore::TextureCache::ImageDesc source_desc(tsharp, resource);
+    const auto target_id = texture_cache.FindImage(target_desc);
+    const auto source_id = texture_cache.FindImage(source_desc);
+    if (!target_id || !source_id || target_id == source_id) {
+        return NativeFallback("target or source image missing");
+    }
+    auto& target = texture_cache.GetImage(target_id);
+    auto& source = texture_cache.GetImage(source_id);
+    if (target.scene_proxy || source.scene_proxy ||
+        (upscaler->Enabled() &&
+         (upscaler->RedirectsSampled(source_id) || upscaler->RedirectsSampled(target_id)))) {
+        return NativeFallback("reduced scene image or upscaler redirect");
+    }
+    BindImage(target_id);
+    BindImage(source_id);
+    texture_cache.UpdateImage(target_id);
+    texture_cache.UpdateImage(source_id);
+    const auto& target_view = texture_cache.FindRenderTarget(target_id, target_desc);
+    const auto& source_view = texture_cache.FindTexture(source_id, source_desc);
+    // SPARTAN_NATIVE_VERIFY: the native draw goes to a copy of the target, the emulation draws the
+    // target (renderer/native_renderer.h).
+    const bool verify = Native::Renderer::VerifyEnabled();
+    if (verify && vk::blockSize(target_view.info.format) != 4) {
+        ResetBindings(false);
+        return NativeFallback("verification compares 4-byte formats only");
+    }
+    scheduler.EndRendering();
+    runtime.Transit(&source, vk::ImageLayout::eShaderReadOnlyOptimal,
+                    vk::PipelineStageFlagBits2::eFragmentShader,
+                    vk::AccessFlagBits2::eShaderSampledRead, source_desc.view_info.range);
+    if (verify) {
+        runtime.Transit(&target, vk::ImageLayout::eTransferSrcOptimal,
+                        vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferRead,
+                        target_desc.view_info.range);
+    } else {
+        runtime.Transit(&target, vk::ImageLayout::eColorAttachmentOptimal,
+                        vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::AccessFlagBits2::eColorAttachmentWrite |
+                            vk::AccessFlagBits2::eColorAttachmentRead,
+                        target_desc.view_info.range);
+    }
+    runtime.FlushBarriers();
+    if (!native_renderer) {
+        native_renderer = std::make_unique<Native::Renderer>(instance, scheduler);
+    }
+    const u32 mip = target_view.info.range.base.level;
+    draw.target = *target_view.image_view;
+    draw.target_layout = vk::ImageLayout::eColorAttachmentOptimal;
+    draw.target_format = target_view.info.format;
+    draw.extent = vk::Extent2D{std::max(target.info.size.width >> mip, 1u),
+                   std::max(target.info.size.height >> mip, 1u)};
+    draw.source = *source_view.image_view;
+    draw.source_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    draw.sampler = texture_cache.GetSampler(ssharp, regs.ta_bc_base, false);
+    // GCN: screen = ndc * scale + offset; a Vulkan viewport with a negative height flips the same.
+    const auto& vp = regs.viewports[0];
+    draw.viewport = vk::Viewport{vp.xoffset - vp.xscale, vp.yoffset - vp.yscale, 2.f * vp.xscale,
+                                 2.f * vp.yscale, 0.f, 1.f};
+    const auto& blend = regs.blend_control[0];
+    const u32 mask = regs.color_target_mask.GetMask(0);
+    draw.blend_state = vk::PipelineColorBlendAttachmentState{
+        .blendEnable = blend.enable != 0,
+        .srcColorBlendFactor = LiverpoolToVK::BlendFactor(blend.color_src_factor),
+        .dstColorBlendFactor = LiverpoolToVK::BlendFactor(blend.color_dst_factor),
+        .colorBlendOp = LiverpoolToVK::BlendOp(blend.color_func),
+        .srcAlphaBlendFactor = LiverpoolToVK::BlendFactor(
+            blend.separate_alpha_blend ? blend.alpha_src_factor : blend.color_src_factor),
+        .dstAlphaBlendFactor = LiverpoolToVK::BlendFactor(
+            blend.separate_alpha_blend ? blend.alpha_dst_factor : blend.color_dst_factor),
+        .alphaBlendOp = LiverpoolToVK::BlendOp(
+            blend.separate_alpha_blend ? blend.alpha_func : blend.color_func),
+        .colorWriteMask = vk::ColorComponentFlags(mask),
+    };
+    draw.blend_constants = regs.blend_constants;
+    const auto swizzle = col_buf.Swizzle();
+    for (u32 c = 0; c < 4; ++c) {
+        draw.swizzle[c] = swizzle.Map(c);
+    }
+    if (verify) {
+        draw.target = native_renderer->VerifyScratch(vk::Image(target.backing->image), mip,
+                                                     target_view.info.range.base.layer,
+                                                     draw.target_format, draw.extent);
+        draw.target_layout = vk::ImageLayout::eColorAttachmentOptimal;
+    }
+    native_renderer->DrawBloomUpsample(draw);
+    if (verify) {
+        native_verify = NativeVerify{target_id, target.image_uid, target_view.info.range};
+        ResetBindings(false);
+        return false; // the emulation draws the target
+    }
+    static bool first = true;
+    if (std::exchange(first, false)) {
+        std::printf("Native renderer: bloom upsample drawn natively (%ux%u, %s)\n", draw.extent.width,
+                    draw.extent.height, vk::to_string(draw.target_format).c_str());
+    }
+    target.usage.render_target = 1u;
+    source.usage.texture = 1u;
+    ResetBindings(false);
+    return true;
+}
+
+namespace {
+// The switches below are on with the launcher's native renderer switch unless their variable says
+// otherwise (spartanport_native_switch).
+// SPARTAN_NATIVE_MSAA=1: native draws also in multisampled passes (the game's MSAA, kept by default
+// on NVIDIA, RADV and other drivers: spartanport_msaa_default.h), at the pass's raster samples.
+bool NativeMsaa() {
+    static const bool on = [] {
+        const char* v = spartanport_native_switch("SPARTAN_NATIVE_MSAA", "1");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
+// SPARTAN_NATIVE_FULLSCREEN=1: non-indexed draws (the post-processing chain's full-screen
+// triangles) drawn natively the way the materials are, with no index buffer and an optional depth
+// target; =2 also those into a display buffer (HUD, text, the final composition).
+u32 NativeFullscreen() {
+    static const u32 level = [] {
+        const char* v = spartanport_native_switch("SPARTAN_NATIVE_FULLSCREEN", "2");
+        return v && (v[0] == '1' || v[0] == '2') ? u32(v[0] - '0') : 0u;
+    }();
+    return level;
+}
+
+// SPARTAN_NATIVE_INDEXED=1: indexed draws outside the engine's mesh calls (no SPARTAN_NMESH
+// marker) drawn natively the same way.
+bool NativeIndexed() {
+    static const bool on = [] {
+        const char* v = spartanport_native_switch("SPARTAN_NATIVE_INDEXED", "1");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
+// SPARTAN_NATIVE_COMPUTE=1: guest dispatches recorded with the emulation's compute pipeline (its
+// shader translated once) and resources bound directly (Rasterizer::BindNativeCompute).
+// SPARTAN_NATIVE_COMPUTE=2 adds the texture pool copy kernel as buffer copies (vk_shader_hle.cpp).
+bool NativeCompute() {
+    static const bool on = [] {
+        const char* v = spartanport_native_switch("SPARTAN_NATIVE_COMPUTE", "2");
+        return v && (v[0] == '1' || v[0] == '2');
+    }();
+    return on;
+}
+
+// An unmarked draw's primitive: nullptr when the emulation's pipeline draws it as it is (RectList
+// and QuadList through the pipeline's own tessellation stages), else the refusal by type.
+const char* PrimitiveRefusal(AmdGpu::PrimitiveType prim) {
+    switch (prim) {
+    case AmdGpu::PrimitiveType::TriangleList:
+    case AmdGpu::PrimitiveType::TriangleStrip:
+    case AmdGpu::PrimitiveType::RectList:
+    case AmdGpu::PrimitiveType::QuadList:
+        return nullptr;
+    case AmdGpu::PrimitiveType::PointList:
+        return "primitive PointList";
+    case AmdGpu::PrimitiveType::LineList:
+        return "primitive LineList";
+    case AmdGpu::PrimitiveType::LineStrip:
+        return "primitive LineStrip";
+    case AmdGpu::PrimitiveType::TriangleFan:
+        return "primitive TriangleFan";
+    case AmdGpu::PrimitiveType::Polygon:
+        return "primitive Polygon";
+    case AmdGpu::PrimitiveType::QuadStrip:
+        return "primitive QuadStrip";
+    default:
+        return "primitive other";
+    }
+}
+
+// True the first time a key (never 0) comes, roughly: a slot is claimed once, so a key that shares
+// a claimed slot is never reported (replacing it let two alternating keys print). Any thread.
+bool FirstSeen(u64 key) {
+    static std::array<std::atomic<u64>, 4096> seen{};
+    auto& slot = seen[(key * 0x9e3779b97f4a7c15ull) >> 52];
+    // Read first: a claimed slot leaves the line shared between threads.
+    u64 expected = 0;
+    return slot.load(std::memory_order_relaxed) == 0 &&
+           slot.compare_exchange_strong(expected, key, std::memory_order_relaxed);
+}
+
+// True the first time an unmarked draw binds this buffer of this shader from the buffer cache.
+bool FirstCacheBuffer(u64 shader, u32 index, u64 size) {
+    return FirstSeen(((shader ^ u64(index) << 48 ^ size << 20) * 0xbf58476d1ce4e5b9ull) | 1);
+}
+
+// SPARTAN_FRAME_STATS: emulated draws by reason (static strings, told apart by address), for the
+// native coverage line's breakdown. Slots are claimed once; past the last one a reason is lost.
+struct EmulatedReason {
+    std::atomic<const char*> where{};
+    std::atomic<const char*> why{};
+    std::atomic<u64> count{};
+};
+std::array<EmulatedReason, 64> emulated_reasons{};
+std::mutex emulated_reasons_mutex;
+
+// An emulated draw recorded: counted by reason, and logged once per reason and shader pair.
+void NoteEmulated(const char* where, const char* why, const GraphicsPipeline& pipeline, bool indexed) {
+    if (!SpartanStats::enabled) {
+        return;
+    }
+    bool counted = false;
+    for (auto& slot : emulated_reasons) {
+        const char* slot_where = slot.where.load(std::memory_order_acquire);
+        if (!slot_where) {
+            std::scoped_lock lock{emulated_reasons_mutex};
+            if (!slot.where.load(std::memory_order_relaxed)) {
+                slot.why.store(why, std::memory_order_relaxed);
+                slot.where.store(where, std::memory_order_release);
+            }
+            slot_where = slot.where.load(std::memory_order_relaxed);
+        }
+        if (slot_where == where && slot.why.load(std::memory_order_relaxed) == why) {
+            slot.count.fetch_add(1, std::memory_order_relaxed);
+            counted = true;
+            break;
+        }
+    }
+    const auto* vs = pipeline.GetStages()[u32(Shader::SwStage::Vertex)];
+    const auto* fs = pipeline.GetStages()[u32(Shader::SwStage::Fragment)];
+    const u64 vs_hash = vs ? vs->pgm_hash : 0, ps_hash = fs ? fs->pgm_hash : 0;
+    const auto& key = pipeline.GetGraphicsKey();
+    // A set, not FirstSeen: two pipelines whose keys share a FirstSeen slot printed every draw.
+    static std::unordered_set<u64> said;
+    const u64 said_key = (vs_hash * 0x94d049bb133111ebull ^ ps_hash) * 31 ^ reinterpret_cast<uintptr_t>(where) ^
+                         reinterpret_cast<uintptr_t>(why) << 1;
+    bool first;
+    {
+        std::scoped_lock lock{emulated_reasons_mutex};
+        first = said.size() < 256 && said.insert(said_key).second;
+    }
+    if (first) {
+        std::printf("Native coverage: emulated draw (%s: %s%s): vs %016llx ps %016llx, %s, primitive %u, "
+                    "color targets %u, samples %u\n",
+                    where, why, counted ? "" : ", not counted", (unsigned long long)vs_hash,
+                    (unsigned long long)ps_hash, indexed ? "indexed" : "auto", u32(key.prim_type),
+                    u32(key.num_color_attachments), u32(key.num_samples));
+    }
+}
+
+// Unmarked native draws that fell back on stage B because they sample one of their own targets
+// or a stencil image (through its depth image), by SampledKey: stage A keeps the same draws
+// emulated, with their prepared resources. A slot holds the whole key, so a collision only
+// replaces an entry (one more fallback), never refuses another draw. Written by stage B threads,
+// read by stage A.
+std::array<std::atomic<u64>, 4096> unmarked_fallbacks{};
+std::atomic<u64>& UnmarkedFallback(u64 key) {
+    return unmarked_fallbacks[key >> 52];
+}
+
+// The pipelines with such fallbacks: stage A computes a draw's key only for them. A pipeline that
+// lost its slot to another one costs one more fallback, which marks it again.
+std::array<std::atomic<const void*>, 1024> fallback_pipelines{};
+std::atomic<const void*>& FallbackPipeline(const void* pipeline) {
+    return fallback_pipelines[(reinterpret_cast<uintptr_t>(pipeline) >> 4) * 0x9e3779b97f4a7c15ull >> 54];
+}
+
+// What decides a fallback for a sampled target (or a stencil image read through its depth): the
+// pipeline, its textures' addresses and the draw's targets (never 0). Stage A and stage B read the
+// same registers and user data for a draw, so they find the same key.
+u64 SampledKey(const GraphicsPipeline& pipeline, const AmdGpu::Regs& r) {
+    u64 key = reinterpret_cast<uintptr_t>(&pipeline) * 0x9e3779b97f4a7c15ull;
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        key = (key ^ (r.color_buffers[cb] ? r.color_buffers[cb].Address() : 0)) * 0xbf58476d1ce4e5b9ull;
+    }
+    key = (key ^ r.depth_buffer.DepthAddress()) * 0xbf58476d1ce4e5b9ull;
+    for (const auto* stage : pipeline.GetStages()) {
+        for (u32 i = 0; stage && i < stage->images.size(); ++i) {
+            key = (key ^ stage->images[i].GetSharp(*stage).Address()) * 0x94d049bb133111ebull;
+        }
+    }
+    return key | 1;
+}
+
+// Why native draws stay emulated, by reason, per table: each reason is printed the first time,
+// the counts by reason every 4096 refusals of the table. Stage A and stage B both count, with
+// atomics; a lock only claims a new reason or prints.
+enum NativeRefusalTable : u32 {
+    RefusedFullscreenA,
+    RefusedIndexedA,
+    RefusedFullscreenB,
+    RefusedIndexedB,
+    RefusedDispatch,
+};
+void NativeRefused(NativeRefusalTable table, const char* reason) {
+    static constexpr const char* names[] = {"fullscreen draw (stage A)", "indexed draw (stage A)",
+                                            "fullscreen draw (stage B)", "indexed draw (stage B)",
+                                            "dispatch"};
+    struct Reason {
+        std::atomic<const char*> name{};
+        std::atomic<u64> count{};
+    };
+    static std::array<std::array<Reason, 32>, 5> reasons{};
+    static std::array<std::atomic<u64>, 5> totals{};
+    static std::mutex mutex; // only to claim a reason's slot and to print the counts
+    for (auto& slot : reasons[table]) {
+        const char* name = slot.name.load(std::memory_order_acquire);
+        if (!name) {
+            std::scoped_lock lock{mutex};
+            name = slot.name.load(std::memory_order_relaxed);
+            if (!name) {
+                slot.name.store(reason, std::memory_order_release);
+                name = reason;
+                std::printf("Native renderer: a %s stays emulated (%s)\n", names[table], reason);
+            }
+        }
+        if (name == reason || std::strcmp(name, reason) == 0) {
+            slot.count.fetch_add(1, std::memory_order_relaxed);
+            break;
+        }
+    }
+    const u64 total = totals[table].fetch_add(1, std::memory_order_relaxed) + 1;
+    if ((total & 0xfff) == 0) {
+        std::scoped_lock lock{mutex};
+        std::printf("Native renderer: %s refusals %llu:", names[table], (unsigned long long)total);
+        for (const auto& slot : reasons[table]) {
+            if (const char* name = slot.name.load(std::memory_order_acquire)) {
+                std::printf(" %s %llu,", name, (unsigned long long)slot.count.load(std::memory_order_relaxed));
+            }
+        }
+        std::printf("\n");
+    }
+}
+
+// One native draw in this many is also drawn by the emulation and compared (SPARTAN_NATIVE_VERIFY).
+// SPARTAN_NATIVE_VERIFY_EVERY lowers it: a race test checks nearly every draw of a pass.
+u32 NativeVerifyEvery() {
+    static const u32 every = [] {
+        const char* value = std::getenv("SPARTAN_NATIVE_VERIFY_EVERY");
+        const unsigned long n = value ? std::strtoul(value, nullptr, 10) : 0;
+        return n >= 1 && n <= 4096 ? u32(n) : 256u;
+    }();
+    return every;
+}
+
+// The offset alignment of bytes a native draw binds from the constant ring or the arena mirror.
+u64 NativeAlignment(const Instance& instance) {
+    return std::max<u64>(instance.StorageMinAlignment(), instance.UniformMinAlignment());
+}
+} // namespace
+
+std::pair<const VideoCore::Buffer*, u64> Rasterizer::ObtainMeshRange(VAddr address, u32 size) {
+    // Native meshes draw the same vertex and index ranges every frame (100 % repeats measured):
+    // the resident arena and offset of a range stay valid (arenas are never moved or released) as
+    // long as the CPU did not change its pages, which ObtainBuffer would upload.
+    // SPARTAN_DIAG_MESH_VERIFY=1 (diagnosis, off by default): the captured frame checks its ranges.
+    static const bool verify = [] {
+        const char* env = std::getenv("SPARTAN_DIAG_MESH_VERIFY");
+        return env && env[0] == '1';
+    }();
+    const auto verified = [&](std::pair<const VideoCore::Buffer*, u64> range) {
+        if (verify && FrameCapture::IsRecording()) {
+            VerifyMeshRange(range.first, range.second, address, size);
+        }
+        return range;
+    };
+    // SPARTAN_NATIVE_MESH_CACHE=0: this cache off with the arena mirror on, to tell the two apart.
+    static const bool cache_off = [] {
+        const char* env = std::getenv("SPARTAN_NATIVE_MESH_CACHE");
+        return env && env[0] == '0';
+    }();
+    // The cache is on only with the arena mirror, which it was measured with. The ring alone is not
+    // the mirror: the probe sets the table only when its hook is installed.
+    if (cache_off || !arena_mirror_buffer || !SpartanArena::table.load(std::memory_order_relaxed)) {
+        return verified(buffer_cache.ObtainBuffer(address, size, false, false, true));
+    }
+    const u64 key = address ^ (u64(size) << 44);
+    if (const auto it = mesh_ranges.find(key);
+        it != mesh_ranges.end() && it->second.address == address && it->second.size == size &&
+        !buffer_cache.IsRegionCpuModified(address, size)) {
+        mesh_range_hits.fetch_add(1, std::memory_order_relaxed);
+        return verified({it->second.buffer, it->second.offset});
+    }
+    const auto [buffer, offset] = buffer_cache.ObtainBuffer(address, size, false, false, true);
+    mesh_ranges[key] = {address, size, buffer, offset};
+    mesh_range_misses.fetch_add(1, std::memory_order_relaxed);
+    return verified({buffer, offset});
+}
+
+// SPARTAN_DIAG_MESH_VERIFY=1 with SPARTAN_CAPTURE_TRIGGER: a native mesh's vertex or index range
+// as the GPU will read it (the arena) against the guest's bytes, once per range in the captured
+// frame. Called before the draw's pass begins (the copy ends the open one). Ranges the CPU or the
+// GPU changed since are skipped: the next obtain uploads them, or the guest's copy is stale.
+void Rasterizer::VerifyMeshRange(const VideoCore::Buffer* buffer, u64 offset, VAddr address, u32 size) {
+    static std::unordered_set<u64> checked;
+    static u32 ranges = 0, mismatched = 0;
+    if (size == 0 || !checked.insert(address ^ (u64(size) << 40)).second ||
+        !memory->IsValidGpuMapping(address, size) || buffer_cache.IsRegionCpuModified(address, size) ||
+        buffer_cache.IsRegionGpuModified(address, size) || texture_cache.ReadbackBlocksRead(address, size)) {
+        return;
+    }
+    const auto staging = runtime.GetStagingPool().Request(size, VideoCore::MemoryType::HostCached, 16);
+    const vk::BufferCopy copy{.srcOffset = offset, .dstOffset = staging.offset, .size = size};
+    runtime.CopyBuffer(buffer, staging.buffer, std::span{&copy, 1});
+    scheduler.Finish();
+    staging.Invalidate();
+    const auto* guest = reinterpret_cast<const u8*>(address);
+    u32 differ = 0, first_diff = 0;
+    for (u32 i = 0; i < size; ++i) {
+        if (staging.mapped[i] != guest[i] && differ++ == 0) {
+            first_diff = i;
+        }
+    }
+    ++ranges;
+    if (differ != 0 && ++mismatched <= 64) {
+        std::printf("Mesh verify: %#llx + %u: %u bytes differ, first at +%u (arena %02x%02x%02x%02x, guest "
+                    "%02x%02x%02x%02x)\n",
+                    (unsigned long long)address, size, differ, first_diff, staging.mapped[first_diff],
+                    staging.mapped[std::min(first_diff + 1, size - 1)],
+                    staging.mapped[std::min(first_diff + 2, size - 1)],
+                    staging.mapped[std::min(first_diff + 3, size - 1)], guest[first_diff],
+                    guest[std::min(first_diff + 1, size - 1)], guest[std::min(first_diff + 2, size - 1)],
+                    guest[std::min(first_diff + 3, size - 1)]);
+    }
+    if (ranges % 256 == 0) {
+        std::printf("Mesh verify: %u ranges checked, %u differ\n", ranges, mismatched);
+    }
+}
+
+bool Rasterizer::ArenaMirror(VAddr address, u64 bytes, vk::Buffer& buffer, u32& offset) const {
+    u64 at;
+    if (!arena_copy || !arena_mirror_buffer || !SpartanArena::Lookup(*arena_copy, address, bytes, at)) {
+        return false;
+    }
+    if (at % NativeAlignment(instance) != 0) {
+        ++arena_mirror_misaligned;
+        return false;
+    }
+    ++arena_mirror_hits;
+    buffer = arena_mirror_buffer->Handle();
+    offset = u32(at);
+    return true;
+}
+
+const u8* Rasterizer::MirrorBytes(vk::Buffer buffer, u32 offset) const {
+    return arena_mirror_buffer && buffer == arena_mirror_buffer->Handle()
+               ? arena_mirror_buffer->mapped_data.data() + offset
+               : nullptr;
+}
+
+// Stage A: `sharp`'s bytes into the constant ring (the stream path of CollectRingBindings: small,
+// read-only, not written by the GPU now or by work queued for stage B, no pending readback).
+bool Rasterizer::CopyNativeConstants(const AmdGpu::Buffer& sharp, u32& offset, u32& size, vk::Buffer& buffer,
+                                     bool bones) {
+    const VAddr address = sharp.base_address;
+    return address != 0 &&
+           CopyNativeConstants(address, memory->ClampRangeSize(address, sharp.GetSize()), offset, size, buffer, bones);
+}
+
+bool Rasterizer::CopyNativeConstants(VAddr address, u64 bytes, u32& offset, u32& size, vk::Buffer& buffer,
+                                     bool bones, const char* what) {
+    if (!constant_ring || SpartanToggle::Disabled(SpartanToggle::ConstantRing)) {
+        return false;
+    }
+    // The depth kinds' bones up to 1 MiB too, as the materials' (22 to 24 KB in some levels);
+    // SPARTAN_NATIVE_BONES=0: 16 KB.
+    if (bytes == 0 || bytes > (NativeBones() ? 1_MB : VideoCore::BufferCache::STREAM_THRESHOLD) ||
+        buffer_cache.IsRegionGpuModified(address, bytes) || PendingWriteOverlaps(address, bytes) ||
+        texture_cache.ReadbackBlocksRead(address, bytes)) {
+        return false;
+    }
+    // In the engine's frame arenas: the pass submit already copied them (arena mirror).
+    if (ArenaMirror(address, bytes, buffer, offset)) {
+        size = u32(bytes);
+        return true;
+    }
+    buffer = vk::Buffer{};
+    // Submeshes of one model share their bones: reuse a recent copy of the same bytes. Recent: the
+    // ring overwrites a region only after its whole capacity is allocated again.
+    struct RecentCopy {
+        VAddr address;
+        u64 bytes, end;
+        u32 offset;
+        u64 epoch;
+    };
+    const u64 epoch = liverpool->memory_epoch;
+    // Two lists: constants change on almost every draw and would push the bones out of a shared one.
+    static std::array<RecentCopy, 16> recents[2]{};
+    static u32 recent_nexts[2]{};
+    auto& recent = recents[bones];
+    u32& recent_next = recent_nexts[bones];
+    for (u32 i = 0; i < recent.size(); ++i) {
+        RecentCopy r = recent[i];
+        if (r.address == address && r.bytes == bytes &&
+            constant_ring->Position() - r.end < ConstantRing::Capacity / 32 &&
+            (r.epoch == epoch ||
+             std::memcmp(constant_ring->Data(r.offset), reinterpret_cast<const void*>(address), bytes) == 0)) {
+            recent[i].epoch = r.epoch = epoch;
+            // A hit in the older half is listed again: a long run of draws with one bone palette
+            // would lose its copy after 16 others and copy the palette once more.
+            if ((recent_next - 1 - i) % recent.size() >= recent.size() / 2) {
+                recent[recent_next++ % recent.size()] = r;
+            }
+            offset = r.offset;
+            size = u32(bytes);
+            return true;
+        }
+    }
+    const auto at = constant_ring->Allocate(bytes, NativeAlignment(instance));
+    if (!at) {
+        return false;
+    }
+    if (SpartanStats::enabled) {
+        texture_cache.NoteReadbackTouch(address, bytes, what, "CopyNativeConstants");
+    }
+    memory->CopySparseMemory(address, constant_ring->Data(*at), bytes);
+    constant_ring->Flush(*at, bytes);
+    recent[recent_next++ % recent.size()] = {address, bytes, constant_ring->Position(), u32(*at), epoch};
+    offset = u32(*at);
+    size = u32(bytes);
+    return true;
+}
+
+namespace {
+// A native pass's vertex inputs, read from this draw's fetch shader (each model points to its own).
+// `bone_semantic`: the bone indices' semantic (signed integers or integer bits in floats; the other
+// inputs are floats). `velocity`: the velocity pass (position, then optionally the two normals and
+// the bones, semantics 1-2 and 3-4, each pair whole); otherwise the semantics must be 0, 1, ... in
+// fetch order. False when any input is not what the native shader reads.
+// `known`: the fetch shader and V#s a draw-preparation worker read for this draw, which the
+// emulation's pipeline lookup checked against guest memory just before (materials): no parse and no
+// guest reads here. Without V#s (`sharps` null) only the parse is saved: they are read here.
+// `any_format`: a material's inputs, which have no bone semantic (`bone_semantic` is not read).
+struct KnownInputs {
+    const Shader::Gcn::FetchShaderData* fetch;
+    const AmdGpu::Buffer* sharps;
+};
+// Why the last ReadVelocityInputs on this thread returned false (the coverage log's detail line).
+thread_local const char* input_refusal = nullptr;
+bool ReadVelocityInputs(const Shader::Info& vs, std::span<const u32> ud, Core::MemoryManager* memory,
+                        std::array<AmdGpu::Buffer, 16>& inputs, std::array<u8, 16>& locations, u8& count,
+                        s8& vertex_offset_sgpr, u32 bone_semantic = 4, bool velocity = true,
+                        const KnownInputs* known = nullptr, bool any_format = false) {
+    const auto refuse = [](const char* why) {
+        input_refusal = why;
+        return false;
+    };
+    const Shader::Gcn::FetchShaderData* parsed = nullptr;
+    if (!known) {
+        // The reference pipeline's Info reads this draw's user data while the fetch shader is parsed.
+        auto& n = Shader::Info::num_ud_snapshots;
+        if (n >= Shader::Info::MaxUdSnapshots) {
+            return refuse("user data snapshots full");
+        }
+        Shader::Info::ud_snapshots[n++] = {&vs, ud.data(), u32(ud.size()), nullptr, 0, vs.pgm_base};
+        parsed = Shader::Gcn::FindFetchShader(vs);
+        --n;
+    }
+    const Shader::Gcn::FetchShaderData* fetch = known ? known->fetch : parsed;
+    if (!fetch || fetch->attributes.empty() || fetch->attributes.size() > inputs.size()) {
+        return refuse(!fetch ? "no fetch shader" : fetch->attributes.empty() ? "no attributes" : "too many attributes");
+    }
+    u32 semantics = 0;
+    u64 stream_bytes = 0;
+    for (u32 i = 0; i < fetch->attributes.size(); ++i) {
+        const auto& a = fetch->attributes[i];
+        if (a.semantic >= (velocity ? 5u : 16u) || (semantics & (1u << a.semantic)) || a.instance_data != 0 ||
+            (velocity && a.inst_offset != 0) || a.data_format != 0 || u32(a.sgpr_base) + 1 >= ud.size()) {
+            return refuse(a.instance_data != 0 ? "instance data"
+                          : a.data_format != 0 ? "fetch data format"
+                          : (semantics & (1u << a.semantic)) ? "repeated semantic"
+                                                              : "semantic or user data");
+        }
+        semantics |= 1u << a.semantic;
+        const VAddr table = VAddr(ud[a.sgpr_base]) | (VAddr(ud[a.sgpr_base + 1]) << 32);
+        auto& v = inputs[i];
+        if (known && known->sharps) {
+            v = known->sharps[i];
+        } else if (table == 0 || !SpartanGuest::Read(&v, table + a.dword_offset * 4u, sizeof(v))) {
+            return refuse("V# table not readable");
+        }
+        if (v.GetSize() == 0 ||
+            LiverpoolToVK::SurfaceFormat(v.GetDataFmt(), v.GetNumberFmt()) == vk::Format::eUndefined ||
+            !IsKnownFormat(v.GetDataFmt(), v.GetNumberFmt())) { // a stale V# reads as an unknown format
+            return refuse(v.GetSize() == 0 ? "empty V#" : "V# format");
+        }
+        // An interleaved attribute's place in the vertex (the fetch instruction's offset).
+        v.base_address = v.base_address + a.inst_offset;
+        // Bone indices as signed integers or as integer bits in floats; the other inputs as floats.
+        const auto number = v.GetNumberFmt();
+        const bool float_input = number == AmdGpu::NumberFormat::Float ||
+                                 number == AmdGpu::NumberFormat::Unorm ||
+                                 number == AmdGpu::NumberFormat::Snorm;
+        // Materials (no bone semantic) read every input through the emulation's translated vertex
+        // shader, with the V#'s own format: any format it maps is fine there.
+        if (!any_format && (a.semantic == bone_semantic
+                                ? number != AmdGpu::NumberFormat::Sint && number != AmdGpu::NumberFormat::Float
+                                : !float_input)) {
+            return refuse("number format");
+        }
+        if (!velocity && a.semantic != i) {
+            return refuse("semantics out of order");
+        }
+        locations[i] = a.semantic;
+        stream_bytes += v.GetSize();
+    }
+    // DrawNativeMesh binds one buffer per group of interleaved or adjacent streams.
+    if (!(semantics & 1u) ||
+        (velocity && ((semantics & 6u) == 2u || (semantics & 6u) == 4u || (semantics & 24u) == 8u ||
+                      (semantics & 24u) == 16u)) ||
+        stream_bytes > (64ull << 20) ||
+        std::ranges::any_of(std::span{inputs.data(), fetch->attributes.size()}, [memory](const AmdGpu::Buffer& v) {
+            return memory->ClampRangeSize(v.base_address, v.GetSize()) != v.GetSize();
+        })) {
+        return refuse(!(semantics & 1u) ? "no position"
+                      : stream_bytes > (64ull << 20) ? "streams over 64 MiB"
+                      : velocity && ((semantics & 6u) == 2u || (semantics & 6u) == 4u ||
+                                     (semantics & 24u) == 8u || (semantics & 24u) == 16u)
+                          ? "velocity semantics"
+                          : "streams not mapped");
+    }
+    count = u8(fetch->attributes.size());
+    vertex_offset_sgpr = fetch->vertex_offset_sgpr;
+    return true;
+}
+} // namespace
+
+void Rasterizer::ReportEmulatedDraws(u32 frames) {
+    static std::array<u64, 64> reported{};
+    if (!frames) {
+        return;
+    }
+    std::printf("Native coverage, emulated draws per frame:");
+    for (u32 i = 0; i < emulated_reasons.size(); ++i) {
+        const char* where = emulated_reasons[i].where.load(std::memory_order_acquire);
+        if (!where) {
+            break;
+        }
+        const u64 count = emulated_reasons[i].count.load(std::memory_order_relaxed);
+        if (count != reported[i]) {
+            std::printf(" %s: %s %.1f,", where, emulated_reasons[i].why.load(std::memory_order_relaxed),
+                        double(count - reported[i]) / frames);
+            reported[i] = count;
+        }
+    }
+    std::printf("\n");
+    Runtime::ReportImageCopies(frames);
+}
+
+bool Rasterizer::MaterialEligible(const GraphicsPipeline& pipeline, bool depth_only, const char** reason) {
+    const auto& key = pipeline.GetGraphicsKey();
+    const char* refused = nullptr;
+    if (key.num_color_attachments < 1 && !depth_only) {
+        refused = "pipeline: no color target";
+    } else {
+        // Per pipeline: why it cannot draw natively, or nullptr. Stage A only; one slot per
+        // pipeline address (a pipeline that lost its slot is checked again).
+        struct Known {
+            const GraphicsPipeline* pipeline;
+            const char* refused;
+        };
+        static std::array<Known, 4096> known{};
+        auto& slot = known[(reinterpret_cast<uintptr_t>(&pipeline) >> 4) * 0x9e3779b97f4a7c15ull >> 52];
+        if (slot.pipeline == &pipeline) {
+            refused = slot.refused;
+        } else {
+            refused = key.num_samples != 1 && !NativeMsaa()         ? "pipeline: multisampled"
+                      : key.motion_vectors                          ? "pipeline: motion vectors"
+                                                                    : nullptr;
+            for (u32 i = 0; !refused && i < Shader::MaxStageTypes - 1; ++i) {
+                const auto* stage = pipeline.GetStages()[i];
+                if (!stage) {
+                    continue;
+                }
+                if (i != u32(Shader::SwStage::Fragment) && i != u32(Shader::SwStage::Vertex)) {
+                    refused = "pipeline: geometry or tessellation stage";
+                } else if (stage->uses_dma) {
+                    refused = "pipeline: DMA";
+                } else if (stage->images.size() > 16) { // BindMaterial's per-stage sets hold 16
+                    refused = "pipeline: more than 16 images";
+                } else if (stage->samplers.size() > 16) {
+                    refused = "pipeline: more than 16 samplers";
+                }
+                for (const auto& b : stage->buffers) {
+                    refused = refused             ? refused
+                              : b.is_written      ? "pipeline: written buffer"
+                              : b.IsSpecial() && b.buffer_type != Shader::BufferType::ClipPlanes
+                                  ? "pipeline: special buffer"
+                                  : nullptr;
+                }
+                for (const auto& image : stage->images) {
+                    refused = refused          ? refused
+                              : image.is_written ? "pipeline: written image"
+                              : image.mip_fallback_mode != Shader::MipStorageFallbackMode::None
+                                  ? "pipeline: mip fallback"
+                                  : nullptr;
+                }
+            }
+            slot = {&pipeline, refused};
+        }
+    }
+    if (reason) {
+        *reason = refused;
+    }
+    return !refused;
+}
+
+void Rasterizer::BindCachedBuffer(const Shader::BufferResource& desc, VAddr address, u64 size, u32 slot) {
+    const auto [buffer, offset] = buffer_cache.ObtainBuffer(address, size, desc.is_written, desc.is_formatted);
+    const u64 offset_aligned = Common::AlignDown(offset, instance.StorageMinAlignment());
+    const u64 adjust = offset - offset_aligned;
+    push_data.AddOffset(slot, adjust);
+    buffer_infos.emplace_back(buffer->Handle(), offset_aligned, size + adjust);
+    bound_buffers.emplace_back(buffer, offset, size, desc.is_written);
+    if (desc.is_written) {
+        // Raw storage-buffer writes can also make an aliased cached image stale.
+        texture_cache.InvalidateMemoryFromGPU(address, size);
+    }
+    needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
+}
+
+VideoCore::ImageId Rasterizer::FindImageMemoized(ImageDescCacheEntry& entry, u64 generation) {
+    if (entry.found_generation == generation) {
+        if (entry.found_id) {
+            texture_cache.MarkFound(entry.found_id); // the access tick FindImage sets
+        }
+        return entry.found_id;
+    }
+    VideoCore::TextureCache::ImageDesc found = entry.desc;
+    const VideoCore::ImageId image_id = texture_cache.FindImage(found);
+    if (generation == texture_cache.RegistryGeneration()) {
+        entry.found_generation = generation;
+        entry.found_id = image_id;
+        entry.found_desc = found;
+        entry.view_memo = {};
+    }
+    return image_id;
+}
+
+namespace {
+// The color targets' addresses (0 for an unbound slot).
+std::array<VAddr, 8> ColorAddresses(const AmdGpu::Regs& regs) {
+    std::array<VAddr, 8> out{};
+    for (u32 cb = 0; cb < out.size() && cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        out[cb] = regs.color_buffers[cb] ? regs.color_buffers[cb].Address() : 0;
+    }
+    return out;
+}
+
+// SPARTAN_NATIVE_STEADY: 0 checks a material's textures again in every pass, 2 checks them on every
+// reuse across passes too and reports a reuse that was wrong.
+int NativeSteady() {
+    static const int mode = [] {
+        const char* v = std::getenv("SPARTAN_NATIVE_STEADY");
+        return v && *v ? std::atoi(v) : 1;
+    }();
+    return mode;
+}
+
+/// The sharps of two sets with the same SharpsHash: read and compared only while checking
+/// (SPARTAN_NATIVE_STEADY=2).
+template <typename Sharp>
+bool SameSharps(const Sharp* kept, const Sharp* sharps, u32 count) {
+    if (NativeSteady() != 2 || std::memcmp(kept, sharps, count * sizeof(Sharp)) == 0) [[likely]] {
+        return true;
+    }
+    std::printf("Native renderer: two texture or sampler sets share a key\n");
+    return false;
+}
+} // namespace
+
+u64 Rasterizer::MaterialTargetsId(const std::array<VAddr, 8>& colors, VAddr depth) {
+    std::array<VAddr, 9> at;
+    std::ranges::copy(colors, at.begin());
+    at[8] = depth;
+    if (const auto& last = material_targets[last_material_targets]; last.id && last.at == at) {
+        return last.id;
+    }
+    u64 hash = 0;
+    for (const VAddr address : at) {
+        hash = (hash ^ address) * 0x9e3779b97f4a7c15ull;
+    }
+    last_material_targets = u32(hash >> 58);
+    auto& slot = material_targets[last_material_targets];
+    if (!slot.id || slot.at != at) {
+        slot.at = at;
+        slot.id = ++material_target_ids;
+    }
+    return slot.id;
+}
+
+bool Rasterizer::BindMaterial(const GraphicsPipeline& pipeline, bool unmarked, const PreparedDraw* prepared) {
+    // The open pass this draw goes into, when the draw before it left one with the same targets:
+    // within it, a set of textures found settled needs no look at its images again.
+    const auto colors_at = ColorAddresses(Regs());
+    const VAddr depth_at = Regs().depth_buffer.DepthAddress();
+    const u64 open_pass = !unmarked && native_continues &&
+                                  scheduler.IsRenderingPass(native_run_pass) &&
+                                  depth_at == native_run_depth && colors_at == native_run_colors_at
+                              ? native_run_pass + 1
+                              : 0;
+    // Across passes: a set whose images were never written by the GPU stays settled while none of
+    // them changes (SteadyGeneration) and the draw has the targets it was checked against. In a
+    // block of parallel recording the layouts go to the block's shadow, which moves no generation.
+    const u64 targets = !unmarked && NativeSteady() && !runtime.InBlock() ? MaterialTargetsId(colors_at, depth_at) : 0;
+    const u64 first_generation = texture_cache.RegistryGeneration();
+    bool reused = false; // some set's images are not in `bound`
+    bind_refused_sampled = false;
+    set_writes.clear();
+    buffer_infos.clear();
+    image_infos.clear();
+    push_data = MakeUserData(Regs());
+    // This call's lookups in the T# description cache start a new epoch, as BindTextures does.
+    // Without it, when BindTextures rarely runs, the entries it pinned send this call's misses to
+    // the overflow list, which only BindTextures clears, and the 65th lookup throws bad_alloc.
+    image_desc_overflow.clear();
+    ++bind_epoch;
+    // The samplers' bias, as the emulation's binder sets it: the scene mip bias for G-buffer
+    // passes, or the temporal upscaler's texture detail on scene-depth draws that add color.
+    float bias = 0.0f;
+    if (!SpartanToggle::Disabled(SpartanToggle::SceneMipBias) &&
+        std::popcount(pipeline.GetGraphicsKey().mrt_mask & 0xff) >= 5) {
+        bias = upscaler->SceneMipBias();
+    }
+    const bool fsr_textures = upscaler->FsrSceneTextures();
+    if (bias == 0.0f && upscaler->Enabled() &&
+        ((camera_motion->ViewProjectionCamera() && camera_motion->SceneOpen()) || fsr_textures) &&
+        scene_depth_address != 0) {
+        const auto& r = Regs();
+        if (r.depth_buffer.DepthAddress() == scene_depth_address && !r.depth_control.depth_write_enable &&
+            r.num_indices > 4 && r.color_buffers[0]) {
+            const int lod = fsr_textures ? SpartanSettings::Get().fsr_lod.load()
+                                         : SpartanSettings::Get().taa_lod.load();
+            bias = -float(lod) / 100.0f;
+        }
+    }
+    const u64 sampler_epoch = texture_cache.SamplerEpoch(); // read once: the sampler sets compare it
+    Shader::Backend::Bindings binding{};
+    boost::container::static_vector<VideoCore::Image*, Shader::NUM_IMAGES> bound;
+    // PrepareRenderState's G-buffer test (it runs after this on the native path).
+    const bool gbuffer = camera_motion->Enabled() && std::popcount(pipeline.GetGraphicsKey().mrt_mask) >= 5 &&
+                         Regs().depth_buffer.DepthValid();
+    // An unmarked depth pre-pass draw: the main camera in its vertex constants, as BindBuffers
+    // gives them to camera motion and the upscaler (PrepareRenderState set what to look for).
+    const auto scan_constants = [&](const Shader::Info& stage, u32 index, const float* data, u64 size,
+                                    u32 source) {
+        if (!unmarked || stage.sw_stage != Shader::SwStage::Vertex || size < 64) {
+            return;
+        }
+        if (scan_camera) {
+            camera_motion->OnCameraCandidate(data, u32(size), scan_size[0], scan_size[1], source);
+        }
+        if (prepass_depth && index == 1) {
+            camera_motion->OnViewProjection(data, prepass_depth);
+        }
+    };
+    for (const auto* stage : pipeline.GetStages()) {
+        if (!stage) {
+            continue;
+        }
+        stage->PushUd(binding, push_data);
+        // The stage's flattened user data, looked up once: GetSharp reads it per T# and S#.
+        const struct {
+            std::span<const u32> flat;
+            std::span<const u32> FlatUserData() const noexcept {
+                return flat;
+            }
+        } ud{stage->FlatUserData()};
+        for (u32 b = 0; b < stage->buffers.size(); ++b) {
+            const auto& desc = stage->buffers[b];
+            const RingBinding* ring = desc.IsSpecial() ? nullptr : FindRingBinding(*stage, b);
+            if (desc.IsSpecial()) {
+                // Clip planes: none enabled (checked on stage A), so a null descriptor.
+                buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+            } else if (ring) {
+                // The main camera of the G-buffer pass, as BindBuffers gives it to camera motion.
+                if (ring->size == 864 && gbuffer) { // the ring's copy: the guest's bytes may be newer
+                    camera_motion->OnConstants(reinterpret_cast<const float*>(constant_ring->Data(ring->offset)));
+                }
+                scan_constants(*stage, b, reinterpret_cast<const float*>(constant_ring->Data(ring->offset)),
+                               ring->size, 0);
+                push_data.AddOffset(binding.buffer, 0);
+                buffer_infos.emplace_back(constant_ring->Handle(), ring->offset, ring->size);
+            } else {
+                // Not copied on stage A (large, written by the GPU, a write pending, the ring
+                // full): the buffer cache, as BindBuffers binds it.
+                const auto vsharp = desc.GetSharp(*stage);
+                if (vsharp.base_address == 0 || vsharp.GetSize() == 0) {
+                    buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+                } else if (!unmarked) {
+                    // An engine material binds only what stage A copied (PostDraw): read here, its
+                    // bones would be later than the draw.
+                    bind_refusal = "buffer not in the ring";
+                    return false;
+                } else if (SpartanDepthOfField::IsComposite(stage->pgm_hash, b, vsharp.GetSize()) &&
+                           DepthOfFieldOff()) {
+                    // BindBuffers binds a changed copy of these; only the ring copy is changed here.
+                    bind_refusal = "depth of field constants not in the ring";
+                    return false;
+                } else {
+                    const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
+                    // OnConstants reads 768 bytes: only when that many are mapped.
+                    if (vsharp.GetSize() == 864 && gbuffer && size >= 768 &&
+                        memory->IsValidGpuMapping(vsharp.base_address, 0)) {
+                        camera_motion->OnConstants(reinterpret_cast<const float*>(vsharp.base_address));
+                    }
+                    if (memory->IsValidGpuMapping(vsharp.base_address, 0)) {
+                        // The scan reads up to 1072 bytes: only as many as are mapped.
+                        scan_constants(*stage, b, reinterpret_cast<const float*>(vsharp.base_address),
+                                       std::min<u64>(size, 1072), 1);
+                    }
+                    BindCachedBuffer(desc, vsharp.base_address, size, binding.buffer);
+                    if (FirstCacheBuffer(stage->pgm_hash, b, size)) {
+                        std::printf("Native renderer: an unmarked draw binds buffer %u of shader %016llx "
+                                    "(%llu bytes, %s) from the buffer cache\n",
+                                    b, (unsigned long long)stage->pgm_hash, (unsigned long long)size,
+                                    size > VideoCore::BufferCache::STREAM_THRESHOLD ? "large"
+                                    : buffer_cache.IsRegionGpuModified(vsharp.base_address, size)
+                                        ? "written by the GPU"
+                                        : "a write pending or the ring full");
+                    }
+                }
+            }
+            set_writes.push_back({.dstBinding = binding.unified++, .descriptorCount = 1,
+                                  .descriptorType = vk::DescriptorType::eStorageBuffer,
+                                  .pBufferInfo = &buffer_infos.back()});
+            ++binding.buffer;
+        }
+        // The stage's textures: a material draws with the same T#s again and again, so the found
+        // images and views are kept per T# set while the image registry stays the same.
+        struct StageTextures {
+            const Shader::Info* stage = nullptr;
+            u64 generation = ~0ull;
+            u32 count = 0;
+            u64 key = 0; ///< SharpsHash of `tsharps`: a hit compares it, not their bytes
+            u32 depth_reads = 0; ///< bit per T#: a depth image an unmarked draw reads (looked up per draw)
+            u32 depth_samplers = 0; ///< bit per S# of the stage: it compares depth
+            /// The `open_pass` and TextureCache::InvalidationGeneration all its images were last
+            /// found up to date and in their layout in.
+            u64 settled_pass = 0, settled_writes = 0;
+            /// The same across passes: MaterialTargetsId (0: not settled) and TextureCache::
+            /// SteadyGeneration of the last check, and when it touched the images.
+            u64 steady_targets = 0, steady_generation = 0, steady_tick = 0, steady_gc_tick = 0;
+            // A reuse reads what is above and the views only.
+            std::array<vk::ImageView, 16> views{};
+            std::array<VideoCore::ImageId, 16> ids{};
+            std::array<VideoCore::SubresourceRange, 16> ranges{};
+            std::array<const void*, 16> backings{}; ///< the image's backing each view belongs to
+            std::array<AmdGpu::Image, 16> tsharps{};
+        };
+        // 4096 sets: with 1024 about 17% of a city scene's lookups missed (more sets than slots),
+        // and each miss looked up every texture again.
+        thread_local auto texture_sets_owned = std::make_unique<std::array<StageTextures, 4096>>();
+        auto& texture_sets = *texture_sets_owned;
+        const u32 num_images = u32(stage->images.size());
+        ASSERT(num_images <= 16); // MaterialEligible keeps wider stages emulated
+        const u32 num_samplers = u32(stage->samplers.size());
+        ASSERT(num_samplers <= 16); // as the images
+        if (num_images == 0 && num_samplers == 0) {
+            continue; // most vertex stages: no set to look up
+        }
+        // The T#s and S#s a draw-preparation worker read from the same flattened user data.
+        const PreparedStage* known = nullptr;
+        for (u32 i = 0; prepared && i < prepared->num_stages; ++i) {
+            const auto& candidate = prepared->stages[i];
+            if (&candidate.program->info == stage && candidate.num_images == num_images &&
+                candidate.num_samplers == num_samplers) {
+                known = &candidate;
+                break;
+            }
+        }
+        std::array<AmdGpu::Image, 16> read_tsharps;
+        for (u32 i = 0; !known && i < num_images; ++i) {
+            read_tsharps[i] = stage->images[i].GetSharp(ud);
+        }
+        const AmdGpu::Image* tsharps = known ? known->image_sharps : read_tsharps.data();
+        const u64 stage_key = reinterpret_cast<uintptr_t>(stage) * 0x9e3779b97f4a7c15ull;
+        const u64 images_key = known ? known->images_hash : SharpsHash(tsharps, num_images);
+        const u64 hash = (stage_key ^ images_key) *
+                         0xbf58476d1ce4e5b9ull;
+        const u64 generation = texture_cache.RegistryGeneration();
+        auto& set = texture_sets[(hash >> 32) % texture_sets.size()];
+        const bool hit = set.stage == stage && set.generation == generation && set.count == num_images &&
+                         set.key == images_key && SameSharps(set.tsharps.data(), tsharps, num_images);
+        if (!hit) {
+            set = {.stage = stage, .generation = generation, .count = num_images, .key = images_key};
+            std::copy_n(tsharps, num_images, set.tsharps.begin());
+            for (u32 i = 0; i < num_samplers; ++i) {
+                set.depth_samplers |= u32(stage->samplers[i].is_depth) << i;
+            }
+        }
+        // Read before the images: a write that comes while they are looked at unsettles the set.
+        const u64 writes = texture_cache.InvalidationGeneration();
+        const u64 steady = texture_cache.SteadyGeneration();
+        const u64 tick = scheduler.CurrentTick(), gc_tick = texture_cache.GcTick();
+        const bool in_pass = hit && open_pass && set.settled_pass == open_pass && set.settled_writes == writes;
+        // Checked again before ResolveOverlap takes an image as unused (32 ticks) and the garbage
+        // collector as old (SteadyTicks), not all sets in the same frame.
+        const bool across = hit && targets && set.steady_targets == targets && set.steady_generation == steady &&
+                            tick - set.steady_tick < 16 + (hash >> 32) % 8 &&
+                            gc_tick - set.steady_gc_tick < VideoCore::TextureCache::SteadyTicks;
+        const bool verify_steady = across && NativeSteady() == 2;
+        const bool settled = (in_pass || across) && !verify_steady;
+        reused |= settled && num_images != 0;
+        if (SpartanStats::enabled && num_images != 0) {
+            (!settled ? texture_sets_checked : across ? texture_sets_steady : texture_sets_in_pass)
+                .fetch_add(1, std::memory_order_relaxed);
+        }
+        bool plain = open_pass && !needs_barrier; // only up-to-date images in their layout so far
+        bool held = targets != 0; // only up-to-date images held steady so far
+        const auto& r = Regs();
+        for (u32 i = 0; settled && i < num_images; ++i) {
+            image_infos.emplace_back(VK_NULL_HANDLE, set.views[i], vk::ImageLayout::eShaderReadOnlyOptimal);
+            set_writes.push_back({.dstBinding = binding.unified++, .descriptorCount = 1,
+                                  .descriptorType = vk::DescriptorType::eSampledImage,
+                                  .pImageInfo = &image_infos.back()});
+        }
+        for (u32 i = 0; !settled && i < num_images; ++i) {
+            const auto& image_desc = stage->images[i];
+            const auto& tsharp = tsharps[i];
+            vk::ImageView view{};
+            vk::ImageLayout layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+            const bool valid =
+                tsharp.Address() != 0 && tsharp.GetDataFmt() != AmdGpu::DataFormat::FormatInvalid &&
+                memory->IsValidGpuMapping(tsharp.Address(), 0) &&
+                IsKnownFormat(tsharp.GetDataFmt(), tsharp.GetNumberFmt());
+            bool target = tsharp.Address() == r.depth_buffer.DepthAddress();
+            for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+                target |= r.color_buffers[cb] && tsharp.Address() == r.color_buffers[cb].Address();
+            }
+            if (valid) {
+                VideoCore::ImageId image_id = set.ids[i];
+                // A depth image read is looked up on every draw (its view follows the image's
+                // backing through the view memo); the set's other images are remembered. So is
+                // a T# over a target's memory: FindTexture brings another image there up to date.
+                // The image's backing changes without a registry change: its view is found again.
+                const bool image_hit = hit && !(set.depth_reads >> i & 1) && !target &&
+                                       (!image_id || texture_cache.GetImage(image_id).backing == set.backings[i]);
+                if (!image_hit) {
+                    // The emulation's memo of this T#: FindImage only after the registry changed.
+                    auto& entry = CachedImageDescEntry(tsharp, image_desc);
+                    image_id = FindImageMemoized(entry, generation);
+                    const bool memo = entry.found_generation == generation && entry.found_id == image_id;
+                    const VideoCore::TextureCache::ImageDesc desc = memo ? entry.found_desc : entry.desc;
+                    if (image_id) {
+                        texture_cache.UpdateImage(image_id);
+                        set.views[i] =
+                            *texture_cache.FindTexture(image_id, desc, memo ? &entry.view_memo : nullptr).image_view;
+                        set.ranges[i] = desc.view_info.range;
+                        set.backings[i] = texture_cache.GetImage(image_id).backing;
+                    }
+                    set.ids[i] = image_id;
+                    if (generation != texture_cache.RegistryGeneration()) {
+                        set.stage = nullptr; // FindImage moved the registry: do not keep this set
+                    }
+                }
+                auto* image = image_id ? &texture_cache.GetImage(image_id) : nullptr;
+                if (image_hit && image) {
+                    texture_cache.MarkFound(image_id); // a set hit skips the lookup and its access tick
+                }
+                // An unmarked draw that samples a stencil image reads it as BindTextures does:
+                // through its depth image (the stencil view), when that is none of its targets;
+                // looked up per draw (depth_reads below).
+                if (unmarked && image && !target) {
+                    if (const auto depth_id = texture_cache.GetAssociatedDepth(*image);
+                        depth_id && !texture_cache.GetImage(depth_id).binding.is_target) {
+                        const auto& entry = CachedImageDescEntry(tsharp, image_desc);
+                        const VideoCore::TextureCache::ImageDesc desc =
+                            entry.found_generation == generation && entry.found_id == image_id ? entry.found_desc
+                                                                                                : entry.desc;
+                        image_id = depth_id;
+                        image = &texture_cache.GetImage(depth_id);
+                        texture_cache.UpdateImage(depth_id);
+                        set.views[i] = *texture_cache.FindTexture(depth_id, desc, nullptr).image_view;
+                        set.ranges[i] = desc.view_info.range;
+                    }
+                }
+                // An unmarked draw samples a depth image that is none of its targets as BindTextures
+                // does: in the read-only depth layout.
+                const bool depth_read = unmarked && image && image->info.props.is_depth && !target &&
+                                        !image->binding.is_target;
+                // An unmarked draw that samples one of its own color targets (a feedback loop), as
+                // BindTextures binds it: in the attachment feedback loop layout (else general).
+                // BeginRendering then sees the target bound (is_bound) and gives the attachment
+                // the same layout, and the dynamic feedback loop state goes on.
+                const bool feedback = unmarked && image && image->binding.is_target && image->info.num_samples == 1 &&
+                                      !image->info.props.is_depth && !texture_cache.GetAssociatedDepth(*image);
+                // An unmarked draw that samples another image over a target's memory (another
+                // format, or a copy of the depth as color) binds it as BindTextures does: the
+                // texture cache copied what the target holds into it (FindTexture above, before
+                // the pass begins).
+                const bool other_image = unmarked && image && target && !image->binding.is_target;
+                if (!image || (target && !feedback && !other_image) || (image->info.props.is_depth && !depth_read) ||
+                    texture_cache.GetAssociatedDepth(*image) ||
+                    image->scene_proxy || (image->binding.is_target && !feedback) ||
+                    (upscaler->Enabled() && upscaler->RedirectsSampled(image_id))) {
+                    set.stage = nullptr;
+                    bind_refusal = !image ? "no image"
+                                   : image->binding.is_target && !feedback ? "sampled target"
+                                   : target && !feedback && !other_image ? "sampled target memory (another image)"
+                                   : image->info.props.is_depth || texture_cache.GetAssociatedDepth(*image)
+                                       ? "depth sampled"
+                                   : image->scene_proxy ? "scene proxy"
+                                                        : "redirected sampled";
+                    // A sampled target or depth image: the pipeline may bind with other targets.
+                    bind_refused_sampled =
+                        image && ((image->binding.is_target && !feedback) || (target && !feedback && !other_image) ||
+                                  image->info.props.is_depth || texture_cache.GetAssociatedDepth(*image));
+                    // Once per shader, T# and reason: which image, and how it meets the targets.
+                    if (image && FirstSeen(((stage->pgm_hash * 0x9e3779b97f4a7c15ull ^ i) * 31 ^
+                                            reinterpret_cast<uintptr_t>(bind_refusal)) | 1)) {
+                        std::printf("Native renderer: %s draw shader %016llx T# %u %#llx (%s): image %ux%u %s "
+                                    "x%u%s%s%s%s; targets: depth %#llx, color 0 %#llx\n",
+                                    unmarked ? "an unmarked" : "a material", (unsigned long long)stage->pgm_hash,
+                                    i, (unsigned long long)tsharp.Address(), bind_refusal, image->info.size.width,
+                                    image->info.size.height, vk::to_string(image->info.pixel_format).c_str(),
+                                    image->info.num_samples, image->info.props.is_depth ? " depth" : "",
+                                    texture_cache.GetAssociatedDepth(*image) ? " stencil of a depth image" : "",
+                                    image->binding.is_target ? " bound as a target" : "",
+                                    target ? " at a target's address" : "",
+                                    (unsigned long long)r.depth_buffer.DepthAddress(),
+                                    (unsigned long long)(r.color_buffers[0] ? r.color_buffers[0].Address() : 0));
+                    }
+                    return false;
+                }
+                // The prerendered video frame: BindTextures binds a filtered copy made for the draw.
+                if (unmarked && SpartanHdr::IsVideoFrame(image->info.guest_address)) {
+                    set.stage = nullptr; // the set is half filled: an engine material must not hit it
+                    bind_refusal = "video frame";
+                    return false;
+                }
+                if (other_image) {
+                    set.stage = nullptr; // whether it is over a target depends on the draw's targets
+                }
+                BindImage(image_id);
+                held = held && texture_cache.HoldSteady(image_id); // before the check below
+                const bool up_to_date = texture_cache.IsUpToDate(image_id);
+                plain &= up_to_date;
+                held &= up_to_date;
+                // SPARTAN_FRAME_STATS, once per shader, T# and address: a texture over memory other
+                // images share (an alias copy may have filled it), and how the shader reads it.
+                if (SpartanStats::enabled && True(image->flags & VideoCore::ImageFlagBits::Aliased) &&
+                    FirstSeen(((stage->pgm_hash * 0x9e3779b97f4a7c15ull ^ i) * 31 ^ image->info.guest_address) | 1)) {
+                    std::printf("Native renderer: shader %016llx T# %u reads aliased memory %#llx as %ux%u %s "
+                                "(T# %ux%u): %s\n",
+                                (unsigned long long)stage->pgm_hash, i, (unsigned long long)image->info.guest_address,
+                                image->info.size.width, image->info.size.height,
+                                vk::to_string(image->info.pixel_format).c_str(), tsharp.width + 1u, tsharp.height + 1u,
+                                image_desc.needs_native ? "texel loads, size queries or offsets"
+                                                        : "normalized sampling only");
+                }
+                image->binding.is_bound = 1u;
+                bound.push_back(image);
+                if (image_hit) {
+                    texture_cache.UpdateImage(image_id); // its fast path when nothing changed
+                }
+                view = set.views[i];
+                if (depth_read) {
+                    layout = vk::ImageLayout::eDepthStencilReadOnlyOptimal;
+                    // The set stays remembered (each unmarked draw sampling depth resolved all
+                    // its textures again), this image looked up per draw.
+                    set.depth_reads |= 1u << i;
+                }
+                if (feedback) {
+                    set.stage = nullptr; // the layout depends on the draw's targets
+                    if (instance.IsAttachmentFeedbackLoopLayoutSupported()) {
+                        layout = vk::ImageLayout::eAttachmentFeedbackLoopOptimalEXT;
+                        needs_barrier |= runtime.Transit(image, layout, vk::PipelineStageFlagBits2::eAllGraphics,
+                                                         vk::AccessFlagBits2::eShaderRead);
+                    } else {
+                        layout = vk::ImageLayout::eGeneral;
+                        needs_barrier |= runtime.Transit(image, layout, vk::PipelineStageFlagBits2::eAllCommands,
+                                                         vk::AccessFlagBits2::eShaderRead |
+                                                             vk::AccessFlagBits2::eShaderWrite);
+                    }
+                } else {
+                    needs_barrier |= runtime.Transit(image, layout, vk::PipelineStageFlagBits2::eAllCommands,
+                                                     vk::AccessFlagBits2::eShaderRead, set.ranges[i]);
+                }
+                image->usage.texture = 1u;
+            } else {
+                set.views[i] = vk::ImageView{};
+                held &= tsharp.Address() == 0; // else its memory may be mapped later
+            }
+            image_infos.emplace_back(VK_NULL_HANDLE, view, layout);
+            set_writes.push_back({.dstBinding = binding.unified++, .descriptorCount = 1,
+                                  .descriptorType = vk::DescriptorType::eSampledImage,
+                                  .pImageInfo = &image_infos.back()});
+        }
+        if (!settled) {
+            set.settled_pass = plain && !needs_barrier && set.depth_reads == 0 ? open_pass : 0;
+            set.settled_writes = writes;
+            // A transition above moved the generation: the next draw settles the set.
+            held = held && set.depth_reads == 0 && !(steady & 1);
+            if (verify_steady && (!held || steady != texture_cache.SteadyGeneration())) {
+                static u64 wrong = 0; // a write by the game's threads during the check counts too
+                if (++wrong <= 32 || wrong % 4096 == 0) {
+                    std::printf("Native renderer: %llu texture sets reused across passes had changed "
+                                "(shader %016llx)\n",
+                                (unsigned long long)wrong, (unsigned long long)stage->pgm_hash);
+                }
+            }
+            set.steady_targets = held ? targets : 0;
+            set.steady_generation = steady;
+            set.steady_tick = tick;
+            set.steady_gc_tick = gc_tick;
+        }
+        // The stage's samplers, kept the same way per S# set, bias and border color table. Shaders
+        // share the sets (a game has few): a lookup finds its set in the cache, not in memory.
+        struct StageSamplers {
+            u32 depth_samplers = 0;
+            float bias = 0.0f;
+            u64 border_base = ~0ull;
+            u64 epoch = ~0ull; ///< TextureCache::SamplerEpoch of the handles (a hit skips the sampler LRU touch)
+            u32 count = 0;
+            u64 key = 0; ///< SharpsHash of `ssharps`: a hit compares it, not their bytes
+            std::array<vk::Sampler, 16> samplers{};
+            std::array<AmdGpu::Sampler, 16> ssharps{};
+        };
+        thread_local auto sampler_sets_owned = std::make_unique<std::array<StageSamplers, 1024>>();
+        auto& sampler_sets = *sampler_sets_owned;
+        std::array<AmdGpu::Sampler, 16> read_ssharps;
+        for (u32 i = 0; !known && i < num_samplers; ++i) {
+            read_ssharps[i] = stage->samplers[i].GetSharp(ud);
+        }
+        const AmdGpu::Sampler* ssharps = known ? known->sampler_sharps : read_ssharps.data();
+        const u64 samplers_key = known ? known->samplers_hash : SharpsHash(ssharps, num_samplers);
+        const u64 sampler_hash = (u64(set.depth_samplers) << 32 ^ std::bit_cast<u32>(bias) ^
+                                  samplers_key) *
+                                 0xbf58476d1ce4e5b9ull;
+        const u64 border_base = u64(r.ta_bc_base.Address());
+        auto& samplers = sampler_sets[(sampler_hash >> 32) % sampler_sets.size()];
+        if (samplers.depth_samplers != set.depth_samplers || samplers.bias != bias || samplers.border_base != border_base ||
+            samplers.epoch != sampler_epoch || samplers.count != num_samplers ||
+            samplers.key != samplers_key || !SameSharps(samplers.ssharps.data(), ssharps, num_samplers)) {
+            samplers = {set.depth_samplers, bias, border_base, sampler_epoch, num_samplers, samplers_key, {}, {}};
+            std::copy_n(ssharps, num_samplers, samplers.ssharps.begin());
+            for (u32 i = 0; i < num_samplers; ++i) {
+                const auto& sampler_desc = stage->samplers[i];
+                samplers.samplers[i] = texture_cache.GetSampler(ssharps[i], r.ta_bc_base, sampler_desc.is_depth,
+                                                                sampler_desc.is_depth ? 0.0f : bias);
+            }
+        }
+        for (u32 i = 0; i < num_samplers; ++i) {
+            image_infos.emplace_back(samplers.samplers[i], VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
+            set_writes.push_back({.dstBinding = binding.unified++, .descriptorCount = 1,
+                                  .descriptorType = vk::DescriptorType::eSampler,
+                                  .pImageInfo = &image_infos.back()});
+        }
+    }
+    if (std::ranges::any_of(bound, [](const VideoCore::Image* image) { return image->binding.needs_rebind; })) {
+        bind_refusal = "needs rebind";
+        return false;
+    }
+    // A lookup of a later stage may have replaced an image of a reused set.
+    if (reused && texture_cache.RegistryGeneration() != first_generation) {
+        bind_refusal = "needs rebind";
+        return false;
+    }
+    return true;
+}
+
+void Rasterizer::LogDispatch(const ComputePipeline& pipeline, bool indirect) {
+    const auto& cs = pipeline.GetStage(Shader::SwStage::Compute);
+    const auto& program = CsRegs();
+    const u64 groups = indirect ? 0 : u64(program.dim_x) | u64(program.dim_y) << 21 | u64(program.dim_z) << 42;
+    if (!FirstSeen(((cs.pgm_hash * 0x9e3779b97f4a7c15ull) ^ groups ^ u64(indirect) << 63) | 1)) {
+        return;
+    }
+    std::printf("Native compute: dispatch cs %016llx, ", (unsigned long long)cs.pgm_hash);
+    if (indirect) {
+        std::printf("indirect");
+    } else {
+        std::printf("%ux%ux%u groups", u32(program.dim_x), u32(program.dim_y), u32(program.dim_z));
+    }
+    std::printf(" of %ux%ux%u, shared memory %u bytes, DMA %u;", u32(program.num_thread_x.full),
+                u32(program.num_thread_y.full), u32(program.num_thread_z.full), u32(program.SharedMemSize()),
+                u32(cs.uses_dma));
+    for (u32 b = 0; b < cs.buffers.size(); ++b) {
+        const auto& desc = cs.buffers[b];
+        const bool ring = num_ring_stages && FindRingBinding(cs, b);
+        if (desc.IsSpecial()) {
+            std::printf(" buffer %u special type %u%s,", b, u32(desc.buffer_type), ring ? " (ring)" : "");
+            continue;
+        }
+        const auto vsharp = desc.GetSharp(cs);
+        std::printf(" buffer %u %#llx %u bytes %s%s%s%s,", b, (unsigned long long)vsharp.base_address,
+                    u32(vsharp.GetSize()), desc.is_written ? "written" : "read",
+                    desc.is_formatted ? " formatted" : "", ring ? " (ring)" : "",
+                    !ring && vsharp.base_address && vsharp.GetSize() &&
+                            buffer_cache.IsRegionGpuModified(vsharp.base_address, vsharp.GetSize())
+                        ? " (GPU-written)"
+                        : "");
+    }
+    for (u32 i = 0; i < cs.images.size(); ++i) {
+        const auto& desc = cs.images[i];
+        const auto tsharp = desc.GetSharp(cs);
+        // Linear images written by the GPU are read back to memory (TextureCache, linear readback).
+        std::printf(" image %u %#llx %ux%u format %u/%u tile %u%s %s%s,", i, (unsigned long long)tsharp.Address(),
+                    u32(tsharp.width) + 1, u32(tsharp.height) + 1, u32(tsharp.GetDataFmt()),
+                    u32(tsharp.GetNumberFmt()), u32(tsharp.tiling_index), tsharp.IsTiled() ? "" : " linear",
+                    desc.is_written ? "written" : "sampled", desc.is_depth ? " depth" : "");
+    }
+    std::printf(" %zu samplers\n", cs.samplers.size());
+}
+
+bool Rasterizer::BindNativeCompute(const ComputePipeline& pipeline) {
+    const auto& stage = pipeline.GetStage(Shader::SwStage::Compute);
+    if (stage.uses_dma) {
+        bind_refusal = "DMA";
+        return false;
+    }
+    if (stage.images.size() + stage.samplers.size() > image_infos.capacity()) {
+        bind_refusal = "too many resources";
+        return false;
+    }
+    set_writes.clear();
+    buffer_infos.clear();
+    image_infos.clear();
+    push_data = MakeUserData(Regs());
+    // A new epoch for the T# description cache, as in BindMaterial: else the overflow list fills.
+    image_desc_overflow.clear();
+    ++bind_epoch;
+    Shader::Backend::Bindings binding{};
+    stage.PushUd(binding, push_data);
+    auto shared = SharedScope();
+    // Buffers as BindBuffers binds them: the ring copy, else the buffer cache.
+    for (u32 b = 0; b < stage.buffers.size(); ++b) {
+        const auto& desc = stage.buffers[b];
+        if (const RingBinding* ring = num_ring_stages ? FindRingBinding(stage, b) : nullptr) {
+            if (!desc.IsSpecial()) {
+                push_data.AddOffset(binding.buffer, 0);
+            }
+            buffer_infos.emplace_back(constant_ring->Handle(), ring->offset, ring->size);
+        } else if (desc.IsSpecial()) {
+            bind_refusal = "special buffer";
+            return false;
+        } else {
+            const auto vsharp = desc.GetSharp(stage);
+            if (vsharp.base_address == 0 || vsharp.GetSize() == 0) {
+                buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+            } else if (!desc.is_written && SpartanDepthOfField::IsComposite(stage.pgm_hash, b, vsharp.GetSize()) &&
+                       DepthOfFieldOff()) {
+                bind_refusal = "depth of field constants"; // BindBuffers binds a changed copy
+                return false;
+            } else {
+                BindCachedBuffer(desc, vsharp.base_address,
+                                 memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()), binding.buffer);
+            }
+        }
+        set_writes.push_back({.dstBinding = binding.unified++, .descriptorCount = 1,
+                              .descriptorType = vk::DescriptorType::eStorageBuffer,
+                              .pBufferInfo = &buffer_infos.back()});
+        ++binding.buffer;
+    }
+    // Images as BindTextures finds them (its T# memo), one descriptor each: sampled, or written
+    // in the general layout.
+    for (u32 i = 0; i < stage.images.size(); ++i) {
+        const auto& image_desc = stage.images[i];
+        if (image_desc.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
+            bind_refusal = "mip fallback";
+            return false;
+        }
+        const auto tsharp = image_desc.GetSharp(stage);
+        const bool storage = image_desc.is_written;
+        vk::ImageView view{};
+        vk::ImageLayout layout = storage ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal;
+        if (tsharp.Address() != 0 && tsharp.GetDataFmt() != AmdGpu::DataFormat::FormatInvalid &&
+            memory->IsValidGpuMapping(tsharp.Address(), 0) &&
+            IsKnownFormat(tsharp.GetDataFmt(), tsharp.GetNumberFmt())) {
+            auto& entry = CachedImageDescEntry(tsharp, image_desc);
+            const u64 generation = texture_cache.RegistryGeneration();
+            const VideoCore::ImageId image_id = FindImageMemoized(entry, generation);
+            auto* image = image_id ? &texture_cache.GetImage(image_id) : nullptr;
+            if (!image || texture_cache.GetAssociatedDepth(*image) || image->scene_proxy ||
+                image->binding.is_bound || image->binding.needs_rebind || (storage && image->info.props.is_depth) ||
+                (!storage && upscaler->Enabled() && upscaler->RedirectsSampled(image_id))) {
+                bind_refusal = !image                                   ? "no image"
+                               : texture_cache.GetAssociatedDepth(*image) ? "stencil image"
+                               : image->scene_proxy                       ? "scene proxy"
+                               : image->binding.is_bound                  ? "image bound twice"
+                               : image->binding.needs_rebind              ? "needs rebind"
+                               : storage                                  ? "written depth image"
+                                                                          : "redirected sampled";
+                return false;
+            }
+            BindImage(image_id);
+            image->binding.is_bound = 1u;
+            const bool memo = entry.found_generation == generation && entry.found_id == image_id;
+            const auto& desc = memo ? entry.found_desc : entry.desc;
+            // Storage: marks the image written by the GPU (and queues a linear one's readback).
+            view = *texture_cache.FindTexture(image_id, desc, memo ? &entry.view_memo : nullptr).image_view;
+            if (storage) {
+                needs_barrier |= runtime.Transit(image, vk::ImageLayout::eGeneral,
+                                                 vk::PipelineStageFlagBits2::eAllCommands,
+                                                 vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
+                                                 desc.view_info.range);
+                image->usage.storage = 1u;
+            } else {
+                layout = image->info.props.is_depth ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
+                                                    : vk::ImageLayout::eShaderReadOnlyOptimal;
+                needs_barrier |= runtime.Transit(image, layout, vk::PipelineStageFlagBits2::eAllCommands,
+                                                 vk::AccessFlagBits2::eShaderRead, desc.view_info.range);
+                image->usage.texture = 1u;
+            }
+        }
+        image_infos.emplace_back(VK_NULL_HANDLE, view, layout);
+        set_writes.push_back({.dstBinding = binding.unified++, .descriptorCount = 1,
+                              .descriptorType = storage ? vk::DescriptorType::eStorageImage
+                                                        : vk::DescriptorType::eSampledImage,
+                              .pImageInfo = &image_infos.back()});
+    }
+    for (const auto& sampler : stage.samplers) {
+        image_infos.emplace_back(texture_cache.GetSampler(sampler.GetSharp(stage), Regs().ta_bc_base, sampler.is_depth, 0.0f),
+                                 VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
+        set_writes.push_back({.dstBinding = binding.unified++, .descriptorCount = 1,
+                              .descriptorType = vk::DescriptorType::eSampler,
+                              .pImageInfo = &image_infos.back()});
+    }
+    return true;
+}
+
+u64 Rasterizer::ProgramHash(const AmdGpu::ShaderProgram& program) {
+    // Read every time: a shader streamed in at the same address must not keep an old hash.
+    return AmdGpu::GetParams(program).hash;
+}
+
+// The pre-pass pair A (docs/plans, 9.2, N2): its shaders, one instance of 16-bit indices, no color
+// target (depth and stencil only, their state set dynamically as for the emulation's pipelines),
+// and what DrawNativeMesh needs from the device.
+u32 Rasterizer::NativeDepthKind(u32 engine_kind) {
+    const auto& regs = liverpool->regs;
+    const auto* ps = regs.ProgramForStage(0);
+    const auto* vs = regs.ProgramForStage(1);
+    if (!ps || !vs || !ps->Address<u32*>() || !vs->Address<u32*>() ||
+        regs.num_instances.NumInstances() != 1 ||
+        regs.index_buffer_type.index_type != AmdGpu::IndexType::Index16 ||
+        regs.polygon_control.enable_polygon_mode || !instance.IsVertexInputDynamicState() ||
+        instance.MaxPushDescriptors() == 0 ||
+        // The native shaders do not convert -W..W depth as the translated ones do without the extension.
+        (!instance.IsDepthClipControlSupported() &&
+         regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW)) {
+        return 0;
+    }
+    // The engine's kind must match the bound shaders: a mesh call may bind another variant.
+    const u64 ps_hash = ProgramHash(*ps), vs_hash = ProgramHash(*vs);
+    const bool velocity = spartanport_native_velocity_pair(ps_hash, vs_hash);
+    const u32 depth_kind = velocity ? 0 : spartanport_native_depth_kind(ps_hash, vs_hash);
+    if (engine_kind && engine_kind != (velocity ? u32(SPARTAN_NATIVE_VELOCITY) : depth_kind)) {
+        return 0;
+    }
+    // The velocity pass writes color target 0 only; the depth kinds write no color.
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        const bool written = regs.color_buffers[cb] && regs.color_target_mask.GetMask(cb);
+        if (written != (velocity && cb == 0)) {
+            return 0;
+        }
+    }
+    return velocity ? SPARTAN_NATIVE_VELOCITY : depth_kind;
+}
+
+void Rasterizer::UpscalerDrawHooks(const GraphicsPipeline* pipeline) {
+    if (!upscaler->Enabled()) {
+        return;
+    }
+    if (pipeline->GetGraphicsKey().mrt_mask) {
+        upscaler->OnGraphicsDraw(pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash,
+                                 cb_descs[0].first);
+    }
+    if (std::popcount(UiColorMask(pipeline, true)) == 1) {
+        const auto& viewport = Regs().viewports[0];
+        upscaler->OnDraw(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
+                         cb_descs[0].first, db_desc.first,
+                         UiComposition::NativeViewport(viewport.xscale * 2, viewport.yscale * 2));
+        if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)]) {
+            upscaler->OnPixelShader(ps->pgm_hash, cb_descs[0].first);
+        }
+    }
+}
+
+// spartanport: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
+// full-screen quad leaves an edge column unwritten). The game's screen passes are a
+// triangle (3 indices) or a strip quad (4); its sky and sun glow are quads of 6 indices that
+// belong to the world and must move with the jitter like the rest of the scene.
+void Rasterizer::SetDrawJitter() {
+    const auto& regs = Regs();
+    draw_jitter = {};
+    if (upscaler->Enabled() && JitteredDepth(db_desc.first)) {
+        if (upscaler->SceneTaa()) {
+            if (regs.num_indices > (camera_motion->ViewProjectionCamera() ? 4u : 6u) ||
+                regs.num_instances.NumInstances() > 1) {
+                draw_jitter = upscaler->Jitter();
+                upscaler->NoteJitterDraw(regs.IsClipDisabled() ? 2u
+                                         : (draw_jitter[0] != 0.0f || draw_jitter[1] != 0.0f) ? 0u : 3u);
+            } else {
+                upscaler->NoteJitterDraw(1);
+            }
+        } else if (regs.num_indices > 6 || regs.num_instances.NumInstances() > 1) {
+            draw_jitter = upscaler->Jitter();
+        }
+        if (draw_jitter[0] != 0.0f || draw_jitter[1] != 0.0f) {
+            upscaler->NoteJitteredTarget(cb_descs[0].first, db_desc.first);
+        }
+    }
+}
+
+// Stage B: the pre-pass draw with the native pipeline. The render pass, the dynamic state (with
+// the upscaler's jitter) and the index buffer are the emulation's, as for its own draws; the
+// vertex, bone and constant buffers come from the buffer cache.
+// Unlike DrawRecord, no frame capture poll or pending operations here: the emulated draws around
+// these run them.
+void Rasterizer::DrawNativeMesh(const GraphicsPipeline* render_state, u32 index_offset,
+                                const NativeMesh& rings, const PreparedDraw* prepared) {
+    const auto& regs = Regs();
+    const auto& ud = regs.vs_program.user_data;
+    const u32 kind = rings.kind & 0xff;
+    const bool verify = (rings.kind & NativeVerifyBit) != 0;
+    // An engine material after this frame's upscale (FSR 3 upscales before the post chain) draws
+    // into a target the upscaler redirects. It draws as an unmarked draw does, in DrawRecord's
+    // order: the hooks (which may run the upscale and redirect the targets) before its targets
+    // and its bind, no pass continued. A checked one stays emulated: the check copies the guest
+    // target, not the redirected one. SPARTAN_NATIVE_AFTER_UPSCALE=0: emulated too.
+    const bool after_upscale = kind == SPARTAN_NATIVE_MATERIAL && (rings.kind & NativeUnmarkedBit) == 0 &&
+                               !upscaler->SceneOpen() && upscaler->Running();
+    const bool after_upscale_native = after_upscale && !verify && NativeAfterUpscale();
+    // SPARTAN_NATIVE_FULLSCREEN, SPARTAN_NATIVE_INDEXED: a material draw outside the engine's mesh
+    // calls; `indexed` false: without index buffer (cmd.draw).
+    const bool unmarked = (rings.kind & NativeUnmarkedBit) != 0 || after_upscale_native;
+    const bool indexed = (rings.kind & NativeNoIndexBit) == 0;
+    const NativeRefusalTable refusals = indexed ? RefusedIndexedB : RefusedFullscreenB;
+    // Where a draw given back to DrawRecord comes from (the coverage breakdown).
+    const char* fallback_where = !unmarked ? "engine material (stage B)"
+                                 : indexed ? "indexed (stage B)"
+                                           : "fullscreen (stage B)";
+    if (regs.num_indices == 0) {
+        return; // nothing to draw (and a zero-size index request trips the buffer cache)
+    }
+    const bool alpha = kind == SPARTAN_DEPTH_SHADOW_ALPHA || kind == SPARTAN_DEPTH_SHADOW_ALPHA_BONES;
+    const bool rigid = kind == SPARTAN_DEPTH_SHADOW || kind == SPARTAN_DEPTH_SHADOW_BONES || alpha;
+    const bool skinned = kind == SPARTAN_DEPTH_SHADOW_BONES || kind == SPARTAN_DEPTH_SHADOW_ALPHA_BONES;
+    const bool prepass_alpha = kind == SPARTAN_DEPTH_PREPASS_ALPHA;
+    const bool velocity = kind == SPARTAN_NATIVE_VELOCITY;
+    // The velocity pass has position, then optionally the two normals and the bones (semantics 1-2
+    // and 3-4, each pair whole); the depth kinds have their inputs in semantic order.
+    const u32 inputs = velocity || kind == SPARTAN_NATIVE_MATERIAL ? rings.num_inputs
+                       : prepass_alpha ? 5u
+                       : alpha         ? (skinned ? 4u : 2u)
+                       : rigid && !skinned ? 1u : 3u;
+    // The bone indices' input (the alpha-tested passes have texture coordinates before the bones).
+    const u32 bone_input = prepass_alpha ? 4u : alpha ? 3u : 2u;
+    std::array<AmdGpu::Buffer, 16> attributes{};
+    std::array<u32, 16> locations{};
+    u32 semantics = 0;
+    bool ok = true;
+    // Inputs read on stage A from the draw's own fetch shader (velocity and alpha-tested passes).
+    const bool material = kind == SPARTAN_NATIVE_MATERIAL;
+    // The velocity pass and the materials write a color target (compared in color by the check).
+    const bool color_pass = velocity || material;
+    const bool stage_a_inputs = velocity || alpha || prepass_alpha || material;
+    if (stage_a_inputs) {
+        ok = rings.num_inputs == inputs;
+        for (u32 i = 0; ok && i < inputs; ++i) {
+            attributes[i] = rings.inputs[i];
+            locations[i] = rings.locations[i];
+            semantics |= 1u << locations[i];
+        }
+    }
+    // The other depth kinds: the vertex inputs as this draw's own fetch shader reads them (each
+    // model points to its own): per attribute, the V# behind a user data pointer (same shader as
+    // the native one, so the same layout). Parsed as in ReadVelocityInputs.
+    const Shader::Gcn::FetchShaderData* fetch = nullptr;
+    if (!stage_a_inputs) {
+        const auto* vs = render_state->GetStages()[u32(Shader::SwStage::Vertex)];
+        auto& n = Shader::Info::num_ud_snapshots;
+        if (vs && n < Shader::Info::MaxUdSnapshots) {
+            Shader::Info::ud_snapshots[n++] = {vs, ud.data(), u32(ud.size()), nullptr, 0, vs->pgm_base};
+            fetch = Shader::Gcn::FindFetchShader(*vs);
+            --n;
+        }
+        ok = fetch && fetch->attributes.size() >= inputs;
+    }
+    const s8 offset_sgpr = stage_a_inputs ? rings.vertex_offset_sgpr : fetch ? fetch->vertex_offset_sgpr : s8(-1);
+    // The V#s of inputs in one table (nearly always all of them) are read in one guarded copy. It is
+    // at most 1 KB, so it touches no page that holds none of them.
+    std::array<u32, 0xff + sizeof(AmdGpu::Buffer) / sizeof(u32)> table_words; // indexed by dword_offset
+    s32 table_sgpr = -1;
+    for (u32 i = 0; !stage_a_inputs && ok && i < inputs; ++i) {
+        const auto& a = fetch->attributes[i];
+        ok = u32(a.sgpr_base) + 1 < ud.size() && a.semantic == i && a.instance_data == 0 &&
+             a.inst_offset == 0 && a.data_format == 0;
+        if (!ok) {
+            break;
+        }
+        if (a.sgpr_base != table_sgpr) {
+            table_sgpr = a.sgpr_base;
+            const VAddr table = VAddr(ud[a.sgpr_base]) | (VAddr(ud[a.sgpr_base + 1]) << 32);
+            u32 first = a.dword_offset, last = first;
+            for (u32 j = i + 1; j < inputs && fetch->attributes[j].sgpr_base == a.sgpr_base; ++j) {
+                first = std::min<u32>(first, fetch->attributes[j].dword_offset);
+                last = std::max<u32>(last, fetch->attributes[j].dword_offset);
+            }
+            ok = table != 0 && SpartanGuest::Read(&table_words[first], table + first * 4u,
+                                                  (last - first) * 4u + sizeof(AmdGpu::Buffer));
+        }
+        locations[i] = i;
+        if (ok) {
+            std::memcpy(&attributes[i], &table_words[a.dword_offset], sizeof(AmdGpu::Buffer));
+            ok = attributes[i].GetSize() != 0;
+        }
+    }
+    const bool has_normals = (semantics & 6u) == 6u, has_bones = (semantics & 24u) == 24u;
+    if (!velocity) {
+        // Bone indices: integer bits in float components, or signed integers (two shader variants).
+        const auto bone_format = attributes[bone_input].GetNumberFmt();
+        ok = ok && (material || (rigid && !skinned) || bone_format == AmdGpu::NumberFormat::Float ||
+                    bone_format == AmdGpu::NumberFormat::Sint);
+    }
+    // Kept between draws (this thread's alone): making its ~1.5 KB anew cost 1 % of the frame. Every
+    // field is set again below, the arrays up to the inputs and targets in use; an input's
+    // descriptions only when they differ from what its slot holds (input_keys).
+    static Native::MeshDraw draw;
+    static std::array<u64, 16> input_keys{};
+    draw.alpha_map = vk::DescriptorImageInfo{};
+    draw.rigid = rigid;
+    draw.alpha = alpha;
+    draw.prepass_alpha = prepass_alpha;
+    draw.alpha_ref = rings.alpha_ref;
+    draw.skinned = skinned;
+    draw.velocity = velocity;
+    draw.has_normals = has_normals;
+    draw.has_bones = has_bones;
+    draw.inputs = inputs;
+    for (u32 i = 0; ok && i < inputs; ++i) {
+        // All the two descriptions depend on besides the slot; the top bit: the slot is filled.
+        const auto& sharp = attributes[i];
+        const u64 input_key = u64{1} << 63 | u64(sharp.stride) << 40 | u64(locations[i]) << 8 |
+                              u64(sharp.data_format) << 3 | u64(sharp.num_format);
+        if (input_keys[i] == input_key) {
+            continue;
+        }
+        const auto format = LiverpoolToVK::SurfaceFormat(attributes[i].GetDataFmt(),
+                                                         attributes[i].GetNumberFmt());
+        ok = format != vk::Format::eUndefined;
+        draw.layout[i] = Native::VertexInputKey(format, attributes[i].GetStride(), locations[i]);
+        input_keys[i] = ok ? input_key : 0;
+    }
+    if (!ok) {
+        static bool said = false;
+        if (!std::exchange(said, true)) {
+            std::printf("Native renderer: a native mesh draw (kind %u) had unreadable inputs and was "
+                        "dropped\n", kind);
+        }
+        return;
+    }
+    upscaler->RunPending();
+    // One buffer per group of interleaved or adjacent streams, as ResolveVertexBuffers merges its
+    // ranges: separate overlapping requests (an interleaved vertex buffer) make the buffer cache join
+    // buffers that earlier draws still point to, and one range over separate allocations would cover
+    // (and upload) the gap between them.
+    std::array<u8, 16> order{};
+    for (u32 i = 0; i < inputs; ++i) { // an insertion sort: few inputs, mostly in order (std::sort showed in the profile)
+        u32 at = i;
+        for (; at != 0 && attributes[i].base_address < attributes[order[at - 1]].base_address; --at) {
+            order[at] = order[at - 1];
+        }
+        order[at] = u8(i);
+    }
+    for (u32 g = 0; g < inputs;) {
+        VAddr first = attributes[order[g]].base_address;
+        VAddr last = first + attributes[order[g]].GetSize();
+        u32 end = g + 1;
+        for (; end < inputs && attributes[order[end]].base_address <= last; ++end) {
+            last = std::max<VAddr>(last, attributes[order[end]].base_address + attributes[order[end]].GetSize());
+        }
+        if (memory->ClampRangeSize(first, last - first) != last - first) {
+            static bool said = false;
+            if (!std::exchange(said, true)) {
+                std::printf("Native renderer: a native mesh draw with an unmapped vertex stream was dropped\n");
+            }
+            return;
+        }
+        const u32 span = u32(last - first);
+        // An unmarked draw's vertices change per draw (HUD, copies): the emulation's path, which
+        // copies small ranges as they are now, not the resident copy meshes keep.
+        const auto [vertex_buffer, vertex_offset_in_buffer] =
+            unmarked ? buffer_cache.ObtainBuffer(first, span, false) : ObtainMeshRange(first, span);
+        needs_barrier |= runtime.IsBufferAccessed(vertex_buffer, vertex_offset_in_buffer, span);
+        bound_buffers.emplace_back(vertex_buffer, vertex_offset_in_buffer, span, false);
+        for (; g < end; ++g) {
+            const u32 i = order[g];
+            draw.vertex_buffers[i] = vertex_buffer->Handle();
+            draw.vertex_offsets[i] = vertex_offset_in_buffer + (attributes[i].base_address - first);
+        }
+    }
+    draw.bone_indices_float = attributes[bone_input].GetNumberFmt() == AmdGpu::NumberFormat::Float;
+    if (velocity) {
+        draw.bone_indices_float = false;
+        for (u32 i = 0; i < inputs; ++i) {
+            draw.bone_indices_float |= locations[i] == 4 && attributes[i].GetNumberFmt() == AmdGpu::NumberFormat::Float;
+        }
+    }
+    // Bones and constants: the ring copies stage A made.
+    const auto ring_or = [&](vk::Buffer buffer) { return buffer ? buffer : constant_ring->Handle(); };
+    draw.bones = vk::DescriptorBufferInfo{ring_or(rings.bones_buffer), rings.bones_offset, rings.bones_size};
+    draw.constants =
+        vk::DescriptorBufferInfo{ring_or(rings.constants_buffer), rings.constants_offset, rings.constants_size};
+    draw.prev_bones = velocity ? vk::DescriptorBufferInfo{ring_or(rings.prev_bones_buffer),
+                                                          rings.prev_bones_offset, rings.prev_bones_size}
+                               : draw.bones;
+    StageLap(SpartanStageProfile::Inputs); // the vertex inputs above
+    if (unmarked) {
+        // In DrawRecord's order: the display pass and frame start, the targets, then the hooks,
+        // before the resources are bound and the pass begins (in the post chain and the display
+        // pass the hooks may run the upscale or move targets). A fallback after the hooks tells
+        // DrawRecord not to run them again (draw_hooks_ran).
+        NoteDisplayDraw();
+        PrepareRenderState(render_state);
+        StageLap(SpartanStageProfile::RenderState);
+        // A depth pre-pass draw: BindMaterial gives its constants to camera motion.
+        UpscalerDrawHooks(render_state);
+        StageLap(SpartanStageProfile::Frame);
+    }
+    // Only with an upscaler running: the scene ends every frame without one too, and nothing is
+    // redirected then. Drawn natively in the pass already begun, the button glyph lost its plate
+    // and letter (18/12).
+    const bool after_upscale_emulated = after_upscale && !after_upscale_native;
+    const bool material_bound = !material || (!after_upscale_emulated && BindMaterial(*render_state, unmarked, prepared));
+    if (after_upscale_emulated) {
+        bind_refusal = "after the upscale";
+    }
+    StageLap(SpartanStageProfile::Bind);
+    if (!material_bound) {
+        // The packet carries the emulation's stage data: it records this draw instead.
+        if (unmarked) {
+            NativeRefused(refusals, bind_refusal);
+            if (bind_refused_sampled) {
+                const u64 key = SampledKey(*render_state, regs);
+                UnmarkedFallback(key).store(key, std::memory_order_relaxed);
+                FallbackPipeline(render_state).store(render_state, std::memory_order_relaxed);
+            }
+        } else {
+            static u64 fallbacks = 0;
+            if ((++fallbacks & 0xffff) == 1) {
+                std::printf("Native renderer: %llu material draws went to the emulation (resources)\n",
+                            (unsigned long long)fallbacks);
+            }
+        }
+        if (needs_barrier) {
+            runtime.FlushBarriers(); // the emulation's bind would not queue these transitions again
+        }
+        ResetBindings(false);
+        if (!verify) {
+            draw_hooks_ran = unmarked;
+            record_where = fallback_where;
+            record_why = bind_refusal;
+            DrawRecord(render_state, prepared, indexed, index_offset);
+        }
+        return;
+    }
+    if (alpha || prepass_alpha) {
+        // The alpha map: the texture cache's image and view for the pixel shader's T#, as the
+        // emulation binds it (no mip bias: the pass has no color target).
+        const auto* fs = render_state->GetStages()[u32(Shader::SwStage::Fragment)];
+        VideoCore::TextureCache::ImageDesc desc(rings.alpha_tsharp, fs->images[0]);
+        const auto image_id = texture_cache.FindImage(desc);
+        auto* image = image_id ? &texture_cache.GetImage(image_id) : nullptr;
+        if (!image || image->info.props.is_depth || texture_cache.GetAssociatedDepth(*image) ||
+            image->scene_proxy || (upscaler->Enabled() && upscaler->RedirectsSampled(image_id))) {
+            static bool said = false;
+            if (!std::exchange(said, true)) {
+                std::printf("Native renderer: an alpha-tested draw had no plain texture and was dropped\n");
+            }
+            if (needs_barrier) {
+                runtime.FlushBarriers(); // the vertex buffer's, which a later draw would not queue again
+            }
+            ResetBindings(false);
+            return;
+        }
+        BindImage(image_id);
+        texture_cache.UpdateImage(image_id);
+        const auto& view = texture_cache.FindTexture(image_id, desc);
+        needs_barrier |= runtime.Transit(image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                         vk::PipelineStageFlagBits2::eAllCommands,
+                                         vk::AccessFlagBits2::eShaderRead, desc.view_info.range);
+        image->usage.texture = 1u;
+        draw.alpha_map = vk::DescriptorImageInfo{
+            texture_cache.GetSampler(rings.alpha_ssharp, regs.ta_bc_base, fs->samplers[0].is_depth, 0.0f),
+            *view.image_view, vk::ImageLayout::eShaderReadOnlyOptimal};
+    }
+    if (indexed) {
+        ResolveIndexBuffer(index_offset, !unmarked); // unmarked: the emulation's path, as the vertices
+    }
+    StageLap(SpartanStageProfile::Inputs);
+    if (needs_barrier) {
+        runtime.FlushBarriers();
+    }
+    StageLap(SpartanStageProfile::Barriers);
+    // A native draw right after another one in the same open pass, with the same pipeline and
+    // depth target, keeps the pass: no target preparation, no begin. An unmarked draw (maybe
+    // without depth target) never continues a pass nor leaves one to continue (native_run).
+    const bool continues = !verify && !unmarked && native_continues && render_state == native_run_pipeline &&
+                           regs.depth_buffer.DepthAddress() == native_run_depth &&
+                           (!color_pass || regs.color_buffers[0].Address() == native_run_color) &&
+                           (!material || std::ranges::equal(ColorAddresses(regs), native_run_colors_at)) &&
+                           !regs.depth_render_control.depth_clear_enable &&
+                           !regs.depth_render_control.stencil_clear_enable &&
+                           scheduler.IsRenderingPass(native_run_pass);
+    RenderState& state = native_run_state; // in place: stale unless native_run is set at the end
+    if (!continues) {
+        if (!unmarked) { // an unmarked draw prepared its targets before its hooks
+            PrepareRenderState(render_state);
+        }
+        StageLap(SpartanStageProfile::RenderState);
+        state = BeginRendering(render_state);
+        if (needs_barrier) {
+            runtime.FlushBarriers(); // the targets' transitions, queued just above
+        }
+        StageLap(SpartanStageProfile::Begin);
+        // A material draw without depth target draws as an unmarked one does (no pass to
+        // continue after it, native_run). The depth kinds write nothing without it, and the
+        // check draws into a copy of the depth.
+        if (!db_desc.first && !unmarked && (!material || verify)) {
+            ResetBindings(false);
+            return;
+        }
+    }
+    // The camera motion and the upscaler find the main camera in the pre-pass vertex constants, as
+    // BindBuffers does on the emulated path; without it camera motion goes stale and the upscaler
+    // smears the scene while the camera moves.
+    if (!material && !color_pass && (scan_camera || prepass_depth) && rings.constants_size >= 64) {
+        // Mirrored constants are not in the ring: the pass's copy.
+        const u8* mirrored = MirrorBytes(rings.constants_buffer, rings.constants_offset);
+        const auto* constants =
+            mirrored ? reinterpret_cast<const float*>(mirrored)
+                     : reinterpret_cast<const float*>(constant_ring->Data(rings.constants_offset));
+        if (scan_camera) {
+            camera_motion->OnCameraCandidate(constants, rings.constants_size, scan_size[0], scan_size[1], 0);
+        }
+        if (prepass_depth) {
+            camera_motion->OnViewProjection(constants, prepass_depth);
+        }
+    }
+    if (!unmarked && scene_started && upscaler->RasterScaling()) {
+        static bool said = false;
+        if (!std::exchange(said, true)) {
+            std::printf("Native renderer: a pre-pass draw came after the scene started (reduced "
+                        "targets)\n");
+        }
+    }
+    // The upscaler's jitter, as DrawRecord sets it for the scene's geometry.
+    SetDrawJitter();
+    if (unmarked) {
+        // The targets BeginRendering found, as DrawRecord draws into them (also color slot 0 empty
+        // and others bound). With none (no color target bound, depth and stencil without effect)
+        // the draw writes nothing, and its shaders write no memory (MaterialEligible): nothing to
+        // record.
+        bool target = bool(db_desc.first);
+        for (u32 i = 0; i < state.num_color_attachments; ++i) {
+            target |= bool(state.color_attachments[i].image_view);
+        }
+        if (!target) {
+            static bool said = false;
+            if (!std::exchange(said, true)) {
+                std::printf("Native renderer: an unmarked draw without any target drew nothing\n");
+            }
+            SpartanStats::CountNativeDraw();
+            ResetBindings(false);
+            return;
+        }
+    }
+    // The emulation's pipeline declares an empty color slot. The native pipeline declares it too,
+    // so the pass stays the same as the emulated draws' around it (no restart, memo kept).
+    // A material whose color slot 0 has no target (PrepareRenderState left it out: color writes
+    // off or masked) draws as the emulation does: BeginRendering left the slot empty and the
+    // pipeline still declares it, so its writes there are discarded. Not when checked (verify).
+    const bool empty_color0 = material && !continues && !unmarked && !verify && !cb_descs[0].first &&
+                              !state.color_attachments[0].image_view && state.num_color_attachments >= 1;
+    if (color_pass && !continues && !unmarked && !empty_color0 &&
+        ((state.num_color_attachments != 1 && !material) || !state.color_attachments[0].image_view ||
+         !cb_descs[0].first)) {
+        static u64 skipped = 0;
+        if ((++skipped & 0xffff) == 1) {
+            std::printf("Native renderer: %llu %s draws had no single color target (attachments %u)\n",
+                        (unsigned long long)skipped, material ? "material" : "velocity", state.num_color_attachments);
+        }
+        ResetBindings(false);
+        if (material && !verify) {
+            record_where = fallback_where;
+            record_why = "no single color target";
+            DrawRecord(render_state, prepared, indexed, index_offset); // the packet carries its stage data
+        }
+        return;
+    }
+    for (u32 i = 0; !color_pass && !continues && i < state.num_color_attachments; ++i) {
+        if (state.color_attachments[i].image_view) {
+            static bool said = false;
+            if (!std::exchange(said, true)) {
+                std::printf("Native renderer: a pre-pass draw had a color target and was dropped\n");
+            }
+            ResetBindings(false);
+            return;
+        }
+    }
+    const auto& key = render_state->GetGraphicsKey();
+    if (continues) {
+        draw.color_count = native_run_colors;
+        draw.color_formats = native_run_formats;
+        draw.depth_format = native_run_depth_format;
+        draw.samples = native_run_samples;
+    } else {
+        draw.color_count = key.num_color_attachments;
+        draw.samples = u32(key.num_samples);
+        draw.color_formats = {};
+        for (u32 i = 0; i < draw.color_count; ++i) {
+            const auto& color = key.color_buffers[i];
+            draw.color_formats[i] = instance.GetSupportedFormat(
+                LiverpoolToVK::SurfaceFormat(color.data_format, color.num_format),
+                vk::FormatFeatureFlagBits2::eColorAttachment);
+        }
+        draw.depth_format = db_desc.first ? texture_cache.GetImage(db_desc.first).info.pixel_format
+                                          : vk::Format::eUndefined; // a full-screen draw without depth
+    }
+    if (verify && draw.samples != 1) {
+        // The check's scratch images and its readback are single-sampled.
+        static bool said = false;
+        if (!std::exchange(said, true)) {
+            std::printf("Native verify: multisampled pass not compared\n");
+        }
+        ResetBindings(false);
+        return; // the emulated twin draws the target
+    }
+    if (verify && color_pass) {
+        // Draw into a scratch copy of the color target; the emulated draw that follows writes the
+        // target itself, and DepthVerifyFinish compares the two (4-byte formats).
+        auto& color = texture_cache.GetImage(cb_descs[0].first);
+        if (vk::blockSize(color.info.pixel_format) != 4) {
+            static bool said = false;
+            if (!std::exchange(said, true)) {
+                std::printf("Native verify: velocity %s not compared (4-byte color only)\n",
+                            vk::to_string(color.info.pixel_format).c_str());
+            }
+            ResetBindings(false);
+            return; // the emulated twin draws the target
+        }
+        scheduler.EndRendering();
+        const auto& range = cb_descs[0].second.view_info.range;
+        runtime.Transit(&color, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eTransfer,
+                        vk::AccessFlagBits2::eTransferRead, range);
+        // The native draw also tests and writes a copy of the depth, so the emulated twin finds the
+        // depth as it was.
+        auto& depth = texture_cache.GetImage(db_desc.first);
+        const auto& depth_base = db_desc.second.view_info.range.base;
+        runtime.Transit(&depth, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eTransfer,
+                        vk::AccessFlagBits2::eTransferRead, db_desc.second.view_info.range);
+        runtime.FlushBarriers();
+        state.depth_stencil_attachment.image_view = native_renderer->DepthVerifyScratch(
+            vk::Image(depth.backing->image), depth_base.level, depth_base.layer, draw.depth_format,
+            vk::Extent2D{std::max(depth.info.size.width >> depth_base.level, 1u),
+                         std::max(depth.info.size.height >> depth_base.level, 1u)});
+        state.depth_stencil_attachment.image_layout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+        // In the format of the pass's view, not the image's: the game writes sRGB images through
+        // UNORM views, and a scratch view in sRGB would encode what the emulated twin stores as it is.
+        state.color_attachments[0].image_view = native_renderer->VerifyScratch(
+            vk::Image(color.backing->image), range.base.level, range.base.layer,
+            cb_descs[0].second.view_info.format,
+            vk::Extent2D{std::max(color.info.size.width >> range.base.level, 1u),
+                         std::max(color.info.size.height >> range.base.level, 1u)});
+        state.color_attachments[0].image_layout = vk::ImageLayout::eColorAttachmentOptimal;
+        depth_verify = NativeVerify{cb_descs[0].first, color.image_uid, range};
+        depth_verify_kind = kind;
+        const auto stages = render_state->GetStages();
+        const auto* vs = stages[u32(Shader::SwStage::Vertex)];
+        const auto* ps = stages[u32(Shader::SwStage::Fragment)];
+        depth_verify_shaders = {vs ? vs->pgm_hash : 0, ps ? ps->pgm_hash : 0};
+        depth_verify_armed = false;
+    } else if (verify && draw.depth_format != vk::Format::eD32Sfloat &&
+        draw.depth_format != vk::Format::eD32SfloatS8Uint) {
+        static bool said = false;
+        if (!std::exchange(said, true)) {
+            std::printf("Native verify: depth %s not compared (32-bit depth only)\n",
+                        vk::to_string(draw.depth_format).c_str());
+        }
+        ResetBindings(false);
+        return; // the emulated twin draws the target
+    }
+    if (verify && !color_pass) {
+        // Draw into a scratch copy of the depth target; the emulated draw that follows writes the
+        // target itself, and DepthVerifyFinish compares the two.
+        scheduler.EndRendering();
+        auto& depth = texture_cache.GetImage(db_desc.first);
+        const auto& base = db_desc.second.view_info.range.base;
+        runtime.Transit(&depth, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eTransfer,
+                        vk::AccessFlagBits2::eTransferRead, db_desc.second.view_info.range);
+        runtime.FlushBarriers();
+        state.depth_stencil_attachment.image_view = native_renderer->DepthVerifyScratch(
+            vk::Image(depth.backing->image), base.level, base.layer, draw.depth_format,
+            vk::Extent2D{std::max(depth.info.size.width >> base.level, 1u),
+                         std::max(depth.info.size.height >> base.level, 1u)});
+        state.depth_stencil_attachment.image_layout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+        depth_verify = NativeVerify{db_desc.first, depth.image_uid, db_desc.second.view_info.range};
+        depth_verify_kind = kind;
+        depth_verify_armed = false;
+    }
+    if (material && !unmarked) {
+        UpscalerDrawHooks(render_state);
+    }
+    UpdateDynamicState(render_state, indexed);
+    StageLap(SpartanStageProfile::Frame);
+    // SPARTAN_NATIVE_KEEP_PIPELINE=1 acts on the materials of the series path only: in parallel
+    // blocks the commands may land in another command buffer, and the check draws an emulated twin
+    // in between. `same_pass`: the packet before this one was a native draw with this pipeline
+    // and the pass it left open still is (read here, before that pass may be begun again).
+    const bool keep_pipeline = material && KeepPipeline() && !verify && !Native::Renderer::VerifyEnabled() &&
+                               !SpartanToggle::Disabled(SpartanToggle::ParallelBlocks);
+    const bool same_pass = keep_pipeline && continues && scheduler.IsRenderingPass(native_run_pass);
+    // The same for a material after a material in the series path: the vertex input layout and the
+    // pushed descriptors that draw left are still set.
+    const bool material_run = material && continues && native_run_material &&
+                              !SpartanToggle::Disabled(SpartanToggle::ParallelBlocks) &&
+                              scheduler.IsRenderingPass(native_run_pass);
+    if (verify) {
+        scheduler.BeginRendering(state);
+    } else if (!continues || !scheduler.IsRenderingPass(native_run_pass)) {
+        MarkPass(render_state, state);
+        scheduler.BeginRendering(state);
+    }
+    if (indexed) {
+        draw.index_buffer = index_bind.handle;
+        draw.index_offset = index_bind.offset;
+        draw.index_type = index_bind.type;
+    }
+    StageLap(SpartanStageProfile::Begin);
+    draw.clip_negative = key.clip_space == AmdGpu::ClipSpace::MinusWToW;
+    draw.depth_clamp = key.depth_clamp_enable;
+    draw.depth_clip = key.depth_clip_enable;
+    draw.index_count = regs.num_indices;
+    u32 vertex_offset = regs.index_offset;
+    // The register number comes from the guest's fetch shader: one outside the user data is not read.
+    if (vertex_offset == 0 && offset_sgpr != -1 && u32(offset_sgpr) < ud.size()) {
+        vertex_offset = ud[offset_sgpr];
+    }
+    draw.vertex_offset = s32(vertex_offset);
+    if (FrameCapture::IsRecording()) {
+        // SPARTAN_CAPTURE_TRIGGER: the native draw's inputs, to compare one mesh across two runs.
+        // Guest bytes are hashed only where the GPU wrote none (the CPU's copy is then current).
+        const auto guest_hash = [&](VAddr address, u64 bytes) -> unsigned long long {
+            if (bytes == 0 || !memory->IsValidGpuMapping(address, bytes)) {
+                return 0;
+            }
+            if (buffer_cache.IsRegionGpuModified(address, bytes) || texture_cache.ReadbackBlocksRead(address, bytes)) {
+                return 1; // the GPU's copy may differ from the guest's
+            }
+            return XXH3_64bits(reinterpret_cast<const void*>(address), bytes);
+        };
+        const bool index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+        const VAddr index_address = regs.index_base_address.Address<VAddr>() + index_offset * (index16 ? 2u : 4u);
+        const u64 index_bytes = indexed ? u64(regs.num_indices) * (index16 ? 2u : 4u) : 0;
+        char note[768];
+        int n = std::snprintf(note, sizeof(note),
+                              "\n  native k%u vs %016llx idx %#llx n %u voff %d h %016llx verts %#llx+%llu h %016llx in",
+                              kind, (unsigned long long)render_state->GetStage(Shader::SwStage::Vertex).pgm_hash,
+                              (unsigned long long)(indexed ? index_address : 0), draw.index_count,
+                              draw.vertex_offset, guest_hash(index_address, index_bytes),
+                              (unsigned long long)(inputs ? attributes[0].base_address : 0),
+                              (unsigned long long)(inputs ? attributes[0].GetSize() : 0),
+                              inputs ? guest_hash(attributes[0].base_address, attributes[0].GetSize()) : 0ull);
+        for (u32 i = 0; i < inputs && n > 0 && n < int(sizeof(note)) - 48; ++i) {
+            n += std::snprintf(note + n, sizeof(note) - n, " %u:%+lld/%u/%u.%u", locations[i],
+                               (long long)(attributes[i].base_address - attributes[0].base_address),
+                               attributes[i].GetStride(),
+                               u32(attributes[i].GetDataFmt()), u32(attributes[i].GetNumberFmt()));
+        }
+        if (!material && n > 0 && n < int(sizeof(note)) - 160) {
+            // Where the depth kinds' constants and bones come from, and the bytes the GPU reads:
+            // largest magnitude and non-finite floats (a broken transform shows there).
+            const auto source = [&](vk::Buffer buffer, u32 offset) -> std::pair<char, const u8*> {
+                if (const u8* mirrored = MirrorBytes(buffer, offset)) return {'m', mirrored};
+                return {'r', constant_ring->Data(offset)};
+            };
+            const auto scan = [](const u8* bytes, u32 size, float& top, u32& bad) {
+                for (u32 at = 0; bytes && at + 4 <= size; at += 4) {
+                    float f;
+                    std::memcpy(&f, bytes + at, 4);
+                    if (!std::isfinite(f)) ++bad; else top = std::max(top, std::fabs(f));
+                }
+            };
+            const auto [cs, cb] = source(rings.constants_buffer, rings.constants_offset);
+            const auto [bs, bb] = source(rings.bones_buffer, rings.bones_offset);
+            float ctop = 0, btop = 0;
+            u32 cbad = 0, bbad = 0;
+            scan(cb, rings.constants_size, ctop, cbad);
+            scan(bb, rings.bones_size, btop, bbad);
+            n += std::snprintf(note + n, sizeof(note) - n, " | c %c%u top %.3g nf %u b %c%u%s top %.3g nf %u",
+                               cs, rings.constants_size, ctop, cbad, bs, rings.bones_size,
+                               rings.bones_buffer == rings.constants_buffer && rings.bones_offset == rings.constants_offset
+                                   ? "=c" : "",
+                               btop, bbad);
+        }
+        FrameCapture::Note(note);
+    }
+    if (unmarked && regs.color_buffers[0] && FrameCapture::IsDisplayBuffer(regs.color_buffers[0].Address())) {
+        // SPARTAN_NATIVE_FULLSCREEN=2: once per distinct display draw drawn natively (its shaders
+        // and color target), what it reads and writes and how its pass is scaled.
+        static std::unordered_set<u64> seen;
+        const auto* vs_info = render_state->GetStages()[u32(Shader::SwStage::Vertex)];
+        const auto* fs_info = render_state->GetStages()[u32(Shader::SwStage::Fragment)];
+        const u64 vs_hash = vs_info ? vs_info->pgm_hash : 0, ps_hash = fs_info ? fs_info->pgm_hash : 0;
+        if (seen.insert((vs_hash * 0x9e3779b97f4a7c15ull ^ ps_hash) * 31 + regs.color_buffers[0].Address()).second) {
+            const auto& vp = regs.viewports[0];
+            std::printf("Native renderer: display draw vs %016llx ps %016llx, %u vertices %s, %u inputs, clip %s, "
+                        "viewport scale %g %g offset %g %g, pass %ux%u, target scale %g %g, scene size %#x, "
+                        "view %s;",
+                        (unsigned long long)vs_hash, (unsigned long long)ps_hash, u32(regs.num_indices),
+                        indexed ? "indexed" : "auto", inputs, regs.IsClipDisabled() ? "off" : "on", vp.xscale,
+                        vp.yscale, vp.xoffset, vp.yoffset, u32(state.width), u32(state.height), target_scale[0],
+                        target_scale[1], push_data.scene_size,
+                        cb_descs[0].first ? vk::to_string(cb_descs[0].second.view_info.format).c_str() : "-");
+            for (const auto image_id : bound_images) {
+                const auto& image = texture_cache.GetImage(image_id);
+                std::printf(" %s %#llx %ux%u %s x%u,", image.binding.is_target ? "target" : "sampled",
+                            (unsigned long long)image.info.guest_address, image.info.size.width,
+                            image.info.size.height, vk::to_string(image.info.pixel_format).c_str(),
+                            u32(image.info.num_samples));
+            }
+            std::printf("\n");
+        }
+    }
+    if (material) {
+        if (continues) {
+            push_data.scene_size = native_run_scene_size; // set by BeginRendering at the run's start
+        }
+        push_data.xscale *= target_scale[0];
+        push_data.xoffset *= target_scale[0];
+        push_data.yscale *= target_scale[1];
+        push_data.yoffset *= target_scale[1];
+        // The buffers change with every draw, the images and samplers seldom within a run: then
+        // only the buffers are pushed, and the last material's images stay in their bindings.
+        static decltype(image_infos) last_images;
+        const bool same_images = material_run && render_state->PushesDescriptors() &&
+                                 std::ranges::equal(image_infos, last_images);
+        if (same_images) {
+            std::erase_if(set_writes, [](const vk::WriteDescriptorSet& write) { return write.pImageInfo; });
+        } else {
+            last_images = image_infos;
+        }
+        if (SpartanStats::enabled) {
+            (same_images ? material_pushes_short : material_pushes_full).fetch_add(1, std::memory_order_relaxed);
+        }
+        render_state->BindResources(set_writes, push_data);
+        const vk::Pipeline handle = render_state->Handle();
+        // A scaled MIN/MAX blend draws again with the pipeline that squares it, as DrawRecord does.
+        const vk::Pipeline square = SquarePass(*render_state);
+        // Skipped only when the command buffer is known to have this very pipeline bound: the
+        // previous material draw of this pass left it there, and nothing that binds another
+        // one came since (each of those clears `bound`, see DynamicState::bound_pipeline).
+        auto& bound = scheduler.GetDynamicState().bound_pipeline;
+        const bool bind = !(same_pass && bound == handle);
+        bound = keep_pipeline && !square ? handle : vk::Pipeline{};
+        if (keep_pipeline) {
+            (bind ? material_binds_recorded : material_binds_skipped).fetch_add(1, std::memory_order_relaxed);
+        }
+        // The command keeps only the draw's vertex inputs: a whole MeshDraw (~1.5 KB) was copied
+        // into the command stream per draw, and most unmarked draws have no inputs.
+        // `Layout`: with the inputs' formats and strides, unless the material before this one in
+        // the same open pass left the same ones set.
+        static std::array<u64, 16> last_layout{};
+        static u32 last_inputs = ~0u;
+        bool same_layout = material_run && last_inputs == draw.inputs;
+        for (u32 i = 0; i < draw.inputs; ++i) {
+            same_layout &= last_layout[i] == draw.layout[i];
+            last_layout[i] = draw.layout[i];
+        }
+        last_inputs = draw.inputs;
+        const auto record_draw = [&]<u32 N, bool Layout>() {
+            struct Inputs {
+                std::array<u64, Layout ? N : 0> layout;
+                std::array<vk::Buffer, N> buffers;
+                std::array<vk::DeviceSize, N> offsets;
+                u32 count;
+            } in{};
+            in.count = draw.inputs;
+            if constexpr (N != 0) {
+                if constexpr (Layout) {
+                    std::copy_n(draw.layout.begin(), draw.inputs, in.layout.begin());
+                }
+                std::copy_n(draw.vertex_buffers.begin(), draw.inputs, in.buffers.begin());
+                std::copy_n(draw.vertex_offsets.begin(), draw.inputs, in.offsets.begin());
+            }
+            const u32 index_count = draw.index_count;
+            const s32 vertex_offset = draw.vertex_offset;
+            scheduler.Record([handle, square, in, index_count, vertex_offset, bind, indexed,
+                              index = index_bind](vk::CommandBuffer cmd) {
+                if (bind) {
+                    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+                }
+                // Zero inputs (a full-screen draw from the vertex index) still set the dynamic
+                // vertex input, empty, as EmitVertexBuffers does; binding zero buffers is not allowed.
+                if constexpr (Layout) {
+                    Native::SetVertexInput(cmd, {in.layout.data(), in.count});
+                }
+                if (in.count != 0) {
+                    cmd.bindVertexBuffers(0, in.count, in.buffers.data(), in.offsets.data());
+                }
+                if (indexed) {
+                    cmd.bindIndexBuffer(index.handle, index.offset, index.type);
+                }
+                const auto draw = [&] {
+                    if (indexed) {
+                        cmd.drawIndexed(index_count, 1, 0, vertex_offset, 0);
+                    } else {
+                        cmd.draw(index_count, 1, u32(vertex_offset), 0); // index_count: the vertex count
+                    }
+                };
+                draw();
+                if (square) [[unlikely]] {
+                    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, square);
+                    draw();
+                }
+            });
+        };
+        if (draw.inputs == 0) {
+            record_draw.template operator()<0, true>();
+        } else if (same_layout && draw.inputs <= 8) {
+            record_draw.template operator()<8, false>();
+        } else if (draw.inputs <= 4) {
+            record_draw.template operator()<4, true>();
+        } else if (draw.inputs <= 8) { // most materials: 6 or 7
+            record_draw.template operator()<8, true>();
+        } else {
+            record_draw.template operator()<16, true>();
+        }
+    } else {
+        scheduler.GetDynamicState().bound_pipeline = nullptr; // the depth kinds bind their own
+        // With parallel blocks the commands may land in another command buffer: set everything.
+        // After a material too: it left its own pipeline, inputs and descriptors bound.
+        native_renderer->DrawPrepassA(draw, continues && !native_run_material &&
+                                                !SpartanToggle::Disabled(SpartanToggle::ParallelBlocks));
+    }
+    if (verify) {
+        scheduler.EndRendering();
+        ResetBindings(false);
+        return;
+    }
+    SpartanStats::CountNativeDraw(); // a checked draw is counted by its emulated twin
+    // A material with an empty color slot 0 leaves no pass to continue: the next draw with the
+    // same pipeline may enable that target again.
+    native_run = !unmarked && db_desc.first && !empty_color0;
+    native_run_pass = scheduler.RenderingId();
+    if (!continues) { // a draw that continues the run found all of these equal
+        native_run_pipeline = render_state;
+        native_run_depth = regs.depth_buffer.DepthAddress();
+        native_run_color = color_pass ? regs.color_buffers[0].Address() : 0;
+        native_run_colors_at = ColorAddresses(regs);
+        native_run_scene_size = push_data.scene_size;
+        native_run_colors = draw.color_count;
+        native_run_formats = draw.color_formats;
+        native_run_depth_format = draw.depth_format;
+        native_run_samples = draw.samples;
+    }
+    native_run_material = material;
+    static bool first_draw = true;
+    if (std::exchange(first_draw, false)) {
+        std::printf("Native renderer: first native draw (kind %u, depth %s)\n", kind,
+                    vk::to_string(draw.depth_format).c_str());
+    }
+    ResetBindings(false);
+}
+
+void Rasterizer::DepthVerifyFinish() {
+    scheduler.EndRendering();
+    if (auto* found = texture_cache.TryGetImage(depth_verify->image, depth_verify->uid)) {
+        runtime.Transit(found, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eTransfer,
+                        vk::AccessFlagBits2::eTransferRead, depth_verify->range);
+        runtime.FlushBarriers();
+        if (depth_verify_kind == SPARTAN_NATIVE_VELOCITY || depth_verify_kind == SPARTAN_NATIVE_MATERIAL) {
+            native_renderer->VerifyCompare(vk::Image(found->backing->image), depth_verify->range.base.level,
+                                           depth_verify->range.base.layer, depth_verify_kind, false,
+                                           depth_verify_shaders);
+        } else {
+            native_renderer->DepthVerifyCompare(vk::Image(found->backing->image),
+                                                depth_verify->range.base.level,
+                                                depth_verify->range.base.layer, depth_verify_kind);
+        }
+    }
+    depth_verify.reset();
+    depth_verify_armed = false;
+    native_renderer->VerifyPoll();
+}
+
+void Rasterizer::EndNativeDraw() {
+    native_active = false;
+    if (native_verify) {
+        // The emulated draw was queued before this marker: copy its result next to the native one.
+        DrainDrawPipe(DrawPipe::ReasonDraw);
+        scheduler.EndRendering();
+        auto* found = texture_cache.TryGetImage(native_verify->image, native_verify->uid);
+        if (!found) {
+            native_verify.reset();
+            return;
+        }
+        auto& image = *found;
+        runtime.Transit(&image, vk::ImageLayout::eTransferSrcOptimal,
+                        vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferRead,
+                        native_verify->range);
+        runtime.FlushBarriers();
+        native_renderer->VerifyCompare(vk::Image(image.backing->image), native_verify->range.base.level,
+                                       native_verify->range.base.layer);
+        native_verify.reset();
+        native_renderer->VerifyPoll(); // stage B is drained: DepthVerifyFinish polls there too
+    }
+}
+
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* prepared) {
     RENDERER_TRACE;
-    SpartanStats::draws.fetch_add(1, std::memory_order_relaxed);
+    SpartanStats::draws.Step();
 
     // spartanport: with the draw pipeline this thread only selects the pipeline and hands the draw
     // to the recording thread (DrawRecord there); draws FilterDraw handles itself run here.
@@ -1608,8 +4401,366 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             return;
         }
     }
+    // spartanport: toggle bit 31 (on when set): native draws of the marked passes.
+    if (native_active) {
+        native_active = false; // one draw per marked range; a lost end marker leaves no stale entry
+        if (SpartanToggle::Disabled(SpartanToggle::NativeMesh) && DrawNativeRect()) {
+            SpartanStats::CountNativeDraw();
+            return;
+        }
+    }
+    // SPARTAN_NATIVE_SURVEY=1 (measurement): the depth-only draws by shader pair, every ~10 s.
+    static const bool survey = std::getenv("SPARTAN_NATIVE_SURVEY") != nullptr;
+    if (survey && pipelined) {
+        const auto& r = liverpool->regs;
+        bool color = false;
+        for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+            color |= r.color_buffers[cb] && r.color_target_mask.GetMask(cb);
+        }
+        const auto* ps = r.ProgramForStage(0);
+        const auto* vs = r.ProgramForStage(1);
+        // SPARTAN_NATIVE_SURVEY=all: every draw, with how many pairs cover 50/80/95% of them.
+        static const bool survey_all = std::string_view{std::getenv("SPARTAN_NATIVE_SURVEY")} == "all";
+        if ((survey_all || (!color && r.depth_buffer.DepthValid())) && vs && vs->Address<u32*>()) {
+            static std::map<std::pair<u64, u64>, u64> pairs; // (vs, ps) -> draws
+            static u64 total = 0;
+            const u64 vh = ProgramHash(*vs);
+            const u64 ph = ps && ps->Address<u32*>() ? ProgramHash(*ps) : 0;
+            ++pairs[{vh, ph}];
+            if ((++total & 0x3ffff) == 0) {
+                std::vector<std::pair<u64, std::pair<u64, u64>>> top;
+                for (const auto& [k, v] : pairs) top.emplace_back(v, k);
+                std::ranges::sort(top, std::greater{});
+                std::array<size_t, 3> cover{};
+                u64 sum = 0;
+                for (size_t i = 0; i < top.size(); ++i) {
+                    sum += top[i].first;
+                    for (int c = 0; c < 3; ++c) {
+                        if (!cover[c] && sum * 100 >= total * u64(c == 0 ? 50 : c == 1 ? 80 : 95)) {
+                            cover[c] = i + 1;
+                        }
+                    }
+                }
+                std::printf("Native survey: %llu %s draws, %zu shader pairs (50%% in %zu, 80%% in %zu, "
+                            "95%% in %zu):",
+                            (unsigned long long)total, survey_all ? "all" : "depth-only", top.size(),
+                            cover[0], cover[1], cover[2]);
+                for (size_t i = 0; i < std::min<size_t>(top.size(), 12); ++i) {
+                    std::printf(" vs %016llx ps %016llx x%llu%s", (unsigned long long)top[i].second.first,
+                                (unsigned long long)top[i].second.second, (unsigned long long)top[i].first,
+                                i + 1 < 12 ? "," : "");
+                }
+                std::printf("\n");
+            }
+        }
+    }
+    // Every native mesh path below needs the draw pipeline; the engine hook marks its calls anyway.
+    if (!pipelined && engine_mesh) {
+        static bool said = false;
+        if (!std::exchange(said, true)) {
+            std::printf("Native renderer: mesh draws off, the draw pipeline is not in use\n");
+        }
+    }
+    u32 native_kind = pipelined && is_indexed && SpartanToggle::Disabled(SpartanToggle::NativeMesh)
+                          ? NativeDepthKind(engine_mesh && engine_mesh->mesh_kind != SPARTAN_NATIVE_MATERIAL
+                                                ? engine_mesh->mesh_kind : 0)
+                          : 0;
+    if (native_kind == SPARTAN_DEPTH_SHADOW || native_kind == SPARTAN_DEPTH_SHADOW_ALPHA) {
+        // The shadow passes with bones ("has bones" != 0: constant 36, 60 in the alpha-tested one)
+        // are their own kinds: other fetch shader.
+        const u32 flag = native_kind == SPARTAN_DEPTH_SHADOW ? 36 : 60;
+        AmdGpu::Buffer constants;
+        std::memcpy(&constants, &liverpool->regs.vs_program.user_data[12], sizeof(constants));
+        u32 has_bones = 0;
+        if (constants.GetSize() >= (flag + 1) * 4 &&
+            SpartanGuest::Read(&has_bones, constants.base_address + flag * 4, 4) && has_bones != 0) {
+            native_kind = native_kind == SPARTAN_DEPTH_SHADOW ? u32(SPARTAN_DEPTH_SHADOW_BONES)
+                                                               : u32(SPARTAN_DEPTH_SHADOW_ALPHA_BONES);
+        }
+    }
+    const bool native_mesh = native_kind != 0;
+    const GraphicsPipeline* native_ref_pipeline = native_mesh ? native_ref[native_kind - 1] : nullptr;
+    if (native_ref_pipeline) {
+        // The native draw uses the reference pipeline's key: samples, depth clamp, clip and clip
+        // space must be this draw's too.
+        const auto& key = native_ref_pipeline->GetGraphicsKey();
+        const auto& r = liverpool->regs;
+        if (r.depth_buffer.NumSamples() != u32(key.num_samples) || (key.num_samples != 1 && !NativeMsaa()) ||
+            key.depth_clamp_enable != !r.depth_render_override.disable_viewport_clamp ||
+            key.depth_clip_enable != r.clipper_control.ZclipEnable() ||
+            key.clip_space != r.clipper_control.clip_space) {
+            native_ref_pipeline = nullptr;
+        }
+        // The velocity pass: a depth target, and the reference's color state (its target format,
+        // no blending, the write mask): the native pipeline is built from them.
+        if (native_ref_pipeline && native_kind == SPARTAN_NATIVE_VELOCITY) {
+            const auto& cb = r.color_buffers[0];
+            if (!r.depth_buffer.DepthValid() || key.color_buffers[0].data_format != cb.GetDataFmt() ||
+                key.color_buffers[0].num_format != cb.GetNumberFmt() || key.blend_controls[0].enable ||
+                r.blend_control[0].enable ||
+                key.write_masks[0] != vk::ColorComponentFlags(r.color_target_mask.GetMask(0)) ||
+                r.color_target_mask.GetMask(0) != 0xf) { // the native pipeline writes RGBA
+                native_ref_pipeline = nullptr;
+            }
+        }
+    }
+    // Per kind: native draws, and those left to the emulation (no reference pass yet, constants
+    // not copyable, or the rigid pass with bones), every 2^18 depth draws.
+    static std::array<u64, 8> native_drawn{}, native_left{};
+    const auto native_count = [&](bool drawn) {
+        ++(drawn ? native_drawn : native_left)[native_kind];
+        if (drawn) {
+            draw_prep->NativeDrawn(native_kind == SPARTAN_DEPTH_SHADOW_BONES ? u32(SPARTAN_DEPTH_SHADOW)
+                                   : native_kind == SPARTAN_DEPTH_SHADOW_ALPHA_BONES
+                                       ? u32(SPARTAN_DEPTH_SHADOW_ALPHA)
+                                       : native_kind);
+        }
+        u64 all = 0;
+        for (u32 k = 1; k < native_drawn.size(); ++k) all += native_drawn[k] + native_left[k];
+        if ((all & 0x3ffff) == 0) {
+            std::printf("Native renderer: pre-pass A %llu native, %llu emulated; shadow %llu native, "
+                        "%llu emulated; shadow with bones %llu native, %llu emulated; velocity %llu "
+                        "native, %llu emulated; alpha shadow %llu native, %llu emulated; alpha shadow "
+                        "with bones %llu native, %llu emulated; alpha pre-pass %llu native, %llu "
+                        "emulated\n",
+                        (unsigned long long)native_drawn[1], (unsigned long long)native_left[1],
+                        (unsigned long long)native_drawn[2], (unsigned long long)native_left[2],
+                        (unsigned long long)native_drawn[3], (unsigned long long)native_left[3],
+                        (unsigned long long)native_drawn[4], (unsigned long long)native_left[4],
+                        (unsigned long long)native_drawn[5], (unsigned long long)native_left[5],
+                        (unsigned long long)native_drawn[6], (unsigned long long)native_left[6],
+                        (unsigned long long)native_drawn[7], (unsigned long long)native_left[7]);
+        }
+    };
+    std::optional<NativeMesh> verify_rings; // posted right before the emulated draw (below)
+    const char* depth_refused = nullptr; // why a depth kind's draw with a reference pass stays emulated
+    if (native_ref_pipeline) {
+        // Bones and constants into the constant ring, as the emulated draws get them.
+        const auto& ud = liverpool->regs.vs_program.user_data;
+        const bool velocity = native_kind == SPARTAN_NATIVE_VELOCITY;
+        AmdGpu::Buffer bones, constants, prev_bones;
+        std::memcpy(&bones, &ud[8], sizeof(bones));
+        std::memcpy(&constants, &ud[12], sizeof(constants));
+        bool sharps_ok = true;
+        input_refusal = nullptr;
+        std::array<AmdGpu::Buffer, 16> rings_inputs{};
+        std::array<u8, 16> rings_locations{};
+        u8 rings_count = 0;
+        s8 rings_offset_sgpr = -1;
+        if (velocity) {
+            // The velocity shader's buffers (current bones, constants, previous bones) are V#s in
+            // its flattened user data: the SGPRs, then what its SRT walker reads behind them (the
+            // constants live past the 16 SGPRs), as the emulation's pipeline builds it.
+            const auto* info = native_ref_pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+            std::array<u32, 64> flat{};
+            sharps_ok = info && info->buffers.size() >= 3 && info->srt_info.flattened_bufsize_dw <= flat.size() &&
+                        ud.size() <= flat.size();
+            for (u32 i = 0; sharps_ok && i < 3; ++i) {
+                sharps_ok = !info->buffers[i].IsSpecial() &&
+                            info->buffers[i].post_op == Shader::SharpFetchPostOp::None;
+            }
+            sharps_ok = sharps_ok && ReadVelocityInputs(*info, ud, memory, rings_inputs, rings_locations,
+                                                        rings_count, rings_offset_sgpr);
+            if (sharps_ok) {
+                std::memcpy(flat.data(), ud.data(), ud.size() * sizeof(u32));
+                if (info->srt_info.walker_func) {
+                    info->srt_info.walker_func(ud.data(), flat.data());
+                }
+                sharps_ok = info->buffers[0].sharp_fetch.Fetch(flat.data(), &bones) &&
+                            info->buffers[1].sharp_fetch.Fetch(flat.data(), &constants) &&
+                            info->buffers[2].sharp_fetch.Fetch(flat.data(), &prev_bones);
+            }
+        }
+        NativeMesh rings{.kind = native_kind};
+        const bool prepass_alpha = native_kind == SPARTAN_DEPTH_PREPASS_ALPHA;
+        if (native_kind >= SPARTAN_DEPTH_SHADOW_ALPHA && native_kind <= SPARTAN_DEPTH_PREPASS_ALPHA) {
+            // The inputs the native shader reads, from this draw's own fetch shader. The rigid
+            // alpha-tested shadow reads the first two (its fetch may also have the bone inputs).
+            const u8 expected = native_kind == SPARTAN_DEPTH_SHADOW_ALPHA ? 2 : prepass_alpha ? 5 : 4;
+            const auto* info = native_ref_pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+            sharps_ok = info && ReadVelocityInputs(*info, ud, memory, rings_inputs, rings_locations, rings_count,
+                                                   rings_offset_sgpr, prepass_alpha ? 4u : 3u, false) &&
+                        (rings_count == expected ||
+                         (native_kind == SPARTAN_DEPTH_SHADOW_ALPHA && rings_count == 4));
+            rings_count = std::min(rings_count, expected);
+        }
+        if (native_kind == SPARTAN_DEPTH_SHADOW_ALPHA || native_kind == SPARTAN_DEPTH_SHADOW_ALPHA_BONES ||
+            prepass_alpha) {
+            // T# and S# from the pixel shader's flattened user data, as its emulated pipeline reads them.
+            const auto* fs = native_ref_pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+            const auto& pud = liverpool->regs.ps_program.user_data;
+            std::array<u32, 64> flat{};
+            auto& n = Shader::Info::num_ud_snapshots;
+            // The alpha-tested pre-pass also reads its reference from one buffer.
+            sharps_ok = sharps_ok && fs && fs->images.size() == 1 && fs->samplers.size() == 1 &&
+                        fs->buffers.size() == (prepass_alpha ? 1u : 0u) &&
+                        fs->srt_info.flattened_bufsize_dw <= flat.size() && pud.size() <= flat.size() &&
+                        n < Shader::Info::MaxUdSnapshots;
+            if (sharps_ok) {
+                std::memcpy(flat.data(), pud.data(), pud.size() * sizeof(u32));
+                if (fs->srt_info.walker_func) {
+                    fs->srt_info.walker_func(pud.data(), flat.data());
+                }
+                Shader::Info::ud_snapshots[n++] = {fs, pud.data(), u32(pud.size()), flat.data(),
+                                                   u32(flat.size()), fs->pgm_base};
+                rings.alpha_tsharp = fs->images[0].GetSharp(*fs);
+                rings.alpha_ssharp = fs->samplers[0].GetSharp(*fs);
+                --n;
+                AmdGpu::Buffer ref{};
+                sharps_ok = !prepass_alpha ||
+                            (!fs->buffers[0].IsSpecial() &&
+                             fs->buffers[0].post_op == Shader::SharpFetchPostOp::None &&
+                             fs->buffers[0].sharp_fetch.Fetch(flat.data(), &ref) && ref.GetSize() >= 4 &&
+                             SpartanGuest::Read(&rings.alpha_ref, ref.base_address, 4));
+                const auto& t = rings.alpha_tsharp;
+                sharps_ok = sharps_ok && t.Address() != 0 && t.GetDataFmt() != AmdGpu::DataFormat::FormatInvalid &&
+                            memory->IsValidGpuMapping(t.Address(), 0) &&
+                            IsKnownFormat(t.GetDataFmt(), t.GetNumberFmt());
+            }
+        }
+        rings.inputs = rings_inputs;
+        rings.locations = rings_locations;
+        rings.num_inputs = rings_count;
+        rings.vertex_offset_sgpr = rings_offset_sgpr;
+        const auto rigid_ok = [&](u32 flag) {
+            // The rigid shader draws only "has bones" == 0 (constant 36, 60 in the alpha-tested pass;
+            // with bones the game's shader reads past its bone data).
+            if (rings.constants_size < (flag + 1) * 4) return false;
+            u32 has_bones = 1;
+            if (const u8* mirrored = MirrorBytes(rings.constants_buffer, rings.constants_offset)) {
+                std::memcpy(&has_bones, mirrored + flag * 4, 4); // the pass's copy, not the arena now
+                return has_bones == 0;
+            }
+            std::memcpy(&has_bones, constant_ring->Data(rings.constants_offset) + flag * 4, 4);
+            return has_bones == 0;
+        };
+        // Path B: the engine's palette holds the previous frame's bones, then this frame's; the
+        // draws of one palette bind one copy of it while its bytes stay the same.
+        bool palette_used = false, bones_from_palette = false;
+        const u64 half = engine_mesh ? u64(engine_mesh->bone_count) * 64 : 0;
+        const VAddr palette = engine_mesh ? engine_mesh->bones : 0;
+        // Where the palette is bound: the arena mirror, or the constant ring (null buffer).
+        vk::Buffer palette_buffer{};
+        u32 palette_offset = 0;
+        const auto palette_copy = [&]() -> bool {
+            const u64 bytes = 2 * half;
+            u32 copied = 0;
+            // Each half is bound at its own offset, and the palette must be mapped whole.
+            return sharps_ok && half && half % NativeAlignment(instance) == 0 &&
+                   memory->ClampRangeSize(palette, bytes) == bytes &&
+                   CopyNativeConstants(palette, bytes, palette_offset, copied, palette_buffer, true,
+                                       "bone palette copied into the ring");
+        };
+        if (!velocity && native_kind != SPARTAN_DEPTH_SHADOW && native_kind != SPARTAN_DEPTH_SHADOW_ALPHA && half &&
+            bones.GetSize() == half &&
+            (bones.base_address == palette || bones.base_address == palette + half) && palette_copy()) {
+            // The depth kinds bind one half of the palette as their bones.
+            rings.bones_offset = palette_offset + (bones.base_address == palette ? 0u : u32(half));
+            rings.bones_size = u32(half);
+            rings.bones_buffer = palette_buffer;
+            bones_from_palette = true;
+        }
+        if (velocity && half && prev_bones.base_address == palette && bones.base_address == palette + half &&
+            prev_bones.GetSize() == half && bones.GetSize() == half && palette_copy()) {
+            rings.prev_bones_offset = palette_offset;
+            rings.prev_bones_size = u32(half);
+            rings.bones_offset = palette_offset + u32(half);
+            rings.bones_size = u32(half);
+            rings.prev_bones_buffer = palette_buffer;
+            rings.bones_buffer = palette_buffer;
+            palette_used = true;
+        }
+        // The constants each kind's shader reads, in words (a rigid kind: up to its "has bones").
+        const bool rigid_kind = native_kind == SPARTAN_DEPTH_SHADOW || native_kind == SPARTAN_DEPTH_SHADOW_ALPHA;
+        const u32 constant_words =
+            velocity ? 69u
+            : native_kind == SPARTAN_DEPTH_SHADOW || native_kind == SPARTAN_DEPTH_SHADOW_BONES ? 37u
+            : native_kind == SPARTAN_DEPTH_SHADOW_ALPHA || native_kind == SPARTAN_DEPTH_SHADOW_ALPHA_BONES ? 61u
+            : native_kind == SPARTAN_DEPTH_PREPASS_ALPHA ? 73u
+                                                         : 33u;
+        // The ring copies, each only after the one before it succeeded: constants, bones, then the
+        // velocity pass's previous bones.
+        if (!sharps_ok) {
+            depth_refused = "inputs not readable";
+            if (FirstSeen((u64(native_kind) << 48 ^ reinterpret_cast<uintptr_t>(input_refusal)) | 1)) {
+                std::printf("Native renderer: depth kind %u inputs not readable: %s\n", u32(native_kind),
+                            input_refusal ? input_refusal : "buffers, bones or sampler");
+            }
+            input_refusal = nullptr;
+        } else if (!CopyNativeConstants(constants, rings.constants_offset, rings.constants_size,
+                                        rings.constants_buffer)) {
+            depth_refused = "constants not copied";
+        } else if (rings.constants_size < constant_words * 4) {
+            depth_refused = "constants too short";
+        } else if (rigid_kind && !rigid_ok(native_kind == SPARTAN_DEPTH_SHADOW ? 36 : 60)) {
+            depth_refused = "rigid pass with bones";
+        } else if (rigid_kind || ((native_kind == SPARTAN_DEPTH_PREPASS_A ||
+                                   native_kind == SPARTAN_DEPTH_PREPASS_ALPHA) && bones.GetSize() == 0)) {
+            rings.bones_offset = rings.constants_offset;
+            rings.bones_size = rings.constants_size;
+            rings.bones_buffer = rings.constants_buffer;
+        } else if (!palette_used && !bones_from_palette &&
+                   !CopyNativeConstants(bones, rings.bones_offset, rings.bones_size, rings.bones_buffer, true)) {
+            depth_refused = "bones not copied";
+        }
+        if (!depth_refused && velocity && !palette_used &&
+            !CopyNativeConstants(prev_bones, rings.prev_bones_offset, rings.prev_bones_size,
+                                 rings.prev_bones_buffer, true)) {
+            depth_refused = "previous bones not copied";
+        }
+        if (!depth_refused) {
+            if (!native_renderer) {
+                native_renderer = std::make_unique<Native::Renderer>(instance, scheduler);
+            }
+            static u32 verify_every = 0;
+            const bool verify = Native::Renderer::VerifyEnabled() && ++verify_every % NativeVerifyEvery() == 0;
+            if (verify) {
+                rings.kind |= NativeVerifyBit; // also drawn by the emulation right after (DepthVerifyFinish)
+                verify_rings = rings;
+            } else {
+                PostDraw(native_ref_pipeline, nullptr, true, index_offset, nullptr, nullptr, &rings);
+                native_count(true);
+                return;
+            }
+        } else {
+            static bool said = false;
+            if (!std::exchange(said, true)) {
+                std::printf("Native renderer: pre-pass through the emulation (%s; bones %u bytes, constants "
+                            "%u bytes)\n",
+                            depth_refused, bones.GetSize(), constants.GetSize());
+            }
+        }
+    }
+    if (native_mesh && !verify_rings) {
+        native_count(false);
+    }
+    if (prepared) {
+        draw_prep->Translated(*prepared);
+    }
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
+    if (native_mesh && pipeline && !verify_rings) {
+        // The first draw of each native kind goes through the emulation; its pipeline then sets up the
+        // render pass of the native ones (single sample, no motion vectors; its color slot has no
+        // target: NativeDepthKind).
+        const auto& key = pipeline->GetGraphicsKey();
+        const auto& fetch = pipeline->GetFetchShader();
+        if ((key.num_samples == 1 || NativeMsaa()) && !key.motion_vectors && fetch &&
+            fetch->attributes.size() >= (native_kind == SPARTAN_DEPTH_SHADOW || native_kind == SPARTAN_NATIVE_VELOCITY ? 1u
+                                         : native_kind == SPARTAN_DEPTH_SHADOW_ALPHA ? 2u
+                                         : native_kind == SPARTAN_DEPTH_SHADOW_ALPHA_BONES ? 4u
+                                         : native_kind == SPARTAN_DEPTH_PREPASS_ALPHA ? 5u : 3u)) {
+            native_ref[native_kind - 1] = pipeline;
+        } else {
+            static bool said = false;
+            if (!std::exchange(said, true)) {
+                std::printf("Native renderer: pre-pass through the emulation (samples %u, motion "
+                            "vectors %u, clip space %u, fetch attributes %zu)\n",
+                            u32(key.num_samples), u32(key.motion_vectors), u32(key.clip_space),
+                            fetch ? fetch->attributes.size() : size_t(0));
+            }
+        }
+    }
     if (prepared) {
         draw_prep->Count(pipeline != nullptr &&
                          prepared->state.load(std::memory_order_acquire) == PreparedDraw::Ready &&
@@ -1626,6 +4777,214 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
         return;
     }
     if (pipelined && FilterDrawPasses()) {
+        if (verify_rings) {
+            PostDraw(native_ref_pipeline, nullptr, true, index_offset, nullptr, nullptr, &*verify_rings);
+        }
+        // A material of the engine's mesh call drawn natively with its translated shaders (the
+        // pipeline selected above); its vertex inputs come from this draw's fetch shader.
+        const auto* material_fs = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        const auto* material_vs = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+        const bool engine_material = engine_mesh && engine_mesh->mesh_kind == SPARTAN_NATIVE_MATERIAL;
+        // Why an engine material stays emulated (nullptr: it goes native).
+        const char* material_refused = nullptr;
+        if (engine_material) {
+            const auto& lr = liverpool->regs;
+            const char* ineligible = nullptr;
+            material_refused =
+                !material_fs || !material_vs ? "stages"
+                : !is_indexed ? "not indexed"
+                : !SpartanToggle::Disabled(SpartanToggle::NativeMesh) ? "switch off"
+                : lr.clipper_control.user_clip_plane_enable != 0 ? "clip planes"
+                : lr.num_instances.NumInstances() != 1 ? "instances"
+                : lr.num_indices == 0 ? "no vertices"
+                : !lr.depth_buffer.DepthValid() ? "no depth"
+                : lr.index_buffer_type.index_type != AmdGpu::IndexType::Index16 ? "32-bit indices"
+                : lr.polygon_control.enable_polygon_mode ? "polygon mode"
+                : !instance.IsVertexInputDynamicState() || instance.MaxPushDescriptors() == 0 ? "device"
+                : !MaterialEligible(*pipeline, false, &ineligible) ? ineligible
+                : nullptr;
+        }
+        if (engine_material && !material_refused) {
+            NativeMesh rings{.kind = SPARTAN_NATIVE_MATERIAL};
+            const auto* vs = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+            const auto& pipeline_fetch = pipeline->GetFetchShader();
+            const KnownInputs known{pipeline_fetch ? &*pipeline_fetch : nullptr,
+                                    used_prepared ? used_prepared->vertex.buffers : nullptr};
+            const bool use_known = known.fetch && known.sharps && used_prepared->vertex.valid &&
+                                   used_prepared->vertex.count == known.fetch->attributes.size();
+            input_refusal = nullptr;
+            if (vs && ReadVelocityInputs(*vs, liverpool->regs.vs_program.user_data, memory, rings.inputs,
+                                         rings.locations, rings.num_inputs, rings.vertex_offset_sgpr, 0u,
+                                         false, use_known ? &known : nullptr, true)) {
+                if (!native_renderer) {
+                    native_renderer = std::make_unique<Native::Renderer>(instance, scheduler);
+                }
+                static u32 verify_every = 0;
+                // The check copies color target 0; with more targets the emulated twin writes the others
+                // again, which only matches without blending.
+                const auto& material_key = pipeline->GetGraphicsKey();
+                const bool checkable =
+                    material_key.num_color_attachments == 1 ||
+                    std::ranges::none_of(std::span{material_key.blend_controls.data(), material_key.num_color_attachments},
+                                         [](const auto& blend) { return blend.enable; });
+                if (Native::Renderer::VerifyEnabled() && checkable && ++verify_every % NativeVerifyEvery() == 0) {
+                    rings.kind |= NativeVerifyBit; // also drawn by the emulation right after
+                    // With its prepared resources, as the unmarked draws below: PostDraw may send it emulated.
+                    if (!PostDraw(pipeline, used_prepared, true, index_offset, nullptr, nullptr, &rings)) {
+                        return; // it went to the emulation as it is: no twin
+                    }
+                    material_refused = "checked twin";
+                } else {
+                    if (PostDraw(pipeline, used_prepared, true, index_offset, nullptr, nullptr, &rings)) {
+                        static u64 drawn = 0;
+                        if ((++drawn & 0xffff) == 1) {
+                            std::printf("Native renderer: material %llu draws\n", (unsigned long long)drawn);
+                        }
+                    }
+                    return;
+                }
+            } else {
+                material_refused = "vertex inputs";
+                if (vs && FirstSeen((vs->pgm_hash * 0x9e3779b97f4a7c15ull ^
+                                     reinterpret_cast<uintptr_t>(input_refusal)) | 1)) {
+                    std::printf("Native renderer: an engine material stays emulated: vs %016llx vertex "
+                                "inputs: %s\n", (unsigned long long)vs->pgm_hash,
+                                input_refusal ? input_refusal : "no vertex shader");
+                }
+            }
+        }
+        // SPARTAN_NATIVE_FULLSCREEN (non-indexed draws: the post chain's full-screen triangles)
+        // and SPARTAN_NATIVE_INDEXED=1 (indexed draws outside the engine's mesh calls): drawn
+        // natively as materials, with or without depth target, vertex inputs or color target 0, and
+        // without color target at all (stage B records nothing when no target is left). They may
+        // sample depth images that are not their targets. Into a display buffer only at
+        // SPARTAN_NATIVE_FULLSCREEN=2. RectList and QuadList draw with the emulation's pipeline,
+        // whose own tessellation stages expand them. The native depth kinds' draws and the
+        // emulated twin of a checked one stay emulated.
+        const bool unmarked_indexed = is_indexed && !engine_mesh && !native_mesh && !verify_rings && NativeIndexed();
+        const bool unmarked_tried = (!is_indexed && NativeFullscreen()) || unmarked_indexed;
+        const char* unmarked_refused = nullptr;
+        if (unmarked_tried) {
+            const NativeRefusalTable table = is_indexed ? RefusedIndexedA : RefusedFullscreenA;
+            const auto& r = liverpool->regs;
+            const auto& key = pipeline->GetGraphicsKey();
+            const auto prim = key.prim_type;
+            const auto& pipeline_fetch = pipeline->GetFetchShader();
+            // No color target: a depth or stencil draw, with or without pixel shader (stage B draws
+            // nothing when it has no depth or stencil attachment either).
+            const bool depth_only = key.num_color_attachments == 0;
+            const bool stages = material_vs && (material_fs || depth_only);
+            const char* ineligible = nullptr;
+            const char* refused =
+                !stages ? "stages"
+                : r.num_indices == 0 ? "no vertices"
+                : r.num_instances.NumInstances() != 1 ? "instances"
+                : r.clipper_control.user_clip_plane_enable != 0 ? "clip planes"
+                : r.polygon_control.enable_polygon_mode ? "polygon mode"
+                : !instance.IsVertexInputDynamicState() || instance.MaxPushDescriptors() == 0 ? "device"
+                : PrimitiveRefusal(prim) ? PrimitiveRefusal(prim)
+                : r.color_buffers[0] && NativeFullscreen() < 2 &&
+                        FrameCapture::IsDisplayBuffer(r.color_buffers[0].Address())
+                    ? "display target"
+                // The emulation follows these passes with its HDR ones, and tags the video frame.
+                : (key.hdr_targets & 1u) && material_fs &&
+                        (material_fs->pgm_hash == SpartanHdr::GradeLutProgram ||
+                         material_fs->pgm_hash == SpartanHdr::FrameCopyProgram)
+                    ? "HDR pass"
+                : material_fs && material_fs->pgm_hash == SpartanHdr::VideoConvertProgram ? "video convert"
+                : !MaterialEligible(*pipeline, depth_only, &ineligible) ? ineligible
+                : nullptr;
+            if (ineligible) {
+                // Once per case: the shaders and why their pipeline stays emulated.
+                const u64 vs_hash = material_vs ? material_vs->pgm_hash : 0;
+                const u64 ps_hash = material_fs ? material_fs->pgm_hash : 0;
+                if (FirstSeen(((vs_hash * 0x9e3779b97f4a7c15ull ^ ps_hash) * 31 ^
+                               reinterpret_cast<uintptr_t>(ineligible)) | 1)) {
+                    std::printf("Native renderer: a %s draw stays emulated: vs %016llx ps %016llx, %s "
+                                "(color targets %u, samples %u)\n",
+                                is_indexed ? "indexed" : "fullscreen", (unsigned long long)vs_hash,
+                                (unsigned long long)ps_hash, ineligible, u32(key.num_color_attachments),
+                                u32(key.num_samples));
+                }
+            }
+            if (!stages) {
+                // Once per shape: the stages the pipeline has, its color targets and depth.
+                u32 shape = u32(key.num_color_attachments) << 8 | u32(r.depth_buffer.DepthValid()) << 7 |
+                            u32(is_indexed) << 6;
+                for (u32 i = 0; i < Shader::MaxStageTypes; ++i) {
+                    shape |= pipeline->GetStages()[i] ? 1u << i : 0u;
+                }
+                if (FirstSeen(u64(shape) << 32 | 0x5eed)) {
+                    std::string names;
+                    static constexpr const char* stage_names[] = {"FS", "TCS", "TES", "VS", "GS", "CS"};
+                    static_assert(std::size(stage_names) == Shader::MaxStageTypes);
+                    for (u32 i = 0; i < Shader::MaxStageTypes; ++i) {
+                        if (pipeline->GetStages()[i]) {
+                            names += names.empty() ? stage_names[i] : std::string{"+"} + stage_names[i];
+                        }
+                    }
+                    std::printf("Native renderer: a %s draw has stages %s (color targets %u, depth %u) and "
+                                "stays emulated\n",
+                                is_indexed ? "indexed" : "fullscreen", names.empty() ? "none" : names.c_str(),
+                                u32(key.num_color_attachments), u32(r.depth_buffer.DepthValid()));
+                }
+            }
+            NativeMesh rings{.kind = u32(SPARTAN_NATIVE_MATERIAL) | NativeUnmarkedBit |
+                                     (is_indexed ? 0u : NativeNoIndexBit)};
+            if (!refused && FallbackPipeline(pipeline).load(std::memory_order_relaxed) == pipeline) {
+                const u64 sampled = SampledKey(*pipeline, r);
+                if (UnmarkedFallback(sampled).load(std::memory_order_relaxed) == sampled) {
+                    refused = "samples its target or a stencil (seen on stage B)";
+                }
+            }
+            if (!refused && pipeline_fetch && !pipeline_fetch->attributes.empty()) {
+                // The pipeline's parsed fetch shader (the emulation binds the draw's vertices by
+                // it), with the V#s a preparation worker read when there are; else read here.
+                const bool use_sharps = used_prepared && used_prepared->vertex.buffers && used_prepared->vertex.valid &&
+                                        used_prepared->vertex.count == pipeline_fetch->attributes.size();
+                const KnownInputs known{&*pipeline_fetch, use_sharps ? used_prepared->vertex.buffers : nullptr};
+                if (!ReadVelocityInputs(*material_vs, r.vs_program.user_data, memory, rings.inputs,
+                                        rings.locations, rings.num_inputs, rings.vertex_offset_sgpr, 0u,
+                                        false, &known, true)) {
+                    refused = "vertex inputs";
+                }
+            } else if (!refused) {
+                // No vertex inputs: the draw's offset as GetDrawOffsets finds it.
+                rings.vertex_offset_sgpr = pipeline_fetch ? pipeline_fetch->vertex_offset_sgpr : s8(-1);
+            }
+            if (!refused) {
+                if (!native_renderer) {
+                    native_renderer = std::make_unique<Native::Renderer>(instance, scheduler);
+                }
+                // With its prepared resources: a draw stage B gives back to DrawRecord keeps the
+                // emulation's fast paths. Buffers not in the ring are bound from the buffer cache
+                // on stage B (BindMaterial), so PostDraw sends it native.
+                PostDraw(pipeline, used_prepared, is_indexed, index_offset, nullptr, nullptr, &rings);
+                static std::array<u64, 2> drawn{};
+                if ((++drawn[is_indexed] & 0xfff) == 1) {
+                    std::printf("Native renderer: %s %llu draws\n", is_indexed ? "indexed" : "fullscreen",
+                                (unsigned long long)drawn[is_indexed]);
+                }
+                return;
+            }
+            NativeRefused(table, refused);
+            unmarked_refused = refused;
+        }
+        // Why this draw stays emulated (the coverage breakdown, SPARTAN_FRAME_STATS).
+        if (SpartanStats::enabled) {
+            post_where = native_mesh || (verify_rings && !engine_material) ? "depth kind"
+                         : unmarked_tried                                  ? (is_indexed ? "indexed" : "fullscreen")
+                         : engine_material                                 ? "engine material"
+                         : engine_mesh                                     ? "engine mesh"
+                         : is_indexed                                      ? "indexed"
+                                                                           : "fullscreen";
+            post_why = verify_rings ? "checked twin"
+                       : native_mesh ? (native_ref_pipeline ? depth_refused : "no reference pass")
+                       : unmarked_tried  ? unmarked_refused
+                       : engine_material ? material_refused
+                       : engine_mesh     ? "kind without a native path"
+                                         : "switch off";
+        }
         PostDraw(pipeline, used_prepared, is_indexed, index_offset);
         return;
     }
@@ -1662,25 +5021,28 @@ void Rasterizer::DiagPassBoundary(bool force) {
     diag_addresses = force ? std::array<VAddr, 8>{} : addresses;
 }
 
-void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
-                            bool is_indexed, u32 index_offset) {
-    std::unique_lock<SpartanSpin::RecursiveLock> resolve_guard{resolve_lock, std::defer_lock};
-    if (lock_resolve) {
-        resolve_guard.lock();
+void Rasterizer::StartFrame(VideoCore::ImageId display) {
+    scene_started = false;
+    const bool upscaler_changed = upscaler->OnFrameStart();
+    camera_motion->OnDisplayPass(display);
+    if (upscaler_changed) {
+        object_motion->InvalidateHistory();
+        camera_motion->InvalidateHistory();
     }
-    // A block recorded next to others polls once before it (FlushBlock), not per draw.
-    if (DrawPipe::OnStageB() && !lock_resolve) {
-        FrameCapture::Poll();
-        scheduler.PopPendingOperations();
-        StageLap(SpartanStageProfile::Pending);
-    }
-    upscaler->RunPending();
-    DiagPassBoundary(false);
-    const auto& regs = Regs();
+    camera_motion->SetJitter(upscaler->Jitter());
+    object_motion->OnFrameStart();
+    NoteFrameStart();
+    static const char* scene_debug = std::getenv("SPARTAN_SCENE_DEBUG");
+    scene_debug_frame = scene_debug && std::remove(scene_debug) == 0;
+    scene_targets->debug = scene_debug_frame;
+}
+
+void Rasterizer::NoteDisplayDraw() {
     // spartanport: the pass copying a finished frame to a display buffer; the previous draw's
     // target is that frame. SpartanPort copies with two draws and draws its HUD there too: the
     // frame starts once per display pass (scene TAA) or per display buffer (everything else), a
     // second start would drop the camera history every frame.
+    const auto& regs = Regs();
     const auto display_address = regs.color_buffers[0].Address();
     const bool display_draw = regs.color_buffers[0] && FrameCapture::IsDisplayBuffer(display_address);
     const bool new_display_pass = display_draw && !in_display_pass;
@@ -1699,29 +5061,60 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         start_frame = camera_motion->Enabled() && new_display_pass && !repeated_frame;
     } else {
         start_frame = camera_motion->Enabled() && new_display_buffer;
+        // Pit of Tartarus draws its scene into the display buffer it presents next, before the
+        // composite (18/12): that is not a frame start, or the scene depth is dropped mid-scene and
+        // the upscale never runs. Its display copy after the composite starts the frame. A scene that
+        // never composites stops the skipping after 2000 draws.
+        const bool mid_scene = start_frame && camera_motion->Ready() &&
+                               upscaler->Enabled() && upscaler->SceneOpen();
+        if (mid_scene && display_skip_draws < 2000) {
+            ++display_skip_draws;
+            return;
+        }
+        if (start_frame) display_skip_draws = 0;
+        // Frames that start at their pre-pass (StartsAtPrepass); menus and loading screens have none.
+        if (start_frame && upscaler->StartsAtPrepass() && ++prepass_start_buffers < 8) {
+            start_frame = false;
+        }
     }
     if (new_display_buffer) {
         last_display_buffer = display_address;
     }
     if (start_frame) {
-        scene_started = false;
-        const bool upscaler_changed = upscaler->OnFrameStart();
-        camera_motion->OnDisplayPass(cb_descs[0].first);
-        if (upscaler_changed) {
-            object_motion->InvalidateHistory();
-            camera_motion->InvalidateHistory();
-        }
-        camera_motion->SetJitter(upscaler->Jitter());
-        object_motion->OnFrameStart();
-        NoteFrameStart();
-        static const char* scene_debug = std::getenv("SPARTAN_SCENE_DEBUG");
-        scene_debug_frame = scene_debug && std::remove(scene_debug) == 0;
-        scene_targets->debug = scene_debug_frame;
+        StartFrame(cb_descs[0].first);
     } else if (!camera_motion->Enabled() && new_display_buffer) {
         // Without an upscaler: still count the frame (SPARTAN_GPU_PROFILE, SPARTAN_BUFFER_STATS),
         // once per display buffer since the HUD draws into it as well.
         // ponytail: assumes flips rotate display buffers; a single-buffer game counts one frame.
         NoteFrameStart();
+    }
+}
+
+void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
+                            bool is_indexed, u32 index_offset) {
+    const char* emulated_where = std::exchange(record_where, nullptr);
+    const char* emulated_why = std::exchange(record_why, nullptr);
+    draw_recorded = true;
+    std::unique_lock<SpartanSpin::RecursiveLock> resolve_guard{resolve_lock, std::defer_lock};
+    if (lock_resolve) {
+        resolve_guard.lock();
+    }
+    // A block recorded next to others polls once before it (FlushBlock), not per draw.
+    if (DrawPipe::OnStageB() && !lock_resolve) {
+        FrameCapture::Poll();
+        scheduler.PopPendingOperations();
+        StageLap(SpartanStageProfile::Pending);
+    }
+    // A native full-screen draw that fell back here already ran the upscaler's pending work and
+    // per-draw hooks (DrawNativeMesh): running them again would trigger the upscale twice.
+    const bool hooks_ran = std::exchange(draw_hooks_ran, false);
+    if (!hooks_ran) {
+        upscaler->RunPending();
+    }
+    DiagPassBoundary(false);
+    const auto& regs = Regs();
+    if (!hooks_ran) { // else DrawNativeMesh already noted this draw
+        NoteDisplayDraw();
     }
     bind_prepared = used_prepared;
     motion_draw = pipeline->GetGraphicsKey().motion_vectors;
@@ -1730,18 +5123,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
 
     PrepareRenderState(pipeline);
     StageLap(SpartanStageProfile::RenderState);
-    if (upscaler->Enabled() && pipeline->GetGraphicsKey().mrt_mask) {
-        upscaler->OnGraphicsDraw(pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash,
-                                 cb_descs[0].first);
-    }
-    if (upscaler->Enabled() && std::popcount(UiColorMask(pipeline, true)) == 1) {
-        const auto& viewport = Regs().viewports[0];
-        upscaler->OnDraw(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
-                         cb_descs[0].first, db_desc.first,
-                         UiComposition::NativeViewport(viewport.xscale * 2, viewport.yscale * 2));
-        if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)]) {
-            upscaler->OnPixelShader(ps->pgm_hash, cb_descs[0].first);
-        }
+    if (!hooks_ran) {
+        UpscalerDrawHooks(pipeline);
     }
     StageLap(SpartanStageProfile::Frame);
     const PreparedDraw* draw_prepared = bind_prepared;
@@ -1894,25 +5277,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (lock_resolve) {
         resolve_guard.lock(); // the upscaler's jitter
     }
-    // spartanport: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
-    // full-screen quad leaves an edge column unwritten). God of War III's screen passes are a
-    // triangle (3 indices) or a strip quad (4); its sky and sun glow are quads of 6 indices that
-    // belong to the world and must move with the jitter like the rest of the scene.
-    draw_jitter = {};
-    if (upscaler->Enabled() && JitteredDepth(db_desc.first)) {
-        if (upscaler->SceneTaa()) {
-            if (regs.num_indices > (camera_motion->ViewProjectionCamera() ? 4u : 6u) ||
-                regs.num_instances.NumInstances() > 1) {
-                draw_jitter = upscaler->Jitter();
-                upscaler->NoteJitterDraw(regs.IsClipDisabled() ? 2u
-                                         : (draw_jitter[0] != 0.0f || draw_jitter[1] != 0.0f) ? 0u : 3u);
-            } else {
-                upscaler->NoteJitterDraw(1);
-            }
-        } else if (regs.num_indices > 6 || regs.num_instances.NumInstances() > 1) {
-            draw_jitter = upscaler->Jitter();
-        }
-    }
+    SetDrawJitter();
     // The rest records this draw's own state into the block's stream.
     if (resolve_guard.owns_lock()) {
         resolve_guard.unlock();
@@ -1931,6 +5296,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     const u32 num_instances = regs.num_instances.NumInstances();
     const u32 first_vertex = vertex_offset;
     const u32 first_instance = instance_offset;
+    // A native material draw after this one, even in the same pass, has to bind its own again.
+    scheduler.GetDynamicState().bound_pipeline = nullptr;
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         const auto draw = [&] {
             if (is_indexed) {
@@ -1972,6 +5339,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     DebugState.IncDrawCall();
+    SpartanStats::Count(SpartanStats::coverage.draws_emulated);
+    NoteEmulated(emulated_where ? emulated_where : DrawPipe::OnStageB() ? "draw pipe" : "not pipelined",
+                 emulated_why ? emulated_why : "unlabelled", *pipeline, is_indexed);
 
     ResetBindings(false);
     scheduler.KickRecording();
@@ -1981,6 +5351,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
                               u32 max_count, VAddr count_address, u16 vertex_sgpr_offset,
                               u16 instance_sgpr_offset) {
     RENDERER_TRACE;
+    SpartanStats::Count(SpartanStats::indirect_draws);
     // spartanport: like direct draws, handed to the recording thread after the pipeline selection
     // (else the GPU thread waited here for a whole frame of queued draws).
     const bool pipelined = UseDrawPipe() && FilterDrawPasses() &&
@@ -2086,6 +5457,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const u64 args_offset = base;
     const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
     const u64 counts_offset = count_address != 0 ? count_offset : 0;
+    scheduler.GetDynamicState().bound_pipeline = nullptr; // as in DrawRecord
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         for (const vk::Pipeline bound : {handle, square}) {
             if (!bound) {
@@ -2107,6 +5479,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         }
     });
     DebugState.IncDrawCall();
+    SpartanStats::Count(SpartanStats::coverage.draws_emulated);
+    NoteEmulated("indirect", "no native path", *pipeline, is_indexed);
 
     ResetBindings(false);
     scheduler.KickRecording();
@@ -2159,8 +5533,27 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     if (ExecuteShaderHLE(cs, Regs(), cs_program, *this)) {
         return;
     }
+    if (NativeCompute() || SpartanStats::enabled) {
+        LogDispatch(*pipeline, false);
+    }
+    bool native = false; // bound by BindNativeCompute; the rest is the same for both
+    if (NativeCompute()) {
+        // The copies and clears the emulation recognizes in a dispatch are done there (or the
+        // dispatch skipped), as BindResources does first.
+        if (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) || IsComputeImageClear(pipeline)) {
+            return;
+        }
+        native = BindNativeCompute(*pipeline);
+        if (!native) {
+            NativeRefused(RefusedDispatch, bind_refusal);
+            if (needs_barrier) {
+                runtime.FlushBarriers(); // the emulation's bind would not queue these transitions again
+            }
+            ResetBindings(true);
+        }
+    }
 
-    if (!BindResources(pipeline)) {
+    if (!native && !BindResources(pipeline)) {
         return;
     }
 
@@ -2188,6 +5581,14 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
         }
     });
     DebugState.IncDispatch();
+    SpartanStats::Count(native ? SpartanStats::coverage.dispatches_native
+                               : SpartanStats::coverage.dispatches_recorded);
+    if (native) {
+        static u64 dispatched = 0;
+        if ((++dispatched & 0xfff) == 1) {
+            std::printf("Native renderer: compute %llu dispatches\n", (unsigned long long)dispatched);
+        }
+    }
 
     // spartanport diagnostics: SPARTAN_DIAG_IMAGES=1 writes the images a dispatch read and wrote, after
     // it, while a frame capture records (SPARTAN_CAPTURE_TRIGGER).
@@ -2210,6 +5611,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
 
 void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     RENDERER_TRACE;
+    SpartanStats::Count(SpartanStats::indirect_dispatches);
     // spartanport: handed to the recording thread like direct dispatches.
     const bool pipelined = UseDrawPipe() && !SpartanToggle::Disabled(SpartanToggle::PipelinedIndirectDraws);
     if (!pipelined) {
@@ -2231,6 +5633,9 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
                                         u32 size) {
     scheduler.PopPendingOperations();
     const u32 offset = 0;
+    if (NativeCompute() || SpartanStats::enabled) {
+        LogDispatch(*pipeline, true); // stays emulated: its group counts are in GPU memory
+    }
 
     if (!BindResources(pipeline)) {
         return;
@@ -2260,6 +5665,7 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
         }
     });
     DebugState.IncDispatch();
+    SpartanStats::Count(SpartanStats::coverage.dispatches_recorded);
 
     ResetBindings(true);
     scheduler.KickRecording();
@@ -2817,7 +6223,7 @@ void Rasterizer::EmitIndexBuffer() {
     });
 }
 
-void Rasterizer::ResolveIndexBuffer(u32 index_offset) {
+void Rasterizer::ResolveIndexBuffer(u32 index_offset, bool resident) {
     const auto& regs = Regs();
 
     // Figure out index type and size.
@@ -2829,8 +6235,9 @@ void Rasterizer::ResolveIndexBuffer(u32 index_offset) {
 
     // Bind index buffer.
     const u32 index_buffer_size = regs.num_indices * index_size;
-    const auto [buffer, offset] =
-        buffer_cache.ObtainBuffer(index_address, index_buffer_size, false);
+    const auto [buffer, offset] = resident ? ObtainMeshRange(index_address, index_buffer_size)
+                                           : buffer_cache.ObtainBuffer(index_address, index_buffer_size, false,
+                                                                       false, false);
     needs_barrier |= runtime.IsBufferAccessed(buffer, offset, index_buffer_size);
     index_bind = {buffer->Handle(), offset, index_type};
 }
@@ -2950,6 +6357,7 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     // Perform image copy
     VideoCore::Image& src_image = desc0.is_written ? image1 : image0;
     VideoCore::Image& dst_image = desc0.is_written ? image0 : image1;
+    SpartanStats::copy_origin = "guest compute copy (a dispatch recognized as one)";
     runtime.CopyColorAndDepth(&src_image, &dst_image);
     return true;
 }
@@ -3801,6 +7209,34 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     return state;
 }
 
+void Rasterizer::NoteSceneColorRead(u64 ps_hash) {
+    // spartanport: the game never clears the image it lights the scene into: its own camera always
+    // has scenery behind every pixel. A turned camera sees past the scenery's edge, where the old
+    // content blows out to white. Once the resolve has read the image, its next pass (the next
+    // frame's first) starts it black. Command order, so no frame boundary to guess.
+    const auto& settings = SpartanSettings::Get();
+    if (!settings.shoulder_camera.load(std::memory_order_relaxed) &&
+        !settings.free_camera.load(std::memory_order_relaxed)) {
+        read_scene_color = 0;
+        return;
+    }
+    if (ps_hash != 0x475a4146e3a74097ull && ps_hash != 0x4add57aa5eec8eb1ull) { // the resolve
+        return;
+    }
+    if (!cb_descs[0].first) {
+        return;
+    }
+    const auto& output = texture_cache.GetImage(cb_descs[0].first);
+    for (const auto id : bound_images) {
+        const auto& image = texture_cache.GetImage(id);
+        if (!image.binding.is_target && image.info.pixel_format == vk::Format::eR8G8B8A8Srgb &&
+            image.info.size.width == output.info.size.width &&
+            image.info.size.height == output.info.size.height) {
+            read_scene_color = image.info.guest_address;
+        }
+    }
+}
+
 RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     attachment_feedback_loop = false;
     hdr_skip = false;
@@ -3816,6 +7252,9 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     const auto& key = pipeline->GetGraphicsKey();
     if (std::popcount(key.mrt_mask & 0x7f) >= 5 && db_desc.first &&
         scene_targets->EligibleScene(texture_cache.GetImage(db_desc.first))) scene_started = true;
+    if (key.mrt_mask) {
+        NoteSceneColorRead(pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash);
+    }
     // A proxy attachment cannot represent MSAA or a feedback loop that reads the
     // same image through the guest's native descriptor during this draw.
     bool reduced = scene_started && upscaler->RasterScaling() && key.num_samples == 1 &&
@@ -3903,8 +7342,15 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         const auto mip = image_view.info.range.base.level;
 
         const auto& col_buf = regs.color_buffers[cb];
-        const bool is_clear = texture_cache.IsMetaCleared(col_buf.CmaskAddress(), slice);
+        const bool meta_clear = texture_cache.IsMetaCleared(col_buf.CmaskAddress(), slice);
         texture_cache.TouchMeta(col_buf.CmaskAddress(), slice, false);
+        // spartanport: the frame's first pass into the lit scene (see NoteSceneColorRead).
+        const bool void_clear = cb == 0 && read_scene_color && slice == 0 && mip == 0 &&
+                                image->info.guest_address == read_scene_color;
+        if (void_clear) {
+            read_scene_color = 0;
+        }
+        const bool is_clear = meta_clear || void_clear;
 
         // spartanport: native-HDR float scene targets (spartanport_hdr_targets.h). The pipeline was
         // made for an RGBA16F first attachment exactly when this draw goes to the image's float proxy;
@@ -3965,7 +7411,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         state.num_layers = std::min<u32>(state.num_layers, image_view.info.range.extent.layers);
 
         const auto clear_value =
-            is_clear ? LiverpoolToVK::ColorBufferClearValue(col_buf) : vk::ClearValue{};
+            meta_clear ? LiverpoolToVK::ColorBufferClearValue(col_buf) : vk::ClearValue{};
         auto& attachment = state.color_attachments[cb];
         attachment.image_view = *image_view.image_view;
         attachment.image_layout = runtime.Layout(*image);
@@ -4211,6 +7657,7 @@ void Rasterizer::Resolve() {
     ScopeMarkerBegin(fmt::format("Resolve:MRT0={:#x}:MRT1={:#x}",
                                  Regs().color_buffers[0].Address(),
                                  Regs().color_buffers[1].Address()));
+    SpartanStats::copy_origin = "guest resolve (color buffer resolve mode)";
     runtime.ResolveImage(&mrt0_image, &mrt1_image, mrt0_desc.view_info.range,
                          mrt1_desc.view_info.range);
     ScopeMarkerEnd();
@@ -4238,6 +7685,7 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
         regs.depth_buffer.StencilAddress(), regs.depth_buffer.DepthWriteAddress(),
         regs.depth_buffer.StencilWriteAddress()));
 
+    SpartanStats::copy_origin = "guest depth/stencil copy (DB copy mode)";
     runtime.CopyDepthStencil(&read_image, &write_image, sub_range);
 
     ScopeMarkerEnd();
@@ -4311,6 +7759,10 @@ bool Rasterizer::InvalidateMemory(VAddr addr, u64 size, bool assume_locks) {
         return false;
     }
     texture_cache.ResolveReadbacks(addr, size, assume_locks, VideoCore::ReadbackSource::CpuWrite);
+    texture_cache.ReleaseLazyReadbacks(addr, size, assume_locks);
+    if (SpartanStats::enabled) {
+        texture_cache.NoteReadbackTouch(addr, size, "CPU write (or unmap)", "InvalidateMemory");
+    }
     buffer_cache.InvalidateMemory(addr, size, assume_locks);
     texture_cache.InvalidateMemory(addr, size);
     return true;
@@ -4333,6 +7785,12 @@ bool Rasterizer::ReadMemory(VAddr addr, u64 size, bool assume_locks) {
     }
     const bool image_readback =
         texture_cache.ResolveReadbacks(addr, size, assume_locks, VideoCore::ReadbackSource::CpuRead);
+    texture_cache.ReleaseLazyReadbacks(addr, size, assume_locks);
+    if (SpartanStats::enabled) {
+        // Only while a readback is pending, and not with SPARTAN_STALE_READBACK=1 (reads then do
+        // not fault).
+        texture_cache.NoteReadbackTouch(addr, size, "CPU read (page fault)", "ReadMemory");
+    }
     if (!image_readback || buffer_cache.IsRegionGpuModified(addr, size)) {
         buffer_cache.ReadMemory(addr, size, false, assume_locks);
     }
@@ -4380,18 +7838,60 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     }
 }
 
-void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
-    UpdateViewportScissorState();
-    UpdateDepthStencilState();
-    UpdatePrimitiveState(is_indexed);
-    UpdateRasterizationState();
-    UpdateColorBlendingState(pipeline);
-
+void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) {
     auto& dynamic_state = scheduler.GetDynamicState();
+    // Only stage B's own registers have their changes followed (ParsePacket): not the live ones of a
+    // draw stage A records itself, nor a block resolver's (ApplyRegBlocks).
+    const bool tracked = owned && stage_regs == &pipe_regs;
+    const DynamicInputs inputs{Regs().primitive_type, is_indexed, target_scale, draw_jitter};
+    const bool settled = tracked && dynamic_state.settled &&
+                         inputs.primitive_type == dynamic_inputs.primitive_type;
+    const bool viewport_same = settled && !viewport_regs_changed &&
+                               inputs.target_scale == dynamic_inputs.target_scale &&
+                               inputs.draw_jitter == dynamic_inputs.draw_jitter;
+    const bool rest_same = settled && !dynamic_regs_changed &&
+                           inputs.is_indexed == dynamic_inputs.is_indexed &&
+                           dynamic_state.feedback_loop_enabled == attachment_feedback_loop &&
+                           dynamic_state.color_write_masks == pipeline->GetGraphicsKey().write_masks;
+    const bool verify = (viewport_same || rest_same) && VerifyInterval();
+    if (viewport_same && rest_same && !verify) {
+        return;
+    }
+    const auto update_rest = [&] {
+        UpdateDepthStencilState();
+        UpdatePrimitiveState(is_indexed);
+        UpdateRasterizationState();
+        UpdateColorBlendingState(pipeline);
+    };
+    if (verify) { // what counts as unchanged, made again: nothing of it may differ
+        const bool was_dirty = dynamic_state.AnyDirty();
+        if (viewport_same) {
+            UpdateViewportScissorState();
+        }
+        if (rest_same) {
+            update_rest();
+        }
+        if (!was_dirty && dynamic_state.AnyDirty()) {
+            static u64 missed = 0;
+            std::printf("Draw pipe verify: dynamic state changed though its registers did not (%llu)\n",
+                        static_cast<unsigned long long>(++missed));
+        }
+    }
+    if (!viewport_same) {
+        UpdateViewportScissorState();
+    }
+    if (!rest_same) {
+        update_rest();
+    }
     dynamic_state.CommitWith(instance.IsDepthBoundsSupported(),
                              instance.IsDynamicColorWriteMaskSupported(),
                              instance.IsAttachmentFeedbackLoopLayoutSupported(),
                              [&](auto&& command) { scheduler.Record(std::move(command)); });
+    dynamic_state.settled = tracked;
+    if (tracked) {
+        dynamic_regs_changed = viewport_regs_changed = false;
+        dynamic_inputs = inputs;
+    }
 }
 
 void Rasterizer::UpdateViewportScissorState() const {
@@ -4797,11 +8297,35 @@ void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& s
     });
 }
 
+// Every SpartanRenderer::Window frames: which renderer drew them (overlay, F1 menu and log).
+static void NoteRenderer(bool pipelined) {
+    using namespace SpartanRenderer;
+    static u64 seen_draws = 0, seen_native = 0;
+    const u64 draws = SpartanStats::draws.load(std::memory_order_relaxed) +
+                      SpartanStats::indirect_draws.load(std::memory_order_relaxed);
+    const u64 native = SpartanStats::coverage.draws_native.load(std::memory_order_relaxed);
+    const State now = state.load(std::memory_order_relaxed);
+    const State next = Next(now, draws - seen_draws, native - seen_native);
+    seen_draws = draws;
+    seen_native = native;
+    if (next == now) {
+        return;
+    }
+    refusal = pipelined ? nullptr : "it needs the two-stage GPU pipeline";
+    state = next;
+    std::printf("Renderer in use: %s%s%s\n", next == State::Native ? "native" : "emulated",
+                next == State::Emulated && Wanted() ? ", native asked for but " : "",
+                next == State::Emulated && Wanted() ? Refusal() : "");
+}
+
 void Rasterizer::NoteFrameStart() {
     if (auto* profiler = GpuProfiler::Get()) {
         profiler->BeginFrame();
     }
     const u64 frame = SpartanStats::gpu_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (frame % SpartanRenderer::Window == 0) {
+        NoteRenderer(UseDrawPipe());
+    }
     // SPARTAN_BUFFER_STATS=1: how many earlier frames the GPU has not finished when the GPU thread
     // starts a frame — the lag that decides whether guest memory can be read in place.
     static const bool stats = [] {

@@ -43,9 +43,10 @@ enum {
     /* Host-only actions of the keyboard map: dodge tilts the right stick (apply_dodge); rage and
      * grab press two buttons together (apply_combos); weapon_next and weapon_prev press the
      * d-pad button of the next or previous weapon (apply_weapon_cycle); camera turns the free
-     * camera off and on (apply_free_camera; bit 0 is not a button of the pad). */
+     * camera off and on (apply_free_camera; bit 0 is not a button of the pad); lock is the target
+     * lock: no bit is left, so it is both weapon steps at once, which ask for nothing. */
     DODGE=0x20000000, RAGE=0x10000000, GRAB=0x08000000, CAMERA_TOGGLE=0x1,
-    WEAPON_NEXT=0x04000000, WEAPON_PREV=0x02000000,
+    WEAPON_NEXT=0x04000000, WEAPON_PREV=0x02000000, TARGET_LOCK=WEAPON_NEXT|WEAPON_PREV,
     MOVE_UP=0x00010000, MOVE_DOWN=0x00020000, MOVE_LEFT=0x00040000, MOVE_RIGHT=0x00080000,
     LOOK_UP=0x00200000, LOOK_DOWN=0x00400000, LOOK_LEFT=0x00800000, LOOK_RIGHT=0x01000000,
     STICK_DIRECTIONS=MOVE_UP|MOVE_DOWN|MOVE_LEFT|MOVE_RIGHT|LOOK_UP|LOOK_DOWN|LOOK_LEFT|LOOK_RIGHT,
@@ -185,7 +186,7 @@ static const struct { const char *name; uint32_t ps; } ps_names[]={
     {"options",BTN_OPTIONS}, {"touchpad",CLICK_LEFT}, {"touchpad_left",CLICK_LEFT}, {"touchpad_right",CLICK_RIGHT},
     {"up",BTN_UP}, {"down",BTN_DOWN}, {"left",BTN_LEFT}, {"right",BTN_RIGHT},
     {"dodge",DODGE}, {"rage",RAGE}, {"grab",GRAB}, {"weapon_next",WEAPON_NEXT}, {"weapon_prev",WEAPON_PREV},
-    {"camera",CAMERA_TOGGLE},
+    {"camera",CAMERA_TOGGLE}, {"lock",TARGET_LOCK},
     {"move_up",MOVE_UP}, {"move_down",MOVE_DOWN}, {"move_left",MOVE_LEFT}, {"move_right",MOVE_RIGHT},
     {"look_up",LOOK_UP}, {"look_down",LOOK_DOWN}, {"look_left",LOOK_LEFT}, {"look_right",LOOK_RIGHT},
 };
@@ -212,8 +213,8 @@ static ButtonMap key_map={{
     {SDL_SCANCODE_W,MOVE_UP}, {SDL_SCANCODE_S,MOVE_DOWN}, {SDL_SCANCODE_A,MOVE_LEFT}, {SDL_SCANCODE_D,MOVE_RIGHT},
     {SDL_SCANCODE_UP,LOOK_UP}, {SDL_SCANCODE_DOWN,LOOK_DOWN},
     {SDL_SCANCODE_LEFT,LOOK_LEFT}, {SDL_SCANCODE_RIGHT,LOOK_RIGHT},
-    {SDL_SCANCODE_G,CAMERA_TOGGLE},
-},26};
+    {SDL_SCANCODE_G,CAMERA_TOGGLE}, {SDL_SCANCODE_T,TARGET_LOCK},
+},27};
 
 /* The triggers as gamepad-map sources, numbered above every SDL gamepad button. Mapping l2 or r2
  * takes the PS4 trigger off its physical trigger, so two inputs never fight over it. */
@@ -535,10 +536,13 @@ static int qte_rotation(uint64_t now) {
     return type-QTE_FIRST_ROTATION<QTE_ROTATIONS ? (int)(type-QTE_FIRST_ROTATION) : -1;
 }
 
-/* Any prompt on screen: a button, mashing, holding or a turn of the stick. */
-static bool qte_prompt_up(uint64_t now) {
-    if (qte_rotation(now)>=0) return true;
-    return spartanport_qte.block && (qte_active(now) & 1u<<SPARTAN_QTE_KIND_UPDATE);
+/* A QTE goes on, for the camera: a prompt of any kind, holding a button too (chests, doors), or the
+ * five seconds after one, as the frame rate's cap (QTE_FPS_HOLD_US): the next prompt may still come. */
+enum { QTE_CAMERA_HOLD_US=5000000 };
+static bool qte_going_on(uint64_t now) {
+    static uint64_t last;
+    if (qte_active(now)) last=now;
+    return last && now-last<QTE_CAMERA_HOLD_US;
 }
 
 /* A direction key (pressed or drawn) in the minigame: the next step, or back to the start. */
@@ -1104,7 +1108,11 @@ static void apply_dodge(PadData *d) {
  * The left stick (and the evade with L1) is turned with the camera: camera_turn_stick. */
 enum { CAMERA_DEADZONE=24, CAMERA_TAP_US=400000 };
 static uint64_t camera_last;
-static struct { bool key_held, r3_held, r3_alone; uint64_t r3_since; } camera_toggle;
+/* A key of the camera, or a tap of a stick's click alone: the other click with it is Rage of Sparta;
+ * with R3, L2 is the settings menu, R2 the trophy list, L1 and R1 the frame rate. The click still
+ * reaches the game. overlay_chords has already hidden the chord's trigger: it counts too. */
+typedef struct { bool key_held, held, alone; uint64_t since; } CameraSwitch;
+static CameraSwitch camera_toggle, camera_target;
 static uint32_t overlay_chord_hidden;  /* overlay_chords: the R3 chord's buttons hidden from the game */
 static float camera_axis(uint8_t value) {
     const int v=value-128;
@@ -1156,26 +1164,28 @@ static bool camera_menu_up(const PadData *d) {
     }
     return camera_menu.up;
 }
+static bool camera_switched(CameraSwitch *s, const PadData *d, bool key, uint32_t click) {
+    const uint32_t others=(BTN_L1|BTN_R1|BTN_L2|BTN_R2|BTN_L3|BTN_R3) & ~click;
+    const bool held=(pad_held & click)!=0, pressed=key && !s->key_held;
+    s->key_held=key;
+    if (held && !s->held) { s->since=d->timestamp; s->alone=true; }
+    if (held && (r2_under_click || ((d->buttons|overlay_chord_hidden) & others))) s->alone=false;
+    const bool tapped=!held && s->held && s->alone && d->timestamp-s->since<CAMERA_TAP_US;
+    s->held=held;
+    return pressed || tapped;
+}
 static void apply_free_camera(PadData *d) {
-    const bool key=(d->buttons & CAMERA_TOGGLE)!=0;
+    const bool key=(d->buttons & CAMERA_TOGGLE)!=0, lock=(d->buttons & TARGET_LOCK)==TARGET_LOCK;
     d->buttons&=~CAMERA_TOGGLE;
+    if (lock) d->buttons&=~TARGET_LOCK;
     if (!spartanport_camera_stick_enabled()) return;
-    /* The toggle: the keyboard's camera key, or a tap of the pad's R3 alone (R3 with L3 is Rage of
-     * Sparta, with L2 the settings menu and R2 the trophy list, with L1 and R1 the frame rate; R3
-     * still reaches the game). overlay_chords has already hidden the chord's trigger: it counts too. */
-    if (key && !camera_toggle.key_held) spartanport_camera_toggle();
-    camera_toggle.key_held=key;
-    const bool r3=(pad_held & BTN_R3)!=0;
-    if (r3 && !camera_toggle.r3_held) { camera_toggle.r3_since=d->timestamp; camera_toggle.r3_alone=true; }
-    if (r3 && (r2_under_click || ((d->buttons|overlay_chord_hidden) & (BTN_L1|BTN_R1|BTN_L2|BTN_R2|BTN_L3)))) camera_toggle.r3_alone=false;
-    if (!r3 && camera_toggle.r3_held && camera_toggle.r3_alone && d->timestamp-camera_toggle.r3_since<CAMERA_TAP_US)
-        spartanport_camera_toggle();
-    camera_toggle.r3_held=r3;
+    if (camera_switched(&camera_toggle,d,key,BTN_L3)) spartanport_camera_toggle();
+    if (camera_switched(&camera_target,d,lock,BTN_R3)) spartanport_camera_target();
     const uint64_t step=camera_last && d->timestamp>camera_last ? d->timestamp-camera_last : 0;
     camera_last=d->timestamp;
     const float seconds=step>100000 ? 0.1f : (float)step/1e6f;
     if (camera_menu_up(d) || !spartanport_camera_live()) return;  /* a game menu, the title screen */
-    if (!spartanport_camera_on() || qte_prompt_up(d->timestamp)) spartanport_camera_steer(0,0,seconds,1);
+    if (!spartanport_camera_on() || qte_going_on(d->timestamp)) spartanport_camera_steer(0,0,seconds,1);
     else {
         apply_camera_mouse(d);
         if (d->buttons & (BTN_L1|BTN_L2)) {
@@ -1442,7 +1452,9 @@ static void note_hud_block(bool overlay, unsigned qte_kinds) {
 }
 
 /* After the menu or the text dialog closes, buttons still held (the Cross that accepted a
- * name) stay hidden until released: the game would take them as a new press. */
+ * name, the Escape that closed the menu and is also the pause key) stay hidden until released:
+ * the game would take them as a new press. Checked before the actions, so none of them starts
+ * from a held source (a touchpad click would still play after the release). */
 static int hold_after_capture;
 static void sample(PadData *d) {
     sample_host(d);
@@ -1459,6 +1471,10 @@ static void sample(PadData *d) {
     if (injected.buttons & BTN_R2) d->r2=255;
     uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
+    if (hold_after_capture) {
+        if (d->buttons) d->buttons=0;
+        else hold_after_capture=0;
+    }
     overlay_chords(d);
     note_game_menu(d); /* before the actions turn into the buttons they press */
     apply_combos(d);
@@ -1470,10 +1486,6 @@ static void sample(PadData *d) {
     note_pause_key(d);
     engine_fps_combo(d);
     play_click(d);
-    if (hold_after_capture) {
-        if (d->buttons) d->buttons=0;
-        else hold_after_capture=0;
-    }
 }
 
 static ABI int32_t pad_init(void) { pthread_mutex_lock(&lock); initialized=1; pthread_mutex_unlock(&lock); return 0; }

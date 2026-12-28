@@ -164,6 +164,10 @@ void FrameCapture::OnFlip(VAddr presented_address) {
         return;
     }
     bool arm = requested.exchange(false, std::memory_order_acq_rel);
+    // diagnostic: SPARTAN_CAPTURE_AT_FLIP=N captures the pass list once, at flip N (no input needed).
+    static const u64 at_flip = std::getenv("SPARTAN_CAPTURE_AT_FLIP")
+        ? std::strtoull(std::getenv("SPARTAN_CAPTURE_AT_FLIP"), nullptr, 10) : 0;
+    arm = arm || (at_flip && flips.load(std::memory_order_relaxed) == at_flip);
     if (!arm && trigger && std::filesystem::exists(trigger)) {
         std::error_code ec;
         std::filesystem::remove(trigger, ec);
@@ -230,7 +234,17 @@ void FrameCapture::BeginPass(const VideoCore::ImageInfo* const* colors, u32 num_
     display = display && targets.size() == 1;
     const bool new_pass = !(pass_open && !entries.empty() && !entries.back().compute &&
                             entries.back().colors == targets);
-    if (display && new_pass) {
+    // diagnostic: SPARTAN_CAPTURE_SEGMENTS=N keeps recording across N display passes (a frame that
+    // draws its scene straight into a display buffer has more than one, Pit of Tartarus 18/12).
+    static const u32 segments = std::getenv("SPARTAN_CAPTURE_SEGMENTS")
+        ? u32(std::max(1, std::atoi(std::getenv("SPARTAN_CAPTURE_SEGMENTS")))) : 1u;
+    static u32 segment = 0;
+    if (display && new_pass && state.load(std::memory_order_relaxed) == Recording &&
+        ++segment < segments) {
+        entries.push_back({});
+        entries.back().note = "display pass boundary";
+    } else if (display && new_pass) {
+        segment = 0;
         if (state.load(std::memory_order_relaxed) == Recording) {
             Write(last_presented.load(std::memory_order_relaxed));
             entries.clear();

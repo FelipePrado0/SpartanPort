@@ -319,9 +319,9 @@ bool Swapchain::SetSurfaceProperties() {
 
     // Select number of images in swap chain, we prefer one buffer in the background to work on
     image_count = capabilities.minImageCount + 1;
-    // spartanport: frame generation presents two images per game frame.
-    if (SpartanSettings::Get().startup_frame_generation != 0) {
-        image_count += 2;
+    // spartanport: frame generation presents two to four images per game frame.
+    if (const auto& settings = SpartanSettings::Get(); settings.startup_frame_generation != 0) {
+        image_count += 1 + u32(std::clamp(settings.frame_generation_frames.load(), 1, 3));
     }
     if (capabilities.maxImageCount > 0) {
         image_count = std::min(image_count, capabilities.maxImageCount);

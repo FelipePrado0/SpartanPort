@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cstdio>
+#include "core/memory.h"
 #include "shader_recompiler/info.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
@@ -9,6 +12,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/host_shaders/buffer_multi_copy_comp.h"
+#include "spartanport_native_queue.h"
 #include "spartanport_toggles.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 
@@ -240,11 +244,262 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::Compute
     return true;
 }
 
+// spartanport: cs 2bde139b09d577bc moves texels in the game's texture pool. In 8x8 thread groups,
+// thread (x, y) of a width x height rectangle (buffer 0: dst x, dst y, src x, src y, width,
+// height) fetches texel (src x + x, src y + y) of the read image as integers and stores it, bits
+// unchanged, at (dst x + x, dst y + y) of the written one. With linear images the emulation read
+// the written one back to memory. SPARTAN_NATIVE_COMPUTE=2 copies the rows in the buffer cache
+// instead, as a guest DMA copy is: images over the destination then upload from it again. With
+// tiled images (our layout, not the guest's) it copies the rectangle between the cached images.
+static constexpr u64 POOL_COPY_HASH = 0x2bde139b09d577bcull;
+
+static bool PoolCopyAsBufferCopy() {
+    static const bool on = [] {
+        const char* v = spartanport_native_switch("SPARTAN_NATIVE_COMPUTE", "2");
+        return v && v[0] == '2';
+    }();
+    return on;
+}
+
+// Why the kernel would not copy this T#'s texels byte for byte, or nullptr (`out` then set).
+static const char* PoolImageRefusal(const AmdGpu::Image& tsharp, const Shader::ImageResource& desc,
+                                    VideoCore::ImageInfo& out) {
+    if (!tsharp) {
+        return "null image";
+    }
+    if (tsharp.GetTileMode() == AmdGpu::TileMode::DisplayLinearGeneral) {
+        return "image linear general"; // ImageInfo does not lay it out
+    }
+    if (static_cast<AmdGpu::ImageType>(tsharp.type) != AmdGpu::ImageType::Color2D ||
+        tsharp.base_level != 0 || tsharp.base_array != 0) {
+        return "image not a plain 2D level 0";
+    }
+    const auto format = tsharp.GetDataFmt();
+    const auto number = tsharp.GetNumberFmt();
+    if (number != AmdGpu::NumberFormat::Uint && number != AmdGpu::NumberFormat::Sint) {
+        return "image not integer";
+    }
+    if (AmdGpu::IsBlockCoded(format)) {
+        return "image block coded";
+    }
+    const auto select = tsharp.DstSelect();
+    for (u32 c = 0; c < AmdGpu::NumComponents(format); ++c) {
+        if (static_cast<u32>(select.array[c]) != static_cast<u32>(AmdGpu::CompSwizzle::Red) + c) {
+            return "image swizzled";
+        }
+    }
+    out = VideoCore::ImageInfo{tsharp, desc};
+    if (out.num_bits == 0 || out.num_bits % 8 != 0) {
+        return "texel not whole bytes";
+    }
+    return nullptr;
+}
+
+// Tiled images: the rectangle copied between the images the emulation would bind (FindImage, as
+// BindTextures looks them up), updated and marked as FindTexture does for a texture and a
+// storage image.
+static const char* PoolCopyImages(Rasterizer& rasterizer, const AmdGpu::Image& read_tsharp,
+                                  const Shader::ImageResource& read_desc,
+                                  const AmdGpu::Image& write_tsharp,
+                                  const Shader::ImageResource& write_desc, vk::Offset3D src_offset,
+                                  vk::Offset3D dst_offset, vk::Extent3D extent) {
+    auto& texture_cache = rasterizer.GetTextureCache();
+    VideoCore::TextureCache::ImageDesc src_desc{read_tsharp, read_desc};
+    VideoCore::TextureCache::ImageDesc dst_desc{write_tsharp, write_desc};
+    if (dst_desc.info.size.width <= 8) {
+        return "small tiled image"; // FindTexture reads its storage writes back
+    }
+    const VideoCore::ImageId src_id = texture_cache.FindImage(src_desc);
+    const VideoCore::ImageId dst_id = texture_cache.FindImage(dst_desc);
+    if (src_id == dst_id) {
+        return "one image read and written";
+    }
+    if (src_desc.view_info.range.base.level != 0 || src_desc.view_info.range.base.layer != 0 ||
+        dst_desc.view_info.range.base.level != 0 || dst_desc.view_info.range.base.layer != 0) {
+        return "image a subresource of a cached one";
+    }
+    // The second lookup may have resolved an overlap by freeing the first image.
+    auto* src_found = texture_cache.TryGetImage(src_id, 0);
+    if (!src_found || False(src_found->flags & VideoCore::ImageFlagBits::Registered)) {
+        return "source image replaced";
+    }
+    const auto fits = [](const VideoCore::Image& image, u32 bits, vk::Offset3D offset,
+                         vk::Extent3D size) {
+        return image.info.num_bits == bits && !image.info.props.is_depth &&
+               !image.info.props.is_block && image.info.num_samples == 1 &&
+               u64(offset.x) + size.width <= image.info.size.width &&
+               u64(offset.y) + size.height <= image.info.size.height;
+    };
+    if (!fits(*src_found, src_desc.info.num_bits, src_offset, extent) ||
+        !fits(texture_cache.GetImage(dst_id), dst_desc.info.num_bits, dst_offset, extent)) {
+        return "cached image of another texel size or smaller";
+    }
+    if (texture_cache.GetAssociatedDepth(*src_found) ||
+        texture_cache.GetAssociatedDepth(texture_cache.GetImage(dst_id))) {
+        return "stencil image"; // bindings redirect it to the depth image
+    }
+    texture_cache.GetImage(dst_id).flags |= VideoCore::ImageFlagBits::GpuModified;
+    texture_cache.UpdateImage(src_id);
+    texture_cache.UpdateImage(dst_id);
+    auto& src_image = texture_cache.GetImage(src_id);
+    auto& dst_image = texture_cache.GetImage(dst_id);
+    if (auto* profiler = GpuProfiler::Get()) {
+        profiler->Mark(POOL_COPY_HASH ^ 0xB0Eull, [] {
+            return std::string{"pool copy kernel as an image copy"};
+        });
+    }
+    SpartanStats::copy_origin = "guest compute copy (pool copy kernel, tiled images)";
+    rasterizer.GetRuntime().CopyAliasImage(&src_image, &dst_image, extent, src_offset, dst_offset);
+    texture_cache.PublishAliasWrite(dst_id);
+    return nullptr;
+}
+
+// Records the copy, or returns why the dispatch stays emulated (nothing changed then).
+static const char* PoolCopy(const Shader::Info& info, const AmdGpu::ComputeProgram& cs,
+                            Rasterizer& rasterizer) {
+    const Shader::BufferResource* constants = nullptr;
+    u32 guest_buffers = 0;
+    for (const auto& desc : info.buffers) {
+        if (!desc.IsSpecial()) {
+            constants = &desc;
+            ++guest_buffers;
+        }
+    }
+    if (guest_buffers != 1 || constants->is_written || info.images.size() != 2 ||
+        info.images[0].is_written == info.images[1].is_written) {
+        return "resources not the kernel's";
+    }
+    if (cs.start_x != 0 || cs.start_y != 0 || cs.start_z != 0) {
+        return "dispatch offset";
+    }
+    auto* memory = Core::Memory::Instance();
+    auto& buffer_cache = rasterizer.GetBufferCache();
+    auto& texture_cache = rasterizer.GetTextureCache();
+    const auto vsharp = constants->GetSharp(info);
+    std::array<u32, 6> c{};
+    if (vsharp.base_address == 0 || vsharp.GetSize() < sizeof(c) ||
+        memory->ClampRangeSize(vsharp.base_address, sizeof(c)) != sizeof(c)) {
+        return "constants unmapped";
+    }
+    if (buffer_cache.IsRegionGpuModified(vsharp.base_address, sizeof(c))) {
+        return "constants written by the GPU";
+    }
+    std::memcpy(c.data(), reinterpret_cast<const void*>(vsharp.base_address), sizeof(c));
+    const u64 dst_x = c[0], dst_y = c[1], src_x = c[2], src_y = c[3];
+
+    const bool first_written = info.images[0].is_written;
+    const auto& read_desc = info.images[first_written ? 1 : 0];
+    const auto& write_desc = info.images[first_written ? 0 : 1];
+    const auto read_tsharp = read_desc.GetSharp(info);
+    const auto write_tsharp = write_desc.GetSharp(info);
+    VideoCore::ImageInfo src{}, dst{};
+    if (const char* why = PoolImageRefusal(read_tsharp, read_desc, src)) {
+        return why;
+    }
+    if (const char* why = PoolImageRefusal(write_tsharp, write_desc, dst)) {
+        return why;
+    }
+    if (src.pixel_format != dst.pixel_format || src.num_bits != dst.num_bits) {
+        return "formats differ";
+    }
+    // Threads past the rectangle do nothing; a dispatch smaller than it copies only its part.
+    const u64 width = cs.dim_z == 0 ? 0 : std::min<u64>(c[4], u64(cs.dim_x) * cs.num_thread_x.full);
+    const u64 height = std::min<u64>(c[5], u64(cs.dim_y) * cs.num_thread_y.full);
+    if (width == 0 || height == 0) {
+        return nullptr;
+    }
+    if (src_x + width > src.size.width || src_y + height > src.size.height ||
+        dst_x + width > dst.size.width || dst_y + height > dst.size.height) {
+        return "rectangle outside an image";
+    }
+    if (src.props.is_tiled != dst.props.is_tiled) {
+        return "linear and tiled images";
+    }
+    if (src.props.is_tiled) {
+        return PoolCopyImages(rasterizer, read_tsharp, read_desc, write_tsharp, write_desc,
+                              {s32(src_x), s32(src_y), 0}, {s32(dst_x), s32(dst_y), 0},
+                              {u32(width), u32(height), 1});
+    }
+    const u64 bytes = src.num_bits / 8;
+    const u64 row = width * bytes;
+    const u64 src_pitch = u64(src.mips_layout[0].pitch) * bytes;
+    const u64 dst_pitch = u64(dst.mips_layout[0].pitch) * bytes;
+    const VAddr src_begin = src.guest_address + src_y * src_pitch + src_x * bytes;
+    const VAddr dst_begin = dst.guest_address + dst_y * dst_pitch + dst_x * bytes;
+    const u64 src_span = (height - 1) * src_pitch + row;
+    const u64 dst_span = (height - 1) * dst_pitch + row;
+    if (src_span > 64_MB || dst_span > 64_MB) {
+        return "rectangle too large";
+    }
+    if (src_begin < dst_begin + dst_span && dst_begin < src_begin + src_span) {
+        return "source and destination overlap";
+    }
+    if (memory->ClampRangeSize(src_begin, src_span) != src_span ||
+        memory->ClampRangeSize(dst_begin, dst_span) != dst_span) {
+        return "image unmapped";
+    }
+    // Texels only an image holds would be missed (source) or lost when the images over the
+    // destination upload from the buffer cache.
+    if (texture_cache.HasGpuOnlyTexels(src_begin, src_span)) {
+        return "source texels only in a GPU-written image";
+    }
+    if (texture_cache.HasGpuOnlyTexels(dst_begin, dst_span)) {
+        return "destination over a GPU-written image";
+    }
+
+    texture_cache.InvalidateOverlapsFromGPU(dst_begin, dst_span);
+    const auto [src_buffer, src_offset] = buffer_cache.ObtainBuffer(src_begin, u32(src_span), false);
+    const auto [dst_buffer, dst_offset] = buffer_cache.ObtainBuffer(dst_begin, u32(dst_span), true);
+    static std::vector<vk::BufferCopy> copies;
+    copies.clear();
+    if (src_pitch == row && dst_pitch == row) {
+        copies.push_back({src_offset, dst_offset, row * height});
+    } else {
+        for (u64 y = 0; y < height; ++y) {
+            copies.push_back({src_offset + y * src_pitch, dst_offset + y * dst_pitch, row});
+        }
+    }
+    if (auto* profiler = GpuProfiler::Get()) {
+        profiler->Mark(POOL_COPY_HASH ^ 0xB0Full, [] {
+            return std::string{"pool copy kernel as buffer copies"};
+        });
+    }
+    rasterizer.GetRuntime().CopyBuffer(src_buffer, dst_buffer, copies);
+    return nullptr;
+}
+
+static bool ExecutePoolCopyHLE(const Shader::Info& info, const AmdGpu::ComputeProgram& cs_program,
+                               Rasterizer& rasterizer) {
+    static u64 copied = 0, emulated = 0;
+    const char* refusal = PoolCopy(info, cs_program, rasterizer);
+    if (refusal) {
+        ++emulated;
+        static std::array<const char*, 16> said{};
+        if (std::ranges::find(said, refusal) == said.end()) {
+            const auto slot = std::ranges::find(said, static_cast<const char*>(nullptr));
+            if (slot != said.end()) {
+                *slot = refusal;
+            }
+            std::printf("Native renderer: pool copy kernel emulated: %s\n", refusal);
+        }
+    } else {
+        ++copied;
+        SpartanStats::Count(SpartanStats::coverage.dispatches_native);
+    }
+    if (((copied + emulated) & 0x3ff) == 1) {
+        std::printf("Native renderer: pool copy kernel %llu dispatches as buffer copies, %llu emulated\n",
+                    static_cast<unsigned long long>(copied), static_cast<unsigned long long>(emulated));
+    }
+    return refusal == nullptr;
+}
+
 bool ExecuteShaderHLE(const Shader::Info& info, const AmdGpu::Regs& regs,
                       const AmdGpu::ComputeProgram& cs_program, Rasterizer& rasterizer) {
     switch (info.pgm_hash) {
     case COPY_SHADER_HASH:
         return ExecuteCopyShaderHLE(info, cs_program, rasterizer);
+    case POOL_COPY_HASH:
+        return PoolCopyAsBufferCopy() && ExecutePoolCopyHLE(info, cs_program, rasterizer);
     default:
         return false;
     }

@@ -72,6 +72,14 @@ int main() {
         dst = Make({1920, 1080, 1});
         dst.props.is_depth = true;
         assert(!GetAliasCopyExtent(src, dst));
+        // A guest multisampled target created with one host sample (SPARTAN_NO_MSAA).
+        dst = Make({1920, 1088, 1}, vk::Format::eR8G8B8A8Srgb);
+        dst.guest_samples = 2;
+        assert(!GetAliasCopyExtent(src, dst));
+        assert(!GetAliasCopyExtent(dst, src));
+        ImageInfo both = src;
+        both.guest_samples = 2;
+        assert(GetAliasCopyExtent(both, dst) == dst.size);
     }
     // Incompatible intersections.
     {

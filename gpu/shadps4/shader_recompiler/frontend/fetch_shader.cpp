@@ -93,11 +93,16 @@ const u32* GetFetchShaderCode(const Info& info, u32 sgpr_base) {
 }
 
 std::optional<FetchShaderData> ParseFetchShader(const Shader::Info& info) {
+    const auto* data = FindFetchShader(info);
+    return data ? std::optional{*data} : std::nullopt;
+}
+
+const FetchShaderData* FindFetchShader(const Shader::Info& info) {
     if (compiler_snapshot && compiler_snapshot->info == &info) {
-        return compiler_snapshot->fetch;
+        return compiler_snapshot->fetch ? &*compiler_snapshot->fetch : nullptr;
     }
     if (!info.has_fetch_shader) {
-        return std::nullopt;
+        return nullptr;
     }
 
     const auto* code = GetFetchShaderCode(info, info.fetch_shader_sgpr_base);
@@ -113,7 +118,7 @@ std::optional<FetchShaderData> ParseFetchShader(const Shader::Info& info) {
     if (const auto it = cache.find(code);
         !SpartanToggle::Disabled(SpartanToggle::FetchShaderCache) && it != cache.end() &&
         std::memcmp(code, it->second.code.data(), it->second.code.size() * sizeof(u32)) == 0) {
-        return it->second.data;
+        return &it->second.data;
     }
 
     FetchShaderData data{};
@@ -176,8 +181,9 @@ std::optional<FetchShaderData> ParseFetchShader(const Shader::Info& info) {
     if (cache.size() >= 4096) {
         cache.clear();
     }
-    cache[code] = CachedParse{std::vector<u32>(code, code_slice.position()), data};
-    return data;
+    auto& kept = cache[code];
+    kept = CachedParse{std::vector<u32>(code, code_slice.position()), std::move(data)};
+    return &kept.data;
 }
 
 } // namespace Shader::Gcn

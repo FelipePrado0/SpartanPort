@@ -325,7 +325,7 @@ static ENGLISH: Texts = Texts {
         "Mouse Aim Style",
         "Mouse QTE Distance",
         "Keep Mouse in Window",
-        "Free Camera (Experimental)",
+        "Free Camera",
         "Restore Controls Defaults",
         "Apply and Restart",
     ],
@@ -374,7 +374,7 @@ static PORTUGUESE: Texts = Texts {
         "Estilo da mira",
         "Distância do mouse nos QTEs",
         "Prender cursor à janela",
-        "Câmera livre (experimental)",
+        "Câmera livre",
         "Restaurar padrões dos controles",
         "Aplicar e reiniciar",
     ],
@@ -450,7 +450,7 @@ pub enum MenuError {
     Io(#[from] io::Error),
 }
 
-fn script(message: impl Into<String>) -> MenuError {
+pub(super) fn script(message: impl Into<String>) -> MenuError {
     MenuError::Script(message.into())
 }
 
@@ -473,17 +473,17 @@ fn rel32(value: i64) -> Result<[u8; 4], MenuError> {
 }
 
 /// `16 <ref>`: the instruction that pushes the literal at code offset `at`.
-fn push(at: usize) -> Result<Vec<u8>, MenuError> {
+pub(super) fn push(at: usize) -> Result<Vec<u8>, MenuError> {
     Ok([&[0x16][..], &be(at, 2)?].concat())
 }
 
 /// `4a <rel32>`: a call to code offset `target` from code offset `at`.
-fn call(target: i64, at: usize) -> Result<Vec<u8>, MenuError> {
+pub(super) fn call(target: i64, at: usize) -> Result<Vec<u8>, MenuError> {
     Ok([&[0x4a][..], &rel32(target - at as i64 - 5)?].concat())
 }
 
 /// The trigger words of a transition: 0x80 in the first byte of every one but the last.
-fn trigger_words(ids: &[usize]) -> Result<Vec<u8>, MenuError> {
+pub(super) fn trigger_words(ids: &[usize]) -> Result<Vec<u8>, MenuError> {
     let mut out = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         let more = if i + 1 < ids.len() { 0x8000_0000 } else { 0 };
@@ -517,7 +517,7 @@ fn be16(data: &[u8], at: usize) -> Result<usize, MenuError> {
     Ok(usize::from(u16::from_be_bytes(word(data, at)?)))
 }
 
-fn le32(data: &[u8], at: usize) -> Result<usize, MenuError> {
+pub(super) fn le32(data: &[u8], at: usize) -> Result<usize, MenuError> {
     Ok(u32::from_le_bytes(word(data, at)?) as usize)
 }
 
@@ -534,12 +534,12 @@ fn be24(data: &[u8], at: usize) -> usize {
 }
 
 /// The signed value of a 4-byte operand.
-fn signed32(operand: u64) -> i64 {
+pub(super) fn signed32(operand: u64) -> i64 {
     i64::from(operand as u32 as i32)
 }
 
 /// Overwrites `data[at..]` with `value`.
-fn put(data: &mut [u8], at: usize, value: &[u8]) -> Result<(), MenuError> {
+pub(super) fn put(data: &mut [u8], at: usize, value: &[u8]) -> Result<(), MenuError> {
     data.get_mut(at..at + value.len())
         .ok_or_else(|| script("index out of range"))?
         .copy_from_slice(value);
@@ -547,14 +547,14 @@ fn put(data: &mut [u8], at: usize, value: &[u8]) -> Result<(), MenuError> {
 }
 
 /// `struct.pack_into('<I', data, at, value)`.
-fn put_le32(data: &mut [u8], at: usize, value: usize) -> Result<(), MenuError> {
+pub(super) fn put_le32(data: &mut [u8], at: usize, value: usize) -> Result<(), MenuError> {
     let value = u32::try_from(value)
         .map_err(|_| script("'I' format requires 0 <= number <= 4294967295"))?;
     put(data, at, &value.to_le_bytes())
 }
 
 /// `data[start:end] = value`, with the Python's slice bounds.
-fn splice(data: &mut Vec<u8>, start: usize, end: usize, value: &[u8]) {
+pub(super) fn splice(data: &mut Vec<u8>, start: usize, end: usize, value: &[u8]) {
     let start = start.min(data.len());
     let end = end.clamp(start, data.len());
     data.splice(start..end, value.iter().copied());
@@ -566,7 +566,7 @@ fn padding(size: usize) -> usize {
 }
 
 /// Replaces the padding of an entry that grew from `old` to `new` bytes, at `at` (its new end).
-fn repad(data: &mut Vec<u8>, at: usize, old: usize, new: usize) {
+pub(super) fn repad(data: &mut Vec<u8>, at: usize, old: usize, new: usize) {
     splice(data, at, at + padding(old), &vec![0; padding(new)]);
 }
 
@@ -715,11 +715,16 @@ pub struct Script<'a> {
 impl<'a> Script<'a> {
     /// The script of the WAD in `data`; an error when there is none or it does not parse.
     pub fn parse(data: &'a [u8]) -> Result<Self, MenuError> {
+        Self::parse_named(data, "SMI_R_UI")
+    }
+
+    /// [`Script::parse`] of the script called `name`.
+    pub fn parse_named(data: &'a [u8], name: &str) -> Result<Self, MenuError> {
         let base = entries(data)
             .into_iter()
-            .find(|entry| entry.name == "SMI_R_UI")
+            .find(|entry| entry.name == name)
             .map(|entry| entry.offset + 0x40)
-            .ok_or_else(|| script("no SMI_R_UI in this WAD"))?;
+            .ok_or_else(|| script(format!("no {name} in this WAD")))?;
         let code = le32(data, base + 0x0c)?;
         let symtab = le32(data, base + 0x10)?;
         let mut s = Script {
@@ -921,7 +926,10 @@ impl<'a> Script<'a> {
 /// `record`, then its parent, its parent's parent and so on, as long as the parent word names a
 /// state of `s`. A chain longer than the state table goes round a cycle: an error, where the
 /// Python would never return.
-fn ancestors<'r>(s: &'r Script, record: &'r Record) -> Result<Vec<&'r Record>, MenuError> {
+pub(super) fn ancestors<'r>(
+    s: &'r Script,
+    record: &'r Record,
+) -> Result<Vec<&'r Record>, MenuError> {
     let mut chain = vec![record];
     while let Some(parent) = chain
         .last()
@@ -936,7 +944,7 @@ fn ancestors<'r>(s: &'r Script, record: &'r Record) -> Result<Vec<&'r Record>, M
 }
 
 /// The code of `record`'s first block of `kind`.
-fn first_block(record: &Record, kind: u8) -> Result<usize, MenuError> {
+pub(super) fn first_block(record: &Record, kind: u8) -> Result<usize, MenuError> {
     Script::blocks(record)
         .into_iter()
         .find(|b| b.kind == kind)
@@ -1177,24 +1185,24 @@ pub fn blank_line(s: &Script, record: &Record, local: u8) -> Result<usize, MenuE
 // -- The steps --------------------------------------------------------------------------------------
 
 /// Code and text added after the script's last block, from code offset `start`.
-struct Appended {
-    start: usize,
-    bytes: Vec<u8>,
+pub(super) struct Appended {
+    pub(super) start: usize,
+    pub(super) bytes: Vec<u8>,
 }
 
 impl Appended {
-    fn here(&self) -> usize {
+    pub(super) fn here(&self) -> usize {
         self.start + self.bytes.len()
     }
 
-    fn add(&mut self, body: &[u8]) -> usize {
+    pub(super) fn add(&mut self, body: &[u8]) -> usize {
         let at = self.here();
         self.bytes.extend_from_slice(body);
         at
     }
 
     /// Adds the text `value` and returns the instruction that pushes it.
-    fn text(&mut self, value: &[u8]) -> Result<Vec<u8>, MenuError> {
+    pub(super) fn text(&mut self, value: &[u8]) -> Result<Vec<u8>, MenuError> {
         let at = self.here();
         if at > 0xffff {
             return Err(script("Display text exceeds the script literal range"));
@@ -1206,7 +1214,7 @@ impl Appended {
 }
 
 /// The code offset where the symbol table starts (the end of the literal pool).
-fn pool_end(s: &Script) -> Result<usize, MenuError> {
+pub(super) fn pool_end(s: &Script) -> Result<usize, MenuError> {
     s.symtab
         .checked_sub(s.lit)
         .ok_or_else(|| script("the symbol table is before the code"))
@@ -1239,7 +1247,7 @@ pub fn display_health_bar(data: &mut Vec<u8>, spans: &mut Spans) -> Result<(), M
     let unavailable = append.text(b"Unavailable")?;
     let selected = append.text(b"[ArrowSelectionL][PauseMenu:optSet3][ArrowSelectionR]")?;
     let unselected = append.text(b"[ArrowSpacer][PauseMenu:optSet3][ArrowSpacer]")?;
-    // A subroutine used on entry and after an edit. Query again so the Insert menu stays in sync.
+    // A subroutine used on entry and after an edit. Query again so the F1 menu stays in sync.
     let refresh = append.here();
     let set = |value: &[u8]| [value, &OPT_SET3, &[0x4b]].concat();
     let enabled = [

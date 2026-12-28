@@ -71,16 +71,16 @@ de arma lo dicen así en todos los idiomas (en copias de los archivos de idioma 
 datos del port). Sin el launcher, definí `SPARTAN_SWITCH_ATTACKS=1`. Cómo elige el juego los
 movimientos de Kratos, para otros cambios: [moves.md](moves.md) (en inglés).
 
-## Cámara libre (experimental)
+## Cámara libre
 
-Desactivada por defecto. Activala con *Free camera (experimental)* en la página Controls del
-launcher, en la sección *Controller* del menú del port (Insert) o en Opciones → Controles del juego.
+Desactivada por defecto. Activala con *Free camera* en la página Cheats del
+launcher, en *Controls* en el menú del port (F1) o en Opciones → Controles del juego.
 Así el stick derecho, o el mouse mientras el juego lo retiene, gira la cámara alrededor de Kratos
 por completo y por encima de él, y la cámara mantiene ese ángulo mientras él se mueve; el mouse
 sigue la *Right stick sensitivity*, y con L2 presionado apunta como antes. Kratos se mueve hacia
 donde mira la cámara, y L1 + stick derecho esquiva.
 
-En el juego, G (remapeable) o un toque solo de R3 la desactiva y la activa: desactivada, es la
+En el juego, G (remapeable) o un toque solo de L3 la desactiva y la activa: desactivada, es la
 cámara del propio juego, para las peleas contra jefes y las escenas guionadas. El juego retoma la
 cámara solo en sus cortes de cámara, los quick-time events, la pantalla de título y el menú de
 pausa. La cámara se detiene antes de paredes y rocas (la colisión del propio nivel, no las paredes
@@ -88,6 +88,17 @@ invisibles al borde de los precipicios), sube por encima de Kratos cuando está 
 no baja por debajo de sus pies. Muchos lugares se hicieron solo para la cámara del juego, así que
 otros ángulos pueden mostrar partes sin terminar del escenario. Sin el launcher, definí
 `SPARTAN_FREE_CAMERA=1`; `SPARTAN_FREE_CAMERA_LIMITS=yaw,pitch` (grados) limita cuánto gira.
+
+## Cámara Over The Shoulder
+
+Desactivada por defecto. Activala con *Over The Shoulder camera*, al lado de *Free camera*; ocupa el
+lugar de la cámara libre. La cámara queda cerca, detrás de Kratos, y el stick derecho o el mouse la gira.
+G o un toque de L3 la desactiva y la activa; los quick-time events, las cinemáticas, las escaladas, los
+vuelos por los pozos y las peleas más grandes usan la cámara del propio juego.
+
+Con *Target lock* (el fijado de objetivo) activado, que es lo predeterminado, T (remapeable) o un toque
+de R3 mantiene esta cámara en un enemigo, con una marca sobre él. El stick derecho o el mouse pasa al
+siguiente enemigo de ese lado, y la misma tecla lo suelta.
 
 ## Íconos de botones en el juego
 

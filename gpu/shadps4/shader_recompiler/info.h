@@ -273,6 +273,18 @@ struct Info : InfoPersistent {
         bnd.user_data += ud_mask.NumRegs();
     }
 
+    /// spartanport: this draw's program base and user data. Nearly always those it has already, and
+    /// then not written: the draw recording thread reads fields on the same cache lines (ud_mask,
+    /// pgm_hash) and would have to fetch them from this core again.
+    void SetUserData(VAddr base, std::span<const u32> data) {
+        if (pgm_base != base) {
+            pgm_base = base;
+        }
+        if (user_data.data() != data.data() || user_data.size() != data.size()) {
+            user_data = data;
+        }
+    }
+
     void RefreshFlatBuf() {
         flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);

@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/spartanportgpu.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,7 @@
 #else
 #include <arpa/inet.h>
 #endif
+#include "atomic_file.h"
 
 #define USER_ID 1
 #define USER_NAME "Player"
@@ -282,19 +284,16 @@ static ABI int32_t msg_result(unsigned char *out) { return dialog_result(1,out,0
 static struct {
     uint32_t mode, result, type;
     void *user_data;
-    char dirs[32][32];
-    int dir_count, has_new, choosing, selected;
+    char (*dirs)[32], chosen[32];
+    int dir_count, has_new, choosing, selected, full, hidden;
     unsigned char *new_icon;
     uint64_t new_icon_size;
 } save_dialog;
-static char save_labels[33][2700], save_icons[33][720], save_question[2800];
+#define SAVE_MANUAL_MAX 512 /* the saves of the player's that the list shows, and holds */
+static char save_question[2800];
 static const char *save_preview_path;
 void runtime_savedata_preview_path(const char *path) { save_preview_path=path; }
-static const char *save_text(const char *english, const char *portuguese) {
-    const char *ui=getenv("SPARTAN_UI_LANGUAGE");
-    int pt=ui && *ui ? !strncmp(ui,"pt",2) : language()==7 || language()==17;
-    return pt ? portuguese : english;
-}
+/* The save list's texts go out in English; the overlay shows them in the game's language. */
 /* Older saves contain single-byte accents; keep valid UTF-8 and convert legacy bytes. */
 static void save_utf8(char *out, size_t size, const unsigned char *in, size_t limit) {
     size_t n=0;
@@ -332,9 +331,9 @@ static int64_t save_mtime(const char *dir) {
 }
 static void save_label(char *out, size_t size, const char *dir, int compact) {
     unsigned char param[RUNTIME_SAVE_PARAM_SIZE];
-    const char *unknown=save_text("Difficulty / play time unavailable","Dificuldade / tempo de jogo indisponíveis");
+    const char *unknown="Difficulty / play time unavailable";
     if (runtime_savedata_param(USER_ID,dir,param)) {
-        snprintf(out,size,"%s\n%s",compact ? save_text("Location unavailable","Local indisponível") : dir,unknown); return;
+        snprintf(out,size,"%s\n%s",compact ? "Location unavailable" : dir,unknown); return;
     }
     int64_t mtime=save_mtime(dir);
     if (mtime<=0) memcpy(&mtime,param+1288,8);
@@ -345,31 +344,43 @@ static void save_label(char *out, size_t size, const char *dir, int compact) {
     int dated=mtime>0 && localtime_r(&t,&tm)!=NULL;
 #endif
     char when[32]="";
-    if (dated && !strftime(when,sizeof(when),"%Y-%m-%d %H:%M",&tm)) when[0]=0;
+    if (dated && !strftime(when,sizeof(when),"%d/%m/%Y %H:%M",&tm)) when[0]=0;
     char title[257], subtitle[257], detail[2049];
     save_utf8(title,sizeof(title),param,128);
     save_utf8(subtitle,sizeof(subtitle),param+128,128);
     save_utf8(detail,sizeof(detail),param+256,1024);
     if (compact) {
-        snprintf(out,size,"%s\n%s\n%s",subtitle[0] ? subtitle : save_text("Location unavailable","Local indisponível"),
-                 when[0] ? when : save_text("Date unavailable","Data indisponível"),detail[0] ? detail : unknown);
+        snprintf(out,size,"%s\n%s\n%s",subtitle[0] ? subtitle : "Location unavailable",
+                 when[0] ? when : "Date unavailable",detail[0] ? detail : unknown);
     } else snprintf(out,size,"%s\n%s%s%s\n%s",title[0] ? title : dir,subtitle,subtitle[0] ? "\n" : "",
-             when[0] ? when : save_text("Date unavailable","Data indisponível"),detail[0] ? detail : unknown);
+             when[0] ? when : "Date unavailable",detail[0] ? detail : unknown);
 }
+/* The overlay's thread: only reads files, by name. */
+static void save_row(const char *dir, char *text, size_t text_size, char *icon, size_t icon_size, char *photo, size_t photo_size) {
+    icon[0]=0;
+    if (!*dir) { snprintf(text,text_size,"%s","New save"); snprintf(photo,photo_size,"*"); return; }
+    save_label(text,text_size,dir,0);
+    if (runtime_savedata_icon(USER_ID,dir,icon,icon_size)) icon[0]=0;
+    if (runtime_savedata_photo(USER_ID,dir,photo,photo_size)) photo[0]=0;
+}
+static int save_preset=-1;
 static void save_show_list(int focus) {
-    const char *labels[33], *icons[33]; int n=0;
-    if (save_dialog.has_new) {
-        snprintf(save_labels[n],sizeof(save_labels[n]),"%s",save_text("New save","Novo save"));
-        labels[n]=save_labels[n]; icons[n]=NULL; ++n;
-    }
-    for (int i=0;i<save_dialog.dir_count;++i) {
-        save_label(save_labels[n],sizeof(save_labels[n]),save_dialog.dirs[i],0); labels[n]=save_labels[n];
-        icons[n]=runtime_savedata_icon(USER_ID,save_dialog.dirs[i],save_icons[n],sizeof(save_icons[n])) ? NULL : save_icons[n];
-        ++n;
-    }
-    const char *title=save_dialog.type==1 ? save_text("Save game","Salvar jogo")
-                      : save_dialog.type==2 ? save_text("Load game","Carregar jogo") : save_text("Delete save","Excluir save");
-    save_dialog.choosing=n && spartanportgpu_choice_begin(title,labels,icons,n,focus) ? 1 : 0;
+    /* SPARTAN_LOAD_SAVE=<save dir> (perf harness only): the Load list picks that save without
+     * opening, so no list stays on screen. */
+    const char *pick=save_dialog.type==2 ? getenv("SPARTAN_LOAD_SAVE") : NULL;
+    for (int i=0;pick && *pick && i<save_dialog.dir_count;++i)
+        if (!strcmp(save_dialog.dirs[i],pick)) { save_preset=i+save_dialog.has_new; save_dialog.choosing=1; return; }
+    const char **names=malloc(((size_t)save_dialog.dir_count+1)*sizeof(*names)); int n=0;
+    if (names && save_dialog.has_new) names[n++]="";
+    for (int i=0;names && i<save_dialog.dir_count;++i) names[n++]=save_dialog.dirs[i];
+    char note[128]="", hidden[64]="";
+    if (save_dialog.hidden) snprintf(hidden,sizeof(hidden),"Older saves not shown:\n%d",save_dialog.hidden);
+    if (save_dialog.full) snprintf(note,sizeof(note),"Save limit reached: overwrite a save%s",hidden[0] ? "\n\n" : "");
+    strncat(note,hidden,sizeof(note)-strlen(note)-1);
+    const char *title=save_dialog.type==1 ? "Save game"
+                      : save_dialog.type==2 ? "Load game" : "Delete save";
+    save_dialog.choosing=n && spartanportgpu_choice_begin(title,names,n,focus,save_row,note) ? 1 : 0;
+    free(names);
     if (!save_dialog.choosing) {
         save_dialog.result=SAVE_RESULT_CANCELED;
         dialogs[2].status=DIALOG_FINISHED; dialogs[2].button=0;
@@ -406,7 +417,8 @@ static int save_sort_compare(const void *a, const void *b) {
 }
 static void save_sort_dirs(void) {
     if (save_dialog.dir_count<=1) return;
-    SaveSortEntry entries[32];
+    SaveSortEntry *entries=malloc((size_t)save_dialog.dir_count*sizeof(*entries));
+    if (!entries) return; /* the list stays unsorted */
     for (int i=0;i<save_dialog.dir_count;++i) {
         memcpy(entries[i].name,save_dialog.dirs[i],32);
         entries[i].name[31]=0;
@@ -414,11 +426,43 @@ static void save_sort_dirs(void) {
     }
     qsort(entries,(size_t)save_dialog.dir_count,sizeof(SaveSortEntry),save_sort_compare);
     for (int i=0;i<save_dialog.dir_count;++i) memcpy(save_dialog.dirs[i],entries[i].name,32);
+    free(entries);
+}
+/* The saves to list. The player's list to save or load has every one on the disk, read here: the game's
+ * own list is too small (src/runtime_savedata.c, reduce_for_game). Its autosave is listed when the game
+ * lists it: to load, not to save. Any other dialog, and a folder that cannot be read, has the game's names. */
+static void save_take_dirs(const char *dirs, uint32_t count) {
+    const int listing=save_dialog.mode==SAVE_MODE_LIST && (save_dialog.type==1 || save_dialog.type==2);
+    int manuals=listing ? runtime_savedata_manuals(USER_ID,&save_dialog.dirs) : -1;
+    if (!dirs) count=0;
+    if (manuals<0) {
+        if (count>SAVE_MANUAL_MAX) count=SAVE_MANUAL_MAX;
+        save_dialog.dirs=calloc((size_t)count+1,32);
+        for (uint32_t i=0;save_dialog.dirs && i<count;++i)
+            if (dirs[i*32]) memcpy(save_dialog.dirs[save_dialog.dir_count++],dirs+i*32,31);
+        return;
+    }
+    save_dialog.dir_count=manuals;
+    for (uint32_t i=0;i<count;++i)
+        if (!strncmp(dirs+i*32,"AUTOSAVE",32)) { strcpy(save_dialog.dirs[save_dialog.dir_count++],"AUTOSAVE"); break; }
+    save_dialog.full=save_dialog.type==1 && manuals>=SAVE_MANUAL_MAX;
+    if (save_dialog.full) save_dialog.has_new=0;
+}
+/* Sorted, the oldest beyond the limit are left out; they stay on the disk. */
+static void save_limit_dirs(void) {
+    int kept=0, manuals=0;
+    for (int i=0;i<save_dialog.dir_count;++i) {
+        if (strcmp(save_dialog.dirs[i],"AUTOSAVE") && manuals++>=SAVE_MANUAL_MAX) { ++save_dialog.hidden; continue; }
+        if (kept!=i) memcpy(save_dialog.dirs[kept],save_dialog.dirs[i],32);
+        ++kept;
+    }
+    save_dialog.dir_count=kept;
 }
 static ABI int32_t save_open(const unsigned char *p) {
     if (!p) return DIALOG_ARG_NULL;
     if (!dialogs[2].initialized) return DIALOG_NOT_INITIALIZED;
     free(save_dialog.new_icon);
+    free(save_dialog.dirs);
     memset(&save_dialog,0,sizeof(save_dialog));
     memcpy(&save_dialog.mode,p+52,4);
     memcpy(&save_dialog.type,p+56,4);
@@ -427,9 +471,8 @@ static ABI int32_t save_open(const unsigned char *p) {
     if (items) {
         const char *dirs; uint32_t count; const void *new_item;
         memcpy(&dirs,items+16,8); memcpy(&count,items+24,4); memcpy(&new_item,items+32,8);
-        for (uint32_t i=0;dirs && i<count && save_dialog.dir_count<32;++i)
-            if (dirs[i*32]) memcpy(save_dialog.dirs[save_dialog.dir_count++],dirs+i*32,31);
         save_dialog.has_new=new_item!=NULL;
+        save_take_dirs(dirs,count);
         if (new_item && save_dialog.mode==SAVE_MODE_LIST && save_dialog.type==1) {
             const unsigned char *icon; uint64_t size;
             memcpy(&icon,(const unsigned char *)new_item+8,8);
@@ -443,15 +486,20 @@ static ABI int32_t save_open(const unsigned char *p) {
             }
         }
     }
+    if (save_dialog.dir_count) memcpy(save_dialog.chosen,save_dialog.dirs[0],32);
     if (save_dialog.mode!=SAVE_MODE_LIST) return dialog_open_mode(2,p,52,5);
+    if (save_dialog.type==1) spartanportgpu_save_photo_take();
     if (save_dialog.type==1 && !save_dialog.new_icon) save_read_preview();
     save_sort_dirs();
+    save_limit_dirs();
+    if (save_dialog.dir_count) memcpy(save_dialog.chosen,save_dialog.dirs[0],32);
     save_show_list(0);
     return 0;
 }
 static ABI int32_t save_status(void) {
     if (save_dialog.choosing) {
-        int choice=spartanportgpu_choice_poll();
+        int choice=save_preset>=0 ? save_preset : spartanportgpu_choice_poll();
+        save_preset=-1;
         if (choice!=-1) {
             if (save_dialog.choosing==2) {
                 if (choice!=0) { save_show_list(save_dialog.selected); return dialog_status(2); }
@@ -462,11 +510,11 @@ static ABI int32_t save_status(void) {
                 char metadata[2700];
                 save_label(metadata,sizeof(metadata),save_dialog.dirs[dir],1);
                 snprintf(save_question,sizeof(save_question),"%s\n\n%s",
-                         save_text("Overwrite this save?","Sobrescrever este save?"),
+                         "Overwrite this save?",
                          metadata);
-                const char *options[]={save_text("Overwrite","Sobrescrever"),save_text("Cancel","Cancelar")};
+                const char *options[]={"Overwrite","Cancel"};
                 if (spartanportgpu_choice_confirm(save_question,options,2,1,save_dialog.new_icon,save_dialog.new_icon_size,
-                                                 save_text("New save","Novo save"),save_text("Preview unavailable","Prévia indisponível"))) {
+                                                 "New save","Preview unavailable")) {
                     save_dialog.choosing=2; return dialog_status(2);
                 }
                 choice=-2;
@@ -477,14 +525,12 @@ static ABI int32_t save_status(void) {
             if (choice<0) { save_dialog.result=SAVE_RESULT_CANCELED; dialogs[2].button=0; }
             else {
                 int dir=choice-save_dialog.has_new;
-                /* The chosen save goes first; the new item has no name. */
-                if (dir>=0) memcpy(save_dialog.dirs[0],save_dialog.dirs[dir],32);
-                else save_dialog.dirs[0][0]=0;
-                save_dialog.dir_count=dir>=0 || save_dialog.dir_count ? 1 : 0;
+                if (dir>=0) memcpy(save_dialog.chosen,save_dialog.dirs[dir],32);
+                else save_dialog.chosen[0]=0; /* the new item has no name */
                 dialogs[2].button=1;
             }
             printf("Runtime: SaveDataDialog list: %s%s\n",choice<0 ? "cancelled" : "chose ",
-                   choice<0 ? "" : save_dialog.dirs[0][0] ? save_dialog.dirs[0] : "new save");
+                   choice<0 ? "" : save_dialog.chosen[0] ? save_dialog.chosen : "new save");
         }
     }
     return dialog_status(2);
@@ -503,7 +549,7 @@ static ABI int32_t save_result(unsigned char *out) {
     memcpy(out+4,&save_dialog.result,4);
     char *dir; unsigned char *param;
     memcpy(&dir,out+16,8); memcpy(&param,out+24,8);
-    const char *name=save_dialog.dir_count && !save_dialog.result ? save_dialog.dirs[0] : "";
+    const char *name=save_dialog.result ? "" : save_dialog.chosen;
     if (dir) { memset(dir,0,32); memcpy(dir,name,strnlen(name,31)); }
     if (param && name[0]) runtime_savedata_param(USER_ID,name,param);
     memcpy(out+32,&save_dialog.user_data,8);
@@ -593,6 +639,9 @@ static ABI int32_t ime_term(void) { memset(&ime,0,sizeof(ime)); return 0; }
 static uint32_t trophy_flags[4];
 static uint32_t trophy_total;
 static int trophy_ready;
+static int trophy_unread;             /* trophies.dat is there but could not be read: not written until it is */
+static unsigned char trophy_raw[16]; /* what it held, */
+static size_t trophy_raw_size;       /* and how much of it (16; less: cut short) */
 
 static const char *trophy_dir(void) {
     const char *dir=getenv("SPARTAN_USER_DIR");
@@ -607,10 +656,47 @@ static const char *trophy_state_path(void) {
     return path;
 }
 static uint32_t trp_be32(const unsigned char *p) { return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3]; }
+static int trophy_write(const char *path,const void *data,size_t size) {
+    static AtomicFile file; /* lock held */
+    if (!atomic_file_open(&file,path,"wb")) {
+        fwrite(data,1,size,file.file);
+        if (!atomic_file_commit(&file)) return 1;
+    }
+    printf("Runtime: trophies: cannot write %s; the old file stays\n",path);
+    return 0;
+}
 static void trophy_save(void) {
-    FILE *f=fopen(trophy_state_path(),"wb");
-    if (!f) { printf("Runtime: trophies: cannot write %s\n",trophy_state_path()); return; }
-    fwrite(trophy_flags,sizeof(trophy_flags),1,f); fclose(f);
+    const char *path=trophy_state_path();
+    if (trophy_unread) { printf("Runtime: trophies: not saved yet, %s still cannot be read\n",path); return; }
+    if (trophy_raw_size<sizeof(trophy_raw)) {
+        char damaged[600];
+        snprintf(damaged,sizeof(damaged),"%s.damaged",path);
+        if (!trophy_write(damaged,trophy_raw,trophy_raw_size)) return;
+        trophy_raw_size=sizeof(trophy_raw);
+    }
+    trophy_write(path,trophy_flags,sizeof(trophy_flags));
+}
+/* Adds the trophies on disk to trophy_flags; no file is the normal first start. A file cut short gives
+ * the trophies it still has, as the launcher reads it, and trophy_save keeps a copy of it. */
+static void trophy_read(void) {
+    const char *path=trophy_state_path();
+    int was_unread=trophy_unread;
+    trophy_unread=0;
+    memset(trophy_raw,0,sizeof(trophy_raw)); trophy_raw_size=sizeof(trophy_raw);
+    FILE *f=fopen(path,"rb");
+    if (f) {
+        trophy_raw_size=fread(trophy_raw,1,sizeof(trophy_raw),f);
+        trophy_unread=ferror(f)!=0;
+        fclose(f);
+    } else trophy_unread=errno!=ENOENT;
+    if (trophy_unread) {
+        if (!was_unread) printf("Runtime: trophies: cannot read %s; it is left as it is, and new trophies are saved once it can be read\n",path);
+        return;
+    }
+    if (trophy_raw_size<sizeof(trophy_raw)) printf("Runtime: trophies: %s is damaged (%u of 16 bytes); the next trophy keeps a copy of it as trophies.dat.damaged\n",path,(unsigned)trophy_raw_size);
+    uint32_t saved[4];
+    memcpy(saved,trophy_raw,sizeof(saved));
+    for (int i=0;i<4;i++) trophy_flags[i]|=saved[i];
 }
 /* The whole trophy00.trp stays in memory (about 3 MB): trophy_icon() hands the overlay the PNG of
  * the trophy that was just unlocked. */
@@ -698,10 +784,14 @@ static void trophy_load_names(void) {
     printf("Runtime: trophies: %u texts read from %s\n",loaded,path);
 }
 static void trophy_load_once(void) {
-    if (trophy_ready) return;
+    if (trophy_ready) {
+        if (!trophy_unread) return;
+        trophy_read();
+        if (!trophy_unread) trophy_save(); /* the trophies unlocked meanwhile */
+        return;
+    }
     trophy_ready=1;
-    FILE *f=fopen(trophy_state_path(),"rb");
-    if (f) { if (fread(trophy_flags,sizeof(trophy_flags),1,f)!=1) memset(trophy_flags,0,sizeof(trophy_flags)); fclose(f); }
+    trophy_read();
     trophy_load_names();
     int fd=(int)runtime_file_open("/app0/sce_sys/trophy/trophy00.trp",0,0);
     if (fd<0) { note("trophies: trophy00.trp not found, trophy count unknown"); return; }
@@ -796,10 +886,14 @@ static int trophy_grant_platinum(void) {
     trophy_save();
     return 1;
 }
+int spartanport_new_game_geared(void);  /* runtime_new_game.c */
 static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *platinum) {
     (void)ctx; (void)handle;
     if (platinum) *platinum=-1;
     if (id<0 || id>=TROPHY_MAX) return TROPHY_INVALID;
+    /* New Game+ hands out the gear these two are for (something fully upgraded, everything).
+     * shortcut: the game asks once a session, so a normal save loaded later in it gets them only after a restart. */
+    if ((id==19 || id==29) && spartanport_new_game_geared()) return 0;
     pthread_mutex_lock(&lock);
     trophy_load_once();
     uint32_t bit=1u<<(id%32);

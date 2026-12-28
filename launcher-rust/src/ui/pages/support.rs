@@ -197,7 +197,7 @@ pub const FAQ: [(&str, &str); 10] = [
     ),
     (
         "How do I get more FPS?",
-        "Lower the render resolution in Performance or turn on an upscaler (FSR or XeSS) in Graphics. Press Insert in game to see FPS, CPU and GPU in the overlay.",
+        "Lower the render resolution in Performance or turn on an upscaler (FSR or XeSS) in Graphics. Press F1 in game to see FPS, CPU and GPU in the overlay.",
     ),
     (
         "Does it run on Intel integrated graphics?",
@@ -213,11 +213,11 @@ pub const FAQ: [(&str, &str); 10] = [
     ),
     (
         "A quick time event is too hard (for example L3+R3 on Poseidon).",
-        "Turn on Automatic QTE in the port's menu in game (Insert, or R3+L2 on a controller).",
+        "Turn on Automatic QTE in the port's menu in game (F1, or R3+L2 on a controller).",
     ),
     (
         "How do I change the field of view or hide the HUD?",
-        "In game, hold F9 and press Up or Down to change the field of view, or use the overlay (Insert) or the pause menu. F7 hides the combat HUD. On wide screens the HUD sits at the corners; Graphics can keep it in the 16:9 middle.",
+        "In game, hold F9 and press Up or Down to change the field of view, or use the overlay (F1) or the pause menu. F7 hides the combat HUD. On wide screens the HUD sits at the corners; Graphics can keep it in the 16:9 middle.",
     ),
 ];
 pub const FAQ_FOLD: &str = "support-faq";

@@ -35,7 +35,9 @@ static inline int spartanport_actor_signature_match(const unsigned char *code, u
     return size >= SPARTAN_ACTOR_HOOK_LENGTH && !memcmp(code, spartanport_actor_original, SPARTAN_ACTOR_HOOK_LENGTH);
 }
 
-static inline unsigned spartanport_actor_build_stub(unsigned char *out, uintptr_t slots, uintptr_t resume) {
+/* hit: void hit(uint64_t body, uint64_t frame) (System V), told after the record; 0 for none. The next thing the
+ * game does is call a function with only rdi given, so the caller-saved registers are dead, and rsp is aligned. */
+static inline unsigned spartanport_actor_build_stub(unsigned char *out, uintptr_t slots, uintptr_t hit, uintptr_t resume) {
     static const unsigned char body[] = {
         0x48,0xb8, 0,0,0,0,0,0,0,0,               /* movabs rax, slots */
         0x41,0x80,0xbd,0x98,0x02,0,0, 0x00,       /* cmp byte [r13+0x298], 0 */
@@ -53,6 +55,17 @@ static inline unsigned spartanport_actor_build_stub(unsigned char *out, uintptr_
     memcpy(out, body, sizeof(body));
     memcpy(out + 2, &slots, 8);
     n += sizeof(body);
+    if (hit) {
+        static const unsigned char call[] = {
+            0x4c,0x89,0xef,                       /* mov rdi, r13 */
+            0x48,0x89,0xee,                       /* mov rsi, rbp */
+            0x48,0xb8, 0,0,0,0,0,0,0,0,           /* movabs rax, hit */
+            0xff,0xd0,                            /* call rax */
+        };
+        memcpy(out + n, call, sizeof(call));
+        memcpy(out + n + 8, &hit, 8);
+        n += sizeof(call);
+    }
     memcpy(out + n, spartanport_actor_original, SPARTAN_ACTOR_HOOK_LENGTH);
     n += SPARTAN_ACTOR_HOOK_LENGTH;
     memcpy(out + n, jump, sizeof(jump));

@@ -347,6 +347,7 @@ static void host_discard(uint64_t phys, uint64_t size) {
 static const char *pool_step="create";
 static unsigned long pool_error;
 #define POOL_HINT "is the page file large enough?"
+#define POOL_HEADROOM (4ull<<30)
 /* Direct memory occupies [0,POOL_SIZE) of the section, flexible memory [POOL_SIZE,+FLEX_SPAN). */
 static int pool_create(void) {
     if (backing_base) return 0;
@@ -363,25 +364,31 @@ static int pool_create(void) {
     /* SPARTAN_GUEST_COMMIT_ON_MAP=1: the fallback below from the start, to try it on a machine
      * where the whole pool fits. */
     const char *on_map=getenv("SPARTAN_GUEST_COMMIT_ON_MAP");
-    if (on_map && on_map[0]=='1') SetLastError(ERROR_COMMITMENT_LIMIT);
-    else section=CreateFileMapping2(INVALID_HANDLE_VALUE,NULL,FILE_MAP_ALL_ACCESS,PAGE_EXECUTE_READWRITE,SEC_COMMIT,bytes,NULL,NULL,0);
-    if (!section && (GetLastError()==ERROR_NO_SYSTEM_RESOURCES || GetLastError()==ERROR_COMMITMENT_LIMIT)) {
-        /* The pool is sized for the largest resolutions (SPARTAN_DMEM_MB, up to 16 GiB) and committed
-         * at once it exceeded RAM + page file (error 1450) although the game maps much less: then
-         * it is reserved and committed as the game maps it (commit_backing). */
-        DWORD error=GetLastError();
-        section=CreateFileMapping2(INVALID_HANDLE_VALUE,NULL,FILE_MAP_ALL_ACCESS,PAGE_EXECUTE_READWRITE,SEC_RESERVE,bytes,NULL,NULL,0);
-        if (section) {
-            commit_on_map=1;
-            printf("Runtime: the %" PRIu64 " MiB guest memory pool does not fit Windows' commit limit at once "
-                   "(error %lu): committed as the game maps it\n",bytes>>20,error);
+    /* A pool that takes the last of the commit limit leaves nothing for its own view (the map
+     * failed and the game went on with a pool too small for 4K) nor for the graphics driver. */
+    MEMORYSTATUSEX host={.dwLength=sizeof(host)};
+    int tight=GlobalMemoryStatusEx(&host) && host.ullAvailPageFile<bytes+POOL_HEADROOM;
+    for (int reserve=tight || (on_map && on_map[0]=='1'); reserve<2; ++reserve) {
+        section=CreateFileMapping2(INVALID_HANDLE_VALUE,NULL,FILE_MAP_ALL_ACCESS,PAGE_EXECUTE_READWRITE,
+                                   reserve ? SEC_RESERVE : SEC_COMMIT,bytes,NULL,NULL,0);
+        if (!section) { pool_step="create"; pool_error=GetLastError(); }
+        else {
+            backing_base=MapViewOfFile3(section,GetCurrentProcess(),NULL,0,bytes,0,PAGE_READWRITE,NULL,0);
+            if (backing_base) {
+                /* The pool is sized for the largest resolutions (SPARTAN_DMEM_MB, up to 16 GiB) and
+                 * committed at once it exceeded RAM + page file (error 1450) although the game maps
+                 * much less: then it is reserved and committed as the game maps it (commit_backing). */
+                commit_on_map=reserve;
+                if (reserve)
+                    printf("Runtime: the %" PRIu64 " MiB guest memory pool does not fit Windows' commit limit at once "
+                           "(%" PRIu64 " MiB free): committed as the game maps it\n",bytes>>20,(uint64_t)host.ullAvailPageFile>>20);
+                return 0;
+            }
+            pool_step="map"; pool_error=GetLastError();
+            CloseHandle(section); section=NULL;
         }
+        if (pool_error!=ERROR_NO_SYSTEM_RESOURCES && pool_error!=ERROR_COMMITMENT_LIMIT) break;
     }
-    if (!section) { pool_step="create"; pool_error=GetLastError(); return -1; }
-    backing_base=MapViewOfFile3(section,GetCurrentProcess(),NULL,0,bytes,0,PAGE_READWRITE,NULL,0);
-    if (backing_base) return 0;
-    pool_step="map"; pool_error=GetLastError();
-    CloseHandle(section); section=NULL; commit_on_map=0;
     return -1;
 }
 #else
@@ -430,9 +437,9 @@ static int pool(void) {
     int refused=refuse && refuse[0]=='1' && POOL_SIZE>RETAIL_POOL;
     if (!refused && !pool_create()) return 0;
     if (POOL_SIZE>RETAIL_POOL) {
-        printf("Runtime: the host refused %" PRIu64 " MiB of direct memory (SPARTAN_DMEM_MB); falling back to "
+        printf("Runtime: the host refused %" PRIu64 " MiB of direct memory (SPARTAN_DMEM_MB; %s error %lu); falling back to "
                "the PS4's 5056 MiB. High output resolutions may run out of memory: lower the output "
-               "resolution if the game stops\n",POOL_SIZE>>20);
+               "resolution if the game stops\n",POOL_SIZE>>20,pool_step,pool_error);
         __atomic_store_n(&pool_bytes,RETAIL_POOL,__ATOMIC_RELEASE);
         if (!pool_create()) return 0;
     }
@@ -1141,13 +1148,15 @@ uint64_t runtime_disabled_optimizations;
 /* Speculative readers of guest memory (GPU draw-preparation workers) register a recovery
  * point: a fault on that thread jumps back to it instead of terminating (probe.c). */
 __thread sigjmp_buf *runtime_fault_recover;
+/* Bits the launcher turned on (SPARTAN_NATIVE_RENDERER): kept under every toggle file value. */
+static uint64_t launcher_toggles;
 static void *toggle_watcher(void *path) {
     for (unsigned long long last=ULLONG_MAX;;) {
         FILE *f=fopen(path,"r");
         unsigned long long value=0;
         if (f) { if (fscanf(f,"%llu",&value)!=1) value=0; fclose(f); }
         if (value!=last) {
-            __atomic_store_n(&runtime_disabled_optimizations,(uint64_t)value,__ATOMIC_RELEASE);
+            __atomic_store_n(&runtime_disabled_optimizations,(uint64_t)value|launcher_toggles,__ATOMIC_RELEASE);
             printf("Runtime: disabled optimizations mask=%llu\n",value);
             last=value;
         }
@@ -1161,6 +1170,16 @@ static void *toggle_watcher(void *path) {
 }
 void runtime_memory_set_gpu_hooks(GpuRange map, GpuRange unmap, GpuRange invalidate) {
     const char *toggles=getenv("SPARTAN_TOGGLE_FILE");
+    /* Launcher switch "Native renderer (experimental)": bit 31, native pre-pass, shadow and
+     * velocity passes (gpu/shim/spartanport_toggles.h), and through spartanport_native_switch the
+     * engine mesh hook (probe.c) and the other native switches of the GPU side. The arena mirror
+     * keeps its own variable: it measured slower on one machine and a tie on two. */
+    const char *native=getenv("SPARTAN_NATIVE_RENDERER");
+    if (native && strcmp(native,"1")==0) {
+        launcher_toggles|=1ull<<31;
+        __atomic_or_fetch(&runtime_disabled_optimizations,launcher_toggles,__ATOMIC_RELEASE);
+        printf("Runtime: native renderer on (launcher)\n");
+    }
     static pthread_t watcher;
     if (toggles && !watcher) pthread_create(&watcher,NULL,toggle_watcher,(void *)toggles);
     write_lock();

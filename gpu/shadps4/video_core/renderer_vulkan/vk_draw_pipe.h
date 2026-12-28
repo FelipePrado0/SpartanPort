@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdlib>
+#include "spartanport_copy.h"
 #include "spartanport_threads.h"
 
 #include <array>
@@ -40,6 +41,9 @@ public:
         : handler{handler_}, flush{flush_}, context{context_} {
         ring = std::make_unique<u8[]>(Capacity);
         thread = std::jthread([this](std::stop_token stop) { Run(stop); });
+        while (!stage_b_copies.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
     }
 
     ~DrawPipe() {
@@ -82,6 +86,12 @@ public:
 
     /// Stage A: hands the packet from Begin() to stage B.
     void Commit(u32 payload_size) {
+        if (copies_here) {
+            // Stage B records from here on, and may submit: its wait must cover these too.
+            copies_here = false;
+            SpartanCopy::MoveBatch(*SpartanCopy::ThreadBatch(),
+                                   *stage_b_copies.load(std::memory_order_relaxed));
+        }
         reinterpret_cast<Header*>(ring.get() + head % Capacity)->payload = payload_size;
         head += pending_size;
         published.store(head, std::memory_order_seq_cst);
@@ -108,6 +118,7 @@ public:
     /// Stage A: waits until stage B has run every committed packet.
     void Drain(u32 reason = ReasonRasterizer) {
         if (consumed.load(std::memory_order_acquire) == head) {
+            TakeCopies();
             return;
         }
         ++drains;
@@ -126,6 +137,7 @@ public:
         const u64 waited = __rdtsc() - start;
         drain_cycles += waited;
         cycles_by_reason[slot] += waited;
+        TakeCopies();
     }
 
     /// Stage A: position after the last committed packet; Reached(position) once B ran it.
@@ -141,23 +153,41 @@ public:
     }
 
     /// Statistics (stage A): packets, drains that had to wait, cycles waited, cycles stage B
-    /// spent running packets.
+    /// had nothing to run. The idle time, not the busy one: with packets queued no clock is read.
     u64 packets = 0, drains = 0, drain_cycles = 0;
-    std::atomic<u64> busy_cycles{0};
+    alignas(64) std::atomic<u64> idle_cycles{0}; ///< stage B writes it
 
 private:
     struct Header {
         u32 size;    ///< bytes to the next packet (0: wrap to the ring start)
         u32 payload; ///< bytes written by the producer
     };
-    static constexpr u64 Capacity = 16ull << 20;
+    /// Small on purpose: both stages walk through all of it, and at 16 MiB that alone kept evicting
+    /// the cache every thread shares (4 % of the frame rate). Holds ~1,400 draws.
+    static constexpr u64 Capacity = 2ull << 20;
 
     static constexpr u32 Align(u32 size) {
         return (size + 63) & ~63u;
     }
 
+    /// Stage A, with stage B run dry: the small guest copies stage B queued and did not start
+    /// move to this thread's batch. Stage A records and submits from here on, and a submission
+    /// waits for the submitting thread's batch only; left behind, their staging memory reached
+    /// the GPU unwritten and the pages stayed wrong for good (zeroed mesh data).
+    void TakeCopies() {
+        if (!copies_here) {
+            copies_here = true;
+            SpartanCopy::MoveBatch(*stage_b_copies.load(std::memory_order_relaxed),
+                                   *SpartanCopy::ThreadBatch());
+        }
+    }
+
     void WaitForSpace(u64 at, u64 size) {
-        if (at + size - consumed.load(std::memory_order_acquire) <= Capacity) {
+        if (at + size - consumed_seen <= Capacity) {
+            return;
+        }
+        consumed_seen = consumed.load(std::memory_order_acquire);
+        if (at + size - consumed_seen <= Capacity) {
             return;
         }
         draining.store(true, std::memory_order_release); // held packets may be what fills it
@@ -169,7 +199,9 @@ private:
 
     void Run(std::stop_token stop) {
         Common::SetCurrentThreadName("spartanport:DrawRec");
+        SpartanThreads::TakeSeat(SpartanThreads::Seat::Recording);
         on_stage_b = true;
+        stage_b_copies.store(SpartanCopy::ThreadBatch(), std::memory_order_release);
         stage_b_tid.store(static_cast<u32>(gettid()), std::memory_order_release);
         u64 at = 0;
         bool held = false;
@@ -180,23 +212,24 @@ private:
             if (available == at && held && !draining.load(std::memory_order_acquire)) {
                 // Stage A usually hands the next draw within microseconds: wait a little for it
                 // before closing the block (unless stage A is waiting for this one).
-                const u64 until = __rdtsc() + hold_cycles;
+                const u64 start = __rdtsc();
+                const u64 until = start + hold_cycles;
                 while (published.load(std::memory_order_acquire) == at &&
                        !draining.load(std::memory_order_acquire) && __rdtsc() < until) {
                     __builtin_ia32_pause();
                 }
                 available = published.load(std::memory_order_acquire);
+                AddIdle(__rdtsc() - start);
             }
             if (available == at && held) {
                 // Nothing more to add to the block: record it before stage A waits on it.
-                const u64 start = __rdtsc();
                 flush(context);
-                busy_cycles.fetch_add(__rdtsc() - start, std::memory_order_relaxed);
                 held = false;
                 consumed.store(at, std::memory_order_release);
                 continue;
             }
             if (available == at) {
+                const u64 start = __rdtsc();
                 // With few hardware threads (Steam Deck: 8) a long spin takes time from the
                 // game's own threads. SPARTAN_PIPE_SPIN_US overrides.
                 static const auto spin_time = std::chrono::microseconds([] {
@@ -222,6 +255,7 @@ private:
                     }
                     available = published.load(std::memory_order_acquire);
                 }
+                AddIdle(__rdtsc() - start);
             }
             const auto* header = reinterpret_cast<const Header*>(ring.get() + at % Capacity);
             if (header->size == 0) {
@@ -231,9 +265,7 @@ private:
                 }
                 continue;
             }
-            const u64 start = __rdtsc();
             held = handler(context, reinterpret_cast<const u8*>(header + 1), header->payload);
-            busy_cycles.fetch_add(__rdtsc() - start, std::memory_order_relaxed);
             at += header->size;
             if (!held) {
                 consumed.store(at, std::memory_order_release);
@@ -242,12 +274,23 @@ private:
     }
 
     static inline thread_local bool on_stage_b = false;
-    Handler handler;
+    /// Stage B, idle_cycles' only writer: no locked instruction.
+    void AddIdle(u64 cycles) {
+        idle_cycles.store(idle_cycles.load(std::memory_order_relaxed) + cycles, std::memory_order_relaxed);
+    }
+    // Fixed after construction, then stage A's, then the shared positions: each on lines of its
+    // own, or every packet of one stage takes the line from the other.
+    alignas(64) Handler handler;
     Flush flush;
     void* context;
     std::unique_ptr<u8[]> ring;
-    u64 head = 0; ///< stage A's write position
+    alignas(64) u64 head = 0; ///< stage A's write position
+    u64 consumed_seen = 0;    ///< stage A: `consumed` when it last looked for ring space
     u32 pending_size = 0;
+    /// Stage A: the pending small guest copies are in its batch (stage B idle since a Drain);
+    /// false while they are in stage B's (packets handed over since).
+    bool copies_here = true;
+    std::atomic<SpartanCopy::Batch*> stage_b_copies{nullptr};
     alignas(64) std::atomic<u64> published{0};
     alignas(64) std::atomic<u64> consumed{0};
     alignas(64) std::atomic<u32> wake{0};

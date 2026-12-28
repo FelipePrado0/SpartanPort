@@ -617,6 +617,9 @@ void PipelineCache::PublishShaders(bool wait) {
 }
 
 void PipelineCache::PublishGraphics(bool wait) {
+    if (pending_graphics.empty()) {
+        return; // every draw comes here: begin() walks all the buckets the start-up compiles left
+    }
     for (auto it = pending_graphics.begin(); it != pending_graphics.end();) {
         auto build = it.value();
         if (wait) {
@@ -737,8 +740,7 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
             return nullptr;
         }
         auto& info = const_cast<Program*>(stage.program)->info;
-        info.pgm_base = params.Base();
-        info.user_data = params.user_data;
+        info.SetUserData(params.Base(), params.user_data);
         info.RefreshFlatBuf();
         if (info.pgm_base != stage.pgm_base || info.flattened_ud_buf.size() != stage.flat_size ||
             std::memcmp(info.flattened_ud_buf.data(), stage.flat,
@@ -746,12 +748,17 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
             return nullptr;
         }
     }
-    const auto it = graphics_pipelines.find(prepared.key);
-    // spartanport: prepared draws must skip refused pipelines on every lookup.
-    if (it == graphics_pipelines.end() || !it->second || !it->second->IsValid()) {
-        return nullptr;
+    // The full key is ~500 bytes on both sides, rarely in the cache: its hash is enough here.
+    auto& [known_hash, pipeline] = known_pipelines[prepared.key_hash % known_pipelines.size()];
+    if (!pipeline || known_hash != prepared.key_hash) {
+        const auto it = graphics_pipelines.find(prepared.key, prepared.key_hash);
+        // spartanport: prepared draws must skip refused pipelines on every lookup.
+        if (it == graphics_pipelines.end() || !it->second || !it->second->IsValid()) {
+            return nullptr;
+        }
+        known_hash = prepared.key_hash;
+        pipeline = it->second.get();
     }
-    const GraphicsPipeline* pipeline = it->second.get();
     // spartanport: the V# table is guest memory behind a user-data pointer, so the checks above
     // do not cover it. A worker that read the V#s before the game rewrote the table chose the
     // vertex shader's specialization (number class, component selection) from stale V#s: such
@@ -778,7 +785,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     PublishShaders();
     PublishGraphics();
     PumpWarmUp();
-    ReportDiskShaders();
+    // The clock is read every 64 draws: per draw it was 2 % of this thread.
+    if ((++pipeline_lookups & 63) == 0) {
+        ReportDiskShaders();
+    }
     ReportCompiles();
     used_prepared = nullptr;
     if (prepared) {
@@ -1446,8 +1456,7 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         program->info_template = std::make_unique<Shader::Info>(program->info);
     }
     auto& info = program->info;
-    info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
-    info.user_data = params.user_data;
+    info.SetUserData(params.Base(), params.user_data); // the base: for inline cbuffer address fixup
     info.RefreshFlatBuf();
     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
 
@@ -1521,6 +1530,7 @@ std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule mo
             if (std::holds_alternative<GraphicsPipelineKey>(key)) {
                 auto& graphics_key = std::get<GraphicsPipelineKey>(key);
                 graphics_pipelines.erase(graphics_key);
+                known_pipelines = {};
             } else if (std::holds_alternative<ComputePipelineKey>(key)) {
                 auto& compute_key = std::get<ComputePipelineKey>(key);
                 compute_pipelines.erase(compute_key);

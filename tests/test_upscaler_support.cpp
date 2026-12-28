@@ -56,7 +56,7 @@ int main() {
     assert(s.upscaler == UpscalerTaa && s.preset == Performance);
     assert(RenderPreset() == NativeAA && !ResolutionNeedsRestart());
     s.upscaler = UpscalerFsr3;
-    assert(RenderPreset() == Performance);
+    assert(RenderPreset() == NativeAA); // a preset needs the startup patch
     for (bool fsr4 : {false, true}) {
         for (bool fsr411 : {false, true}) {
             for (int requested = 0; requested < UpscalerCount; ++requested) {
@@ -93,7 +93,7 @@ int main() {
     s.startup_upscaler = UpscalerFsr3;
     s.upscaler = UpscalerFsr3;
     s.preset = Performance;
-    assert(RenderPreset() == Performance && !ResolutionNeedsRestart());
+    assert(RenderPreset() == NativeAA && !ResolutionNeedsRestart());
     Environment("SPARTAN_RENDER_RES", "1706x960");
     assert(RenderPreset() == Quality && ResolutionNeedsRestart());
     s.preset = Quality;
@@ -203,19 +203,15 @@ int main() {
     Load();
     assert(s.frame_generation == 1 && s.frame_generation_frames == 1);
     assert(!GraphicsNeedRestart());
-    for (const char* bad : {"frame_generation=fast\n", "frame_generation=fsr\nframe_generation_frames=2\n",
-                            "frame_generation=fsr\nframe_generation_frames=3\n",
-                            "frame_generation=fsr\nframe_generation_frames=9\n"}) {
+    for (const auto& [saved, frames] : {std::pair{"2", 2}, {"3", 3}, {"1", 1}, {"0", 1}, {"9", 1}}) {
         FILE* config = std::fopen(path, "w");
         assert(config);
-        std::fputs(bad, config);
+        std::fprintf(config, "frame_generation=fsr\nframe_generation_frames=%s\n", saved);
         std::fclose(config);
-        s.frame_generation = 1;
         s.frame_generation_frames = 1;
         Load();
-        assert(s.frame_generation_frames == 1);
+        assert(s.frame_generation == 1 && s.frame_generation_frames == frames);
     }
-    assert(s.frame_generation == 1 && s.frame_generation_frames == 1);
     FILE* config = std::fopen(path, "w");
     assert(config);
     std::fputs("frame_generation=fast\n", config);
@@ -224,7 +220,7 @@ int main() {
     assert(s.frame_generation == 0);
     s.frame_generation = 1; // FSR switches live
     assert(!GraphicsNeedRestart());
-    // Display menu's Frame Generation row cycles between Off and AMD FSR 2x.
+    // Display menu's Frame Generation row cycles through Off and AMD FSR 2x, 3x and 4x.
     s.frame_generation = 0;
     s.frame_generation_frames = 1;
     const auto fg_label = [](unsigned function) {
@@ -233,8 +229,10 @@ int main() {
     assert(fg_label(0xf69).find("Off") != std::string::npos);
     assert(fg_label(0xf6b).find("AMD FSR 2x") != std::string::npos && s.frame_generation == 1);
     assert(fg_label(0xf6c).find("[ArrowSelectionL]") == 0);
+    assert(fg_label(0xf6b).find("AMD FSR 3x") != std::string::npos && s.frame_generation_frames == 2);
+    assert(fg_label(0xf6b).find("AMD FSR 4x") != std::string::npos && s.frame_generation_frames == 3);
     assert(fg_label(0xf6b).find("Off") != std::string::npos && s.frame_generation == 0);
-    assert(fg_label(0xf6a).find("AMD FSR 2x") != std::string::npos && s.frame_generation == 1);
+    assert(fg_label(0xf6a).find("AMD FSR 4x") != std::string::npos && s.frame_generation == 1);
     s.frame_generation = 0;
     std::remove(path);
     std::puts("Upscaler support: saved choices and FSR 3.1 fallback PASS");

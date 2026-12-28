@@ -289,6 +289,7 @@ bool TemporalUpscaler::RasterScaling() const {
 }
 
 bool TemporalUpscaler::OnFrameStart() {
+    ++frame_starts;
     // Without HUD draws, the display pass is the first draw after the finished composite.
     OnGraphicsDraw(0, {});
     // spartanport: SPARTAN_PRESET_FILE=<file> holding a preset number, read about once a second: switches
@@ -316,7 +317,8 @@ bool TemporalUpscaler::OnFrameStart() {
     const auto& settings = SpartanSettings::Get();
     // The guest's startup resolution patch remains in effect until restart. Keep the FSR
     // model at the applied preset while the menu saves the requested one for run.sh.
-    const int preset = SpartanSettings::RenderPreset();
+    // `scaled_session` is RenderPreset's own condition: this runs per draw, and it reads the environment.
+    const int preset = scaled_session ? SpartanSettings::RenderPreset() : int(SpartanSettings::NativeAA);
     if (applied_preset != preset || settings.upscaler == SpartanSettings::UpscalerOff) failed = false;
     const bool active = Active();
     const bool jitter_on = active && settings.jitter && !SpartanToggle::Disabled(1u << 25);
@@ -337,9 +339,10 @@ bool TemporalUpscaler::OnFrameStart() {
         // A failed provider keeps a fatal flag internally; a user retry gets a fresh context.
         scheduler.Finish();
         fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
-        if (SpartanSettings::IsFsr4(upscaler)) SpartanSettings::Get().fsr4_problem = nullptr;
+        fsr4_failed = false; // retry after a menu change
+        SpartanSettings::Get().fsr4_problem = SpartanSettings::IsFsr4(upscaler) && !UseFsr4()
+            ? "Not available with this graphics card or driver; using FSR 3.1" : nullptr;
     }
-    if (applied_upscaler != upscaler) fsr4_failed = false; // retry after a menu change
     // Dynamic scene resolution scaling (live preset switching) works on all GPUs.
     // On GPUs without D32S8 blit support, UI depth is cleared instead of copied from scene.
     if (!scaled_session) {
@@ -415,6 +418,22 @@ void TemporalUpscaler::PrintStatus() {
                 camera_motion.TakeCameraFrames(), scan[0], scan[1], trigger_seen, composite_seen, ldr_runs,
                 skip_reason, int(Scaled()), sources[0], sources[1], sources[2], int(jitter_enabled), jitter[0], jitter[1],
                 jitter_draws[0], jitter_draws[1], jitter_draws[2], jitter_draws[3], scene_counter, done_skips);
+    static const bool stats = std::getenv("SPARTAN_FRAME_STATS") != nullptr;
+    if (stats) std::printf("Temporal AA scaled: ui_draws=%u ui_scene=%u ui_ready=%u ldr_set=%u rejected fmt %u %ux%u (depth %ux%u)\n",
+                ui_draws, ui_scene, ui_ready, ldr_set, rej_fmt, rej_w, rej_h, dep_w, dep_h);
+    ui_draws = ui_scene = ui_ready = ldr_set = 0;
+    if (stats) std::printf("Temporal AA trigger: dof %u composite %u taken %u; pending %u done %u ready %u active %u\n",
+                           trigger_counts[0], trigger_counts[1], trigger_counts[2], ldr_seen[0],
+                           ldr_seen[1], ldr_seen[2], ldr_seen[3]);
+    trigger_counts = {};
+    ldr_seen = {};
+    if (stats) std::printf("Temporal AA after upscale:");
+    for (auto& [hash, count] : after_upscale) {
+        if (stats && count) std::printf(" %016llx%s x%u", static_cast<unsigned long long>(hash & ~(1ull << 63)),
+                               hash >> 63 ? " (replaces)" : "", count);
+    }
+    if (stats) std::printf("\n");
+    after_upscale = {};
     jitter_draws = {};
     done_skips = 0;
     scene_counter = 0;
@@ -470,6 +489,10 @@ void TemporalUpscaler::OnGraphicsDraw(u64 ps_hash, VideoCore::ImageId color) {
     }
     if (ldr_pending) {
         ldr_pending = false;
+        ++ldr_seen[0];
+        ldr_seen[1] += done_this_frame;
+        ldr_seen[2] += camera_motion.Ready();
+        ldr_seen[3] += Active();
         if (!done_this_frame && !failed && Scaled()) {
             // Scaled presets: the composite is the frame at the render size; FSR writes the output-size
             // UI image and the HUD drawn after it goes there (RedirectColor), as in the scaled path.
@@ -490,7 +513,24 @@ void TemporalUpscaler::OnGraphicsDraw(u64 ps_hash, VideoCore::ImageId color) {
             }
         }
     }
-    if (ps_hash == ldr_trigger_ps && color && !done_this_frame) {
+    // Pit of Tartarus composites into a display buffer's memory, then its depth of field pass
+    // (kDofCompositePs) writes the scene color right before the post-composite pass (18/12).
+    // Elsewhere the game's own 1920x1080 targets (upscaler=fsr3ui) also composite straight into the
+    // display buffer, with no such pass after it: there the composite is the trigger.
+    if (ps_hash == kDofCompositePs) dof_composite_frame = frame_starts;
+    const bool dof_composite = scaled_session || frame_starts - dof_composite_frame < 8;
+    const bool composite = color && (ps_hash == ldr_trigger_ps || ps_hash == kDofCompositePs);
+    const bool to_display = composite &&
+        FrameCapture::IsDisplayBuffer(texture_cache.GetImage(color).info.guest_address);
+    // Any of the two passes counts: the opening composites into a plain target, then its depth of
+    // field pass writes the display buffer.
+    if (to_display && !scaled_session) display_composite_frame = frame_starts;
+    const bool trigger = composite && !done_this_frame &&
+        (ps_hash == kDofCompositePs || !(dof_composite && to_display));
+    trigger_counts[0] += ps_hash == kDofCompositePs;
+    trigger_counts[1] += ps_hash == ldr_trigger_ps;
+    if (trigger) {
+        ++trigger_counts[2];
         // All HDR effects are complete; capture them before scene_color becomes the LDR target.
         OnSceneComposite();
         OnSceneColor(color); // keeps the image uid in step
@@ -561,6 +601,107 @@ bool TemporalUpscaler::RecordStencilReactive(vk::CommandBuffer cmdbuf, VideoCore
     return true;
 }
 
+/// The jitter moves the scene's viewport by less than a pixel. When it moves up or left, the last
+/// row or column of the scene is left unwritten (seen on AMD): the depth stays cleared, so the fog
+/// covers it in full and it flashes at the edge of the picture. Repeats the row and column before
+/// them in the color and depth the upscaler reads, both in layout General.
+void TemporalUpscaler::FillJitterEdge(vk::CommandBuffer cmdbuf, vk::Image color, vk::Image depth,
+                                      u32 w, u32 h) const {
+    if (w < 2 || h < 2) {
+        return;
+    }
+    const auto sync = [&](vk::PipelineStageFlags2 src, vk::AccessFlags2 src_access,
+                          vk::PipelineStageFlags2 dst, vk::AccessFlags2 dst_access) {
+        const vk::MemoryBarrier2 b{.srcStageMask = src, .srcAccessMask = src_access,
+                                   .dstStageMask = dst, .dstAccessMask = dst_access};
+        cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &b});
+    };
+    const auto transfer = vk::PipelineStageFlagBits2::eTransfer;
+    const auto transfer_rw = vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite;
+    const auto copy = [&](s32 from_x, s32 from_y, s32 to_x, s32 to_y, u32 cw, u32 ch) {
+        sync(vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryWrite, transfer,
+             transfer_rw);
+        for (const auto& [image, aspect] : {std::pair{color, vk::ImageAspectFlagBits::eColor},
+                                            std::pair{depth, vk::ImageAspectFlagBits::eDepth}}) {
+            if (!image) {
+                continue;
+            }
+            const vk::ImageCopy region{
+                .srcSubresource = {aspect, 0, 0, 1}, .srcOffset = {from_x, from_y, 0},
+                .dstSubresource = {aspect, 0, 0, 1}, .dstOffset = {to_x, to_y, 0},
+                .extent = {cw, ch, 1},
+            };
+            cmdbuf.copyImage(image, vk::ImageLayout::eGeneral, image, vk::ImageLayout::eGeneral,
+                             region);
+        }
+    };
+    const s32 x = s32(w) - 1, y = s32(h) - 1;
+    if (jitter[1] < 0.0f) {
+        copy(0, y - 1, 0, y, w, 1);
+    }
+    if (jitter[0] < 0.0f) {
+        copy(x - 1, 0, x, 0, 1, h);
+    }
+    if (jitter[0] < 0.0f || jitter[1] < 0.0f) {
+        sync(transfer, vk::AccessFlagBits2::eTransferWrite,
+             vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryRead);
+    }
+}
+
+void TemporalUpscaler::NoteJitteredTarget(VideoCore::ImageId color, VideoCore::ImageId depth) {
+    if (edge_pending && color == edge_color && depth == edge_depth) {
+        return;
+    }
+    const auto* color_image = color ? texture_cache.TryGetImage(color, 0) : nullptr;
+    const auto* depth_image = texture_cache.TryGetImage(depth, 0);
+    edge_pending = depth_image && (jitter[0] < 0.0f || jitter[1] < 0.0f);
+    if (edge_pending) {
+        edge_color = color;
+        edge_depth = depth;
+        edge_color_uid = color_image ? color_image->image_uid : 0;
+        edge_depth_uid = depth_image->image_uid;
+    }
+}
+
+void TemporalUpscaler::FillSceneEdge(VideoCore::ImageId next_depth) {
+    if (!edge_pending || next_depth == edge_depth) {
+        return;
+    }
+    edge_pending = false;
+    const auto usable = [&](VideoCore::ImageId id, u64 uid) -> VideoCore::Image* {
+        auto* image = id && uid ? texture_cache.TryGetImage(id, uid) : nullptr;
+        return image && True(image->flags & VideoCore::ImageFlagBits::Registered) &&
+                       image->info.num_samples == 1 ? image : nullptr;
+    };
+    auto* depth = usable(edge_depth, edge_depth_uid);
+    if (!depth) {
+        return;
+    }
+    const u32 w = depth->info.size.width, h = depth->info.size.height;
+    auto* color = usable(edge_color, edge_color_uid);
+    if (color && (color->info.size.width != w || color->info.size.height != h ||
+                  scene_targets.IsHdr(*color))) {
+        color = nullptr;
+    }
+    scheduler.EndRendering();
+    // A reduced scene draws into proxies, except the images that cannot have one.
+    for (auto* image : {color, depth}) {
+        if (!image) {
+            continue;
+        }
+        vk::Image target = scene_targets.EditProxy(*image);
+        const auto size = target ? scene_targets.ProxySize(*image) : SceneResolution::Size{w, h};
+        if (!target) {
+            runtime.Transit(image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eTransfer,
+                            vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite);
+            runtime.FlushBarriers();
+            target = image->GetImage();
+        }
+        FillJitterEdge(scheduler.CommandBuffer(), image == color ? target : vk::Image{},
+                       image == depth ? target : vk::Image{}, size.width, size.height);
+    }
+}
+
 void TemporalUpscaler::RunLdr() {
     if ((UseFsr4() && (SpartanSettings::Get().upscaler != SpartanSettings::UpscalerFsr411 ||
                        !fsr4->DriverAvailable())) ||
@@ -619,6 +760,7 @@ void TemporalUpscaler::RunLdr() {
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite);
     barrier(vk::Image(output_image), vk::ImageLayout::eUndefined, all, vk::AccessFlagBits2::eNone,
             all, rw);
+    FillJitterEdge(cmdbuf, color.GetImage(), depth.GetImage(), w, h);
     camera_motion.RecordMotion(cmdbuf, depth_view, *motion_view, w, h);
     barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, all,
@@ -1742,6 +1884,7 @@ void TemporalUpscaler::Run() {
     own_barrier(vk::Image(output_image), vk::ImageLayout::eUndefined, all,
                 vk::AccessFlagBits2::eNone, vk::ImageLayout::eGeneral, all, rw);
 
+    FillJitterEdge(cmdbuf, input_color, input_depth, w, h);
     camera_motion.RecordMotion(cmdbuf, input_depth_view, *motion_view, w, h);
     own_barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
@@ -1975,6 +2118,7 @@ void TemporalUpscaler::RunSceneTaa() {
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite);
     own_barrier(vk::Image(output_image), vk::ImageLayout::eUndefined, all,
                 vk::AccessFlagBits2::eNone, vk::ImageLayout::eGeneral, all, rw);
+    FillJitterEdge(cmdbuf, color.GetImage(), depth.GetImage(), w, h);
     camera_motion.RecordMotionVp(cmdbuf, depth_view, *motion_view, w, h);
     own_barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
@@ -2111,7 +2255,8 @@ bool TemporalUpscaler::FsrSceneTextures() const {
 }
 
 bool TemporalUpscaler::Scaled() const {
-    return scaled_session || target_width != 1920 || target_height != 1080;
+    // The TAA draws at the game's own size: an output size kept from an old spartanport.ini is not its.
+    return scaled_session || (!SceneTaa() && (target_width != 1920 || target_height != 1080));
 }
 
 void TemporalUpscaler::OnColorTarget(VideoCore::ImageId color) {
@@ -2124,6 +2269,11 @@ void TemporalUpscaler::OnColorTarget(VideoCore::ImageId color) {
         image.info.size.width == depth.info.size.width &&
         image.info.size.height == depth.info.size.height) {
         ldr_target = color;
+        ++ldr_set;
+    } else {
+        rej_fmt = u32(image.info.pixel_format);
+        rej_w = image.info.size.width, rej_h = image.info.size.height;
+        dep_w = depth.info.size.width, dep_h = depth.info.size.height;
     }
 }
 
@@ -2151,6 +2301,11 @@ void TemporalUpscaler::OnDraw(u64 vs_hash, VideoCore::ImageId color,
          image.info.pixel_format == vk::Format::eR8G8B8A8Srgb) &&
         RenderTarget(image.info.size.width, image.info.size.height) &&
         !FrameCapture::IsDisplayBuffer(image.info.guest_address);
+    if (ui_draw) {
+        ++ui_draws;
+        ui_scene += ldr_target == color;
+        ui_ready += camera_motion.Ready();
+    }
     switch (UiComposition::Choose(Scaled(), ui_draw,
                                   camera_motion.Ready() && ldr_target == color,
                                   Active() && !failed)) {
@@ -2413,39 +2568,8 @@ void TemporalUpscaler::RunScaled() {
         runtime.FlushBarriers();
     }
 
-    const bool frame_reset = reset; // the dispatches below clear it
     scheduler.EndRendering();
     const auto cmdbuf = scheduler.CommandBuffer();
-    // spartanport: the scene without the HUD for frame generation, once the upscale wrote it.
-    const auto capture_for_frame_generation = [&](float frame_ms) {
-        auto* profiler = GpuProfiler::Get();
-        if (profiler && !profiler->Records(&scheduler)) profiler = nullptr;
-        const u64 resume = profiler ? profiler->Current() : 0;
-        if (profiler) {
-            profiler->Mark(0xF6A00000, [] { return std::string{"FG input mask"}; });
-            scheduler.CommandBuffer();
-        }
-        const float sign = SpartanToggle::Disabled(1u << 26) ? -1.0f : 1.0f;
-        // Characters (the stencil reactive mask), only on the guest depth that has the stencil.
-        const bool characters = (scaled_session || (w == iw && h == ih)) &&
-                                RecordStencilReactive(cmdbuf, depth, depth_format, w, h);
-        frame_generation->Capture(cmdbuf, {.scene = vk::Image(ui_image), .scene_format = ui_format,
-                                           .output_width = ow, .output_height = oh,
-                                           .depth = depth_view, .motion = vk::Image(motion_image),
-                                           .motion_view = *motion_view,
-                                           .character_mask = characters ? *reactive_view
-                                                                        : vk::ImageView{},
-                                           .object_motion = camera_motion.ObjectMotionImage(w, h)
-                                               ? camera_motion.ObjectMotionView() : vk::ImageView{},
-                                           .width = w, .height = h,
-                                           .jitter_x = sign * jitter[0], .jitter_y = sign * jitter[1],
-                                           .frame_ms = frame_ms,
-                                           .near_plane = camera_motion.Near(),
-                                           .vertical_fov = camera_motion.VerticalFov(),
-                                           .projection_z = camera_motion.TaaDepthParameters()[0][2],
-                                           .reset = frame_reset});
-        if (profiler) profiler->Resume(resume);
-    };
     const auto barrier = [&](vk::Image image, vk::ImageAspectFlags aspect,
                              vk::ImageLayout old_layout, vk::PipelineStageFlags2 src_stage,
                              vk::AccessFlags2 src_access, vk::ImageLayout new_layout,
@@ -2472,6 +2596,7 @@ void TemporalUpscaler::RunScaled() {
     barrier(vk::Image(motion_image), vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
             all, vk::AccessFlagBits2::eNone, vk::ImageLayout::eGeneral,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite);
+    FillJitterEdge(cmdbuf, color_image, depth_image, w, h);
     camera_motion.RecordMotion(cmdbuf, depth_view, *motion_view, w, h);
     barrier(vk::Image(motion_image), vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
@@ -2550,12 +2675,21 @@ void TemporalUpscaler::RunScaled() {
         }
         done_this_frame = true;
         if (ok4) {
-            capture_for_frame_generation(frame_ms);
             ui_phase = true;
             ui_color = ldr_target;
             ui_depth = camera_motion.Depth();
         }
         return;
+    }
+
+    if (const int dump = DumpFrame(); dump >= 0) {
+        std::printf("Upscaler dump %d: jitter %.4f %.4f\n", dump, jitter[0], jitter[1]);
+        DumpImages(instance, scheduler, cmdbuf, dump,
+                   {{color_image, source_width, source_height, 4, "input", "rgba"},
+                    {vk::Image(motion_image), w, h, 4, "motion", "rg16f"}});
+        DumpImages(instance, scheduler, cmdbuf, dump,
+                   {{depth_image, source_width, source_height, 4, "depth", "f32",
+                     vk::ImageAspectFlagBits::eDepth}});
     }
 
     const auto& settings = SpartanSettings::Get();
@@ -2634,7 +2768,6 @@ void TemporalUpscaler::RunScaled() {
 
     done_this_frame = true; // the UI is not jittered
     if (ok) {
-        capture_for_frame_generation(frame_ms);
         ui_phase = true;
         ui_color = ldr_target;
         ui_depth = camera_motion.Depth();
@@ -2667,7 +2800,13 @@ vk::ImageView TemporalUpscaler::Mirror(vk::Image image, std::vector<MirrorView>&
 bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
                                      const VideoCore::ImageViewInfo& view_info, Target& target,
                                      u64 shader, bool replaces_color, bool has_depth) {
+    const auto note = [&](u64 tag) {
+        for (auto& [hash, count] : after_upscale) {
+            if (hash == tag || count == 0) { hash = tag; ++count; return; }
+        }
+    };
     if (ui_phase && color == ui_color) {
+        note(shader ^ (replaces_color ? 1ull << 63 : 0));
         target = {Mirror(vk::Image(ui_image), ui_views, view_info.format, {}),
                   vk::ImageLayout::eGeneral, ui_width, ui_height, true};
         return true;
@@ -2685,6 +2824,7 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
         display.valid = false;
         return false;
     }
+    note(shader | 1ull << 62); // display buffer draws carry bit 62
     if (!display.image || display.format != image.info.pixel_format ||
         display.width != ui_width || display.height != ui_height) {
         const auto device = instance.GetDevice();
@@ -2921,7 +3061,7 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
     const char* problem = fsr4->Problem();
     if (!problem) {
         SpartanSettings::Get().fsr4_problem = nullptr;
-    } else if (shown != problem) {
+    } else if (shown != problem || !SpartanSettings::Get().fsr4_problem.load()) {
         shown = problem;
         static std::array<std::string, 8> kept;
         static u32 next = 0;
@@ -2931,7 +3071,7 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
     }
     if (!ok && fsr4->Fatal()) {
         std::printf("Upscaler: falling back to FSR 3.1\n");
-        SpartanSettings::Get().upscaler = SpartanSettings::UpscalerFsr3;
+        // The choice stays: changing it back would trap the menus' arrows before the entries after it.
         fsr4_failed = true; // EnsureResources creates the FSR 3 context next frame
         reset = true;
     }

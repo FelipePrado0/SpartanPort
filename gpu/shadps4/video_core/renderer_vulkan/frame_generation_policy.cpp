@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "video_core/renderer_vulkan/frame_generation_policy.h"
 
-namespace Vulkan::FrameGenerationPolicy {
+#include <algorithm>
 
-// Above this share of changed pixels a pass after the HUD rewrote the frame (the water attack
-// distorts the whole screen): interpolating it would smear the HUD into the scene.
-constexpr float kMaxUiCoverage = 0.30f;
+namespace Vulkan::FrameGenerationPolicy {
 
 Skip Decide(const Input& in) {
     if (!in.enabled) return Skip::Off;
     if (in.failed) return Skip::Failed;
-    if (!in.upscaled) return Skip::NoUpscale;
+    if (!in.has_image) return Skip::NoImage;
     if (in.reset) return Skip::Reset;
-    if (in.ui_coverage > kMaxUiCoverage) return Skip::FullScreenPass;
     return Skip::None;
 }
 
-int GeneratedFrames(int mode) {
-    return mode == FgFsr ? 1 : 0;
+int GeneratedFrames(int mode, int frames) {
+    return mode == FgFsr ? std::clamp(frames, 1, MaxGeneratedFrames) : 0;
+}
+
+float InterpolationTime(int index, int generated) {
+    return float(index + 1) / float(generated + 1);
+}
+
+int FramePoolSize(int base, int generated) {
+    return base + 2 * std::clamp(generated - 1, 0, MaxGeneratedFrames - 1);
 }
 
 Pacing::Clock::time_point Pacing::RealDeadline(Clock::time_point ready) {
@@ -34,7 +39,11 @@ Pacing::Clock::time_point Pacing::RealDeadline(Clock::time_point ready) {
         }
     }
     previous = ready;
-    return ready + interval / 2;
+    return Deadline(1, 1);
+}
+
+Pacing::Clock::time_point Pacing::Deadline(int index, int generated) const {
+    return previous + interval * index / (generated + 1);
 }
 
 } // namespace Vulkan::FrameGenerationPolicy

@@ -9,6 +9,7 @@
 #include <condition_variable>
 
 #include "core/libraries/videoout/buffer.h"
+#include "spartanport_health.h"
 #include "video_core/renderer_vulkan/host_passes/aa_pass.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
@@ -41,8 +42,8 @@ struct Frame {
     bool is_hdr{false};
     u8 id{};
     vk::Format format{}; ///< spartanport: of `image` (screenshots)
-    /// spartanport: frame generation's frame, shown before this one (Present), or null.
-    Frame* generated = nullptr;
+    /// spartanport: frame generation's frames, shown in order before this one (Present).
+    std::vector<Frame*> generated;
     bool is_generated = false; ///< spartanport: a frame generation frame (screenshots say so)
     /// spartanport: the SDR picture expanded to HDR10 (pp.hdr 2): the nits of its white, which
     /// screenshots map back to white; 0 for any other frame.
@@ -50,6 +51,7 @@ struct Frame {
     /// spartanport: with sdr_white_nits, the peak its highlights were rolled off towards, which
     /// screenshots undo before mapping white back; 0 for any other frame.
     float sdr_peak_nits = 0.0f;
+    SpartanHealth::FrameView health; ///< spartanport: the game's camera of this frame (bars over the enemies)
 };
 
 enum SchedulerType {
@@ -151,12 +153,14 @@ private:
     vk::UniqueCommandPool command_pool;
     std::vector<Frame> present_frames;
     std::queue<Frame*> free_queue;
+    /// spartanport: present_frames given to free_queue so far; 3x and 4x frame generation need more.
+    u32 frames_in_use = 0;
     Frame* last_submit_frame;
     std::mutex free_mutex;
     std::condition_variable free_cv;
     std::condition_variable_any frame_cv;
     std::vector<VAddr> vo_buffers_addr;
-    /// spartanport: frame generation pacing, the generated frame halfway between real ones.
+    /// spartanport: frame generation pacing, the generated frames evenly between real ones.
     FrameGenerationPolicy::Pacing frame_pacing;
 };
 

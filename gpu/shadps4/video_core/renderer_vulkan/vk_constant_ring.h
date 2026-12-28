@@ -110,9 +110,10 @@ private:
     };
     Scheduler& scheduler;
     VideoCore::Buffer buffer;
-    u64 position = 0;     ///< stage A
+    alignas(64) u64 position = 0; ///< stage A
     u64 retired = 0;      ///< stage A: the GPU is done with everything before this
-    u64 pending_end = 0, pending_tick = 0, last_published = 0; ///< stage B
+    alignas(64) u64 pending_end = 0; ///< stage B, like the next two
+    u64 pending_tick = 0, last_published = 0;
     std::array<StampEntry, 1024> stamps{};
     alignas(64) std::atomic<u64> stamps_head{0}; ///< stage B writes
     alignas(64) std::atomic<u64> stamps_tail{0}; ///< stage A reads

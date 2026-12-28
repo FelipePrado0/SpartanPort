@@ -95,12 +95,14 @@ uint64_t runtime_tsc_frequency(void) { return tsc_frequency(); }
 uint64_t runtime_read_tsc(void) { return read_tsc(); }
 static int sleep_ns(uint64_t ns) {
     if (!ns) runtime_thread_count_yield(1);
+    const uint64_t wait_start=runtime_wait_begin();
 #ifdef _WIN32
     compat_sleep_ns(ns);
 #else
     struct timespec t={.tv_sec=(time_t)(ns/1000000000),.tv_nsec=(long)(ns%1000000000)};
-    while (nanosleep(&t,&t)) if (errno!=EINTR) return errno;
+    while (nanosleep(&t,&t)) if (errno!=EINTR) { runtime_wait_end("sleep",wait_start,ns ? "timed" : "yield",(long long)ns); return errno; }
 #endif
+    runtime_wait_end("sleep",wait_start,ns ? "timed" : "yield",(long long)ns);
     return 0;
 }
 static ABI int32_t kernel_usleep(uint32_t usec) { sleep_ns((uint64_t)usec*1000); return 0; }

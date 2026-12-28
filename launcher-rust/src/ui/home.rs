@@ -525,7 +525,7 @@ pub fn status_line(state: &State) -> String {
     } else {
         tr(
             &state.lang,
-            "In the game: Insert or R3+L2\nopens the port's menu.",
+            "In the game: F1 or R3+L2\nopens the port's menu.",
         )
         .replace('\n', " ")
     }

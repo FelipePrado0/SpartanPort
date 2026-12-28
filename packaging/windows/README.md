@@ -61,9 +61,9 @@ fix is always requested, including with patch lists saved by older launchers. Th
 patch and texture fix are mutually exclusive. See the root README for tested builds.
 From a source tree, the launcher adds `C:\msys64\clang64\bin` (or `$MSYS2_ROOT`) to `PATH` for DLLs.
 
-FSR 3.1, FSR 4, FSR 4.1 and TAA are selected under Graphics > Upscaling.
-AMD FSR frame generation adds one generated frame per game frame (2x). The open FSR 4
-model and its license are included in the package. See the root README for hardware requirements.
+FSR 3.1, FSR 4, FSR 4.1, TAA and XeSS are selected under Graphics > Upscaling.
+AMD FSR frame generation adds one, two or three generated frames per game frame (2x, 3x, 4x). The open
+FSR 4 model and Intel's XeSS library are included in the package with their licenses. See the root README for hardware requirements.
 
 See the [release notes](https://github.com/FelipePrado0/SpartanPort/releases/latest) for
 differences between published packages and current source builds.
@@ -92,5 +92,12 @@ and the presented image of the next frame to `SPARTAN_DUMP_DIR` (raw 32-bit pixe
 works for menus and movies.
 
 Linux-specific features include watchdog/`--timeout` thread dumps (Linux signals), userfaultfd
-tracking (`SPARTAN_UFFD`), MangoHud and PGO (GCC flags). Many Python and C/C++ tests run on Windows;
+tracking (`SPARTAN_UFFD`) and MangoHud. Many Python and C/C++ tests run on Windows;
 some tests still require Linux APIs. See the root README and `gpu/CMakeLists.txt` for test commands.
+
+Profile-guided build: `SPARTAN_PGO=use SPARTAN_LTO=ON bash build.sh` uses the profile recorded in
+`packaging/windows/spartanport.profdata`, as the released zip does (`windows-zip.yml`); without the
+variables the build is a plain one. To record it again after larger code changes, build with
+`SPARTAN_PGO=generate bash build.sh`, play a few minutes in several places (the game writes `pgo/`
+every 30 s) and run `llvm-profdata merge --sparse -o packaging/windows/spartanport.profdata
+pgo/*.profraw`. A profile in `pgo/` is used before the one in the repository.

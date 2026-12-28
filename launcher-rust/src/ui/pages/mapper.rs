@@ -1,4 +1,4 @@
-//! The "Set up a controller" page (Python `MapperWindow` in `launcher/controller_mapper.py`): the
+//! The "Set up a controller" page (`MapperWindow` in the former Python launcher): the
 //! controller and its details, the table of [`STEPS`] with Configure and Clear, the prompt, the
 //! status and the preview, then Cancel capture and Close. Each change is checked by SDL's preview
 //! and saved at once, in the data folder's `gamecontrollerdb.txt` the game reads.

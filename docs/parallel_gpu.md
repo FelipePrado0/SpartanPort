@@ -134,7 +134,7 @@ off below 12 hardware threads (Steam Deck: no workers). Now:
 - One scanner (`bb:DrawScan`) replays the register writes in order and stores, per buffer,
   its starting checksum and a delta of the 32-word register blocks it wrote
   (`AmdGpu::RegDirty/RegDelta`, recorded by `ApplyGraphicsRegisterPacket`).
-- Workers (`bb:DrawPrepN`, half the hardware threads in the affinity mask, 1..8) claim the
+- Workers (`bb:DrawPrepN`, a quarter of the hardware threads in the affinity mask, 1..8) claim the
   nearest scanned buffer ahead of the GPU thread, reach its starting state by applying the
   deltas since their last buffer (or from the queue's tail state), and prepare its draws.
   More workers now mean more buffers prepared in parallel, not more duplicated replay.
@@ -645,6 +645,11 @@ The same profiler marks stage A in `Draw` and `PostDraw` (`SPARTAN_STAGE_PROFILE
 
 Stage A is never idle here (`idle 0.0%`): the constants it copies for stage B are its largest
 single piece, as large as its wait for stage B.
+
+Since 2026-12-08 the stage A line has a fourth section, `native`: a native draw's work in `Draw`
+before the hand-off (checks, vertex inputs, constants, bones), which no section counted before.
+Notebook, 480p, every native switch on, median of 27 windows: 0.54 us/draw, next to pipeline 0.55,
+constants 0.44 and hand-off 0.30.
 
 ### Vertex V#s checked once (toggle 1 << 56, opt-in, 2026-11-19)
 

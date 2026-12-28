@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <utility>
 
 namespace Vulkan::CameraVp {
 
@@ -57,6 +59,13 @@ inline bool LooksLikeViewProjection(const float* m, float width, float height) {
     float v[4];
     return Metrics(m, width / height, v) && v[0] <= 0.02f && v[1] < 0.02f && v[2] < 0.02f &&
            v[3] < 0.02f;
+}
+
+/// Whether a depth-only pass of this size can be the scene's: the game's own picture size, whatever it is,
+/// or a large picture wider than 13:10 (the shadow maps are square).
+inline bool SceneSized(std::uint32_t width, std::uint32_t height, std::pair<int, int> picture) {
+    return (int(width) == picture.first && int(height) == picture.second) ||
+           (width >= 1280 && height >= 720 && width * 10 > height * 13);
 }
 
 /// Inverse of a general 4x4 matrix (double precision); false when singular.

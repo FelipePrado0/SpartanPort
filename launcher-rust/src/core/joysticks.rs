@@ -1,5 +1,5 @@
-//! The joysticks the controller mapper reads (Python `SDLJoysticks` in
-//! `launcher/controller_mapper.py`): a seam with SDL3, loaded at run time, as its real adapter.
+//! The joysticks the controller mapper reads (`SDLJoysticks` in the
+//! former Python launcher): a seam with SDL3, loaded at run time, as its real adapter.
 //! This file holds all of the mapper's FFI.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsString};
@@ -257,7 +257,7 @@ struct Guid {
     data: [u8; 16],
 }
 
-/// The SDL functions the mapper calls, as `controller_mapper.py` declares them.
+/// The SDL functions the mapper calls, as the former Python launcher declared them.
 macro_rules! sdl_api {
     ($($field:ident: $name:literal: fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         struct Api {
@@ -616,7 +616,7 @@ impl Drop for Sdl3 {
     }
 }
 
-/// A virtual joystick for the tests, as `tests/test_controller_mapper_sdl.py` describes it.
+/// A virtual joystick for the tests.
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
 pub struct VirtualJoystick {

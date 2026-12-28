@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! The SDL3 adapter on the real library, with virtual joysticks (Python
-//! `tests/test_controller_mapper_sdl.py`): no pad and no display are needed. Set
+//! The SDL3 adapter on the real library, with virtual joysticks (ported
+//! from the former Python launcher's tests): no pad and no display are needed. Set
 //! `SPARTAN_TEST_SDL3` to SDL3's path (`SDL3.dll` or `libSDL3.so`); without it each SDL test says
 //! so and passes.
 

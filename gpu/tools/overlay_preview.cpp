@@ -5,10 +5,11 @@
 // namespace. Nothing of the game is used: the trophies are made up here, their icons drawn, the
 // background generated.
 //   overlay-preview OUT.bmp SCENE [WIDTH HEIGHT]
-// SCENE: menu (SPARTAN_PREVIEW_TAB 0-3), trophies, notifications (the trophy window's pages, with
+// SCENE: menu (SPARTAN_PREVIEW_TAB 0-7, SPARTAN_PREVIEW_MENU_SIZE 60-100), trophies, notifications (the trophy window's pages, with
 // SPARTAN_PREVIEW_ORDER 0-2, SPARTAN_PREVIEW_FILTER 0-2 and SPARTAN_PREVIEW_GRADE 0-4), saves (the
-// game's save list, SPARTAN_PREVIEW_SAVE=1 to save), overwrite (its question), health (the enemy
-// health bar, after a hit down to SPARTAN_PREVIEW_HEALTH percent; with frames, three hits), or toast.
+// game's save list, SPARTAN_PREVIEW_SAVE=1 to save, SPARTAN_PREVIEW_SAVE_DIR the folder of real saves, SPARTAN_PREVIEW_NOTE its note), overwrite (its question), health (the enemy
+// health bar, after a hit down to SPARTAN_PREVIEW_HEALTH percent; with frames, three hits), fight (the
+// bars over the enemies, the boss bar and the damage numbers, as SPARTAN_PREVIEW_SETTINGS sets them), or toast.
 // SPARTAN_PREVIEW_TOAST=1..4 (bronze..platinum, or several: "1234") adds notifications, over any
 // scene, in SPARTAN_PREVIEW_THEME (original, card, card_cinematic, corner), drawn
 // SPARTAN_PREVIEW_TOAST_MS after they start; with SPARTAN_PREVIEW_FRAMES=N and SPARTAN_PREVIEW_STEP_MS,
@@ -43,7 +44,9 @@ public:
 // What spartanport-probe provides to the library (as tests/test_gpu_runtime_stubs.cpp, with the
 // Windows jump buffer): the preview has no guest process, never restarts and never runs game code.
 #include "spartanport_toggles.h"
+#include "spartanport_native_queue.h"
 extern "C" {
+SpartanNativeQueue spartanport_native_queue; // liverpool.cpp reads it (the probe defines it)
 __thread sigjmp_buf* runtime_fault_recover = nullptr;
 uint64_t runtime_disabled_optimizations = 0;
 uint64_t runtime_tsc_frequency() { return 1000000000; }
@@ -224,13 +227,43 @@ SpartanPng::Image DemoSavePicture(int seed) {
     return image;
 }
 
+// SPARTAN_PREVIEW_SAVE_DIR: the "saves" scene lists the saves of that folder, by name, with their pictures.
+std::string preview_saves;
+void RealSaves(int focus) {
+    std::vector<std::string> names;
+    for (const auto& entry : std::filesystem::directory_iterator(preview_saves)) {
+        const std::string name = entry.path().filename().string();
+        if (entry.is_directory() && !name.ends_with(".sce_sys") && name != "USERDATA") names.push_back(name);
+    }
+    std::ranges::sort(names, std::greater{});
+    const bool saving = Env("SPARTAN_PREVIEW_SAVE", 0) != 0;
+    if (saving) names.insert(names.begin(), "");
+    const char* note = std::getenv("SPARTAN_PREVIEW_NOTE");
+    BeginList(saving ? "Save game" : "Load game", names, focus,
+              [](const char* name, char* text, size_t text_size, char* icon, size_t icon_size, char* photo, size_t photo_size) {
+                  if (!*name) {
+                      std::snprintf(text, text_size, "New save");
+                      return;
+                  }
+                  std::snprintf(text, text_size, "SpartanPort demo\n%s\n26/10/2026 21:14\nDifficulty: Spartan", name);
+                  std::snprintf(icon, icon_size, "%s/%s.sce_sys/icon0.png", preview_saves.c_str(), name);
+                  std::snprintf(photo, photo_size, "%s/%s.sce_sys/photo.jpg", preview_saves.c_str(), name);
+              },
+              note ? note : "");
+}
+
 // The game's save list with made-up saves: "saves" loads (SPARTAN_PREVIEW_SAVE=1: saves, with a new
-// save first), "overwrite" asks before saving over one. Its texts are the runtime's (English or
-// Portuguese, src/runtime_services.c).
-void DemoSaves(const std::string& scene, bool portuguese) {
-    const auto t = [&](const char* en, const char* pt) { return std::string(portuguese ? pt : en); };
+// save first), "overwrite" asks before saving over one. Its texts are the runtime's English
+// (src/runtime_services.c); the overlay shows them in SPARTAN_LANGUAGE's language.
+void DemoSaves(const std::string& scene) {
+    if (const char* folder = std::getenv("SPARTAN_PREVIEW_SAVE_DIR"); folder && scene == "saves") {
+        preview_saves = folder;
+        RealSaves(0);
+        return;
+    }
+    const auto t = [](const char* en, const char*) { return std::string(en); };
     const std::string places[] = {"Storm Peak", "Ember Halls", "Sunken Archive"};
-    const char* times[] = {"2026-10-26 21:14", "2026-10-25 23:02", "2026-10-24 19:47"};
+    const char* times[] = {"26/10/2026 21:14", "25/10/2026 23:02", "24/10/2026 19:47"};
     const char* played[] = {"6:42", "4:18", "2:05"};
     std::vector<std::string> items;
     std::vector<SpartanPng::Image> pictures;
@@ -282,9 +315,50 @@ void DemoHealth(double ms, bool frames) {
     health_clock_ms = ms;
 }
 
+// The fight's made-up camera and enemies (scene "fight"), handed over as the game's thread does, one view a
+// picture. SPARTAN_PREVIEW_SHAPE: the game's picture in hundredths (178: 16:9).
+void DemoFight() {
+    auto& shared = SpartanHealth::Shared();
+    static uint64_t frame = 0;
+    const float shape = float(Env("SPARTAN_PREVIEW_SHAPE", 178)) / 100.0f, lens = 1.0f / std::tan(0.4f);
+    SpartanHealthView view{};
+    view.matrix[0] = lens / shape;
+    view.matrix[5] = lens;
+    view.matrix[10] = view.matrix[11] = -1.0f;
+    view.matrix[14] = -0.1f;
+    view.play = 1;
+    view.combo = frame ? 23 : 0;
+    // Near, a large one, two behind one another, one dying and one that nobody hit.
+    const auto put = [&](uint32_t number, const char* name, float x, float y, float z, float health, float size, float most = 1000,
+                         std::initializer_list<float> limits = {}) {
+        SpartanCreature& one = view.creatures[view.count++];
+        one = {number, number, 0, {x, y, z}, health, most, size, -z, {}, {}, 0};
+        for (const float limit : limits) one.limits[one.limit_count++] = limit;
+        std::snprintf(one.name, sizeof(one.name), "%s", name);
+    };
+    const bool before = frame < 2;
+    put(1, "goarcher00", -3.0f, 0.9f, -9.0f, before ? 1000 : 904, 0.6f);
+    put(2, "gocentaur00", 0.2f, 1.4f, -7.0f, before ? 375 : 200, 1.4f, 375, {297, 77});
+    put(3, "gosatyr00", 3.4f, 0.6f, -11.0f, before ? 60 : 0, 0.6f);
+    put(4, "gorabiddog00", 3.9f, 0.7f, -12.0f, before ? 700 : 500, 0.6f);
+    if (Env("SPARTAN_PREVIEW_BOSS", 0)) {
+        put(6, "goposeidonhorse00", 1.0f, 3.5f, -10.0f, before ? 720 : 640, 5.0f, 1000, {900, 750, 600, 400});
+    }
+    put(5, "gosomebody", -4.0f, 0.0f, -16.0f, 1000, 0.6f);
+    shared.Publish(view, HealthNow());
+    if (frame++ == 0) {
+        constexpr uint32_t his = SPARTAN_HIT_WEAPON | SPARTAN_HIT_BY_KRATOS;
+        const SpartanHit hits[] = {{1, {-3.0f, 0.6f, -9.0f}, 1000, 952, 1000, his}, {1, {-3.0f, 0.6f, -9.0f}, 952, 904, 1000, his},
+                                   {2, {0.2f, 0.9f, -7.0f}, 375, 200, 375, his}, {3, {3.4f, 0.3f, -11.0f}, 60, 0, 300, his}};
+        for (const SpartanHit& hit : hits) shared.Push(hit);
+    }
+    shared.FlipQueued(0);
+    SetHealthFrame({shared.Pinned(0)}, shape);
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "overlay-preview OUT.bmp menu|trophies|notifications|saves|overwrite|health|toast [WIDTH HEIGHT]\n");
+        std::fprintf(stderr, "overlay-preview OUT.bmp menu|trophies|notifications|saves|overwrite|health|fight|toast [WIDTH HEIGHT]\n");
         return 2;
     }
     const std::string out = argv[1], scene = argv[2];
@@ -312,7 +386,7 @@ int main(int argc, char** argv) {
     LoadDemoTrophies();
     StartNotifications();
     initialized = true;
-    const float scale = std::max(float(height) / 1080.0f, 0.75f);
+    const float scale = SpartanLayout::UiScale(float(width), float(height));
     ImGui::GetStyle().ScaleAllSizes(scale);
     ImGui::GetStyle().FontScaleMain = scale;
     base_scale = scale;
@@ -322,12 +396,19 @@ int main(int argc, char** argv) {
         auto& settings = SpartanSettings::Get();
         settings.cheats_supported = (1u << SPARTAN_CHEAT_COUNT) - 1;
         settings.red_orbs_supported = settings.orb_pickup_supported = settings.damage_supported = true;
-        settings.actor_watch_supported = settings.qte_supported = true;
+        settings.actor_watch_supported = settings.qte_supported = settings.damage_numbers_supported = settings.enemy_bars_supported = true;
+    }
+    // SPARTAN_PREVIEW_SETTINGS: a spartanport.ini with the bars' and numbers' settings to draw with.
+    if (const char* ini = std::getenv("SPARTAN_PREVIEW_SETTINGS")) {
+        static std::string env = std::string("SPARTAN_CONFIG=") + ini;
+        putenv(env.data());
+        SpartanSettings::Load();
     }
     if (scene == "menu") {
         SetOpen(true);
         io.MouseDrawCursor = false; // no pointer in the pictures
-        requested_tab = std::clamp(Env("SPARTAN_PREVIEW_TAB", 0), 0, 3);
+        requested_tab = std::clamp(Env("SPARTAN_PREVIEW_TAB", 0), 0, 7);
+        SpartanSettings::Get().menu_size = std::clamp(Env("SPARTAN_PREVIEW_MENU_SIZE", 100), 60, 100);
     } else if (scene == "trophies" || scene == "notifications") {
         SetTrophyView(true);
         trophy_order = std::clamp(Env("SPARTAN_PREVIEW_ORDER", SpartanTrophyRarity::MostEarned), 0, 2);
@@ -335,10 +416,10 @@ int main(int argc, char** argv) {
         trophy_grade = std::clamp(Env("SPARTAN_PREVIEW_GRADE", 0), 0, 4); // 1 bronze .. 4 platinum
         if (scene == "notifications") SetTrophyPage(1);
     } else if (scene == "saves" || scene == "overwrite") {
-        const char* language = std::getenv("SPARTAN_PREVIEW_LANG");
-        DemoSaves(scene, language && std::string(language) == "pt");
+        DemoSaves(scene);
     } else if (scene == "health") {
         SpartanSettings::Get().enemy_health_bar = true;
+        SpartanSettings::Get().enemy_bar_place = SpartanSettings::BarTop;
     } else if (scene == "loading") {
         // The shader preparation screen: SPARTAN_PREVIEW_STAGE 1 shaders, 2 pipelines, 4 cache read,
         // SPARTAN_PREVIEW_REASON 0-4 (SpartanOverlay::SetLoadingReason), SPARTAN_PREVIEW_PERCENT.
@@ -389,6 +470,10 @@ int main(int argc, char** argv) {
         UpdateTrophyTextures();
         UpdateChoiceTextures();
         if (scene == "health") DemoHealth(ms, frames > 1);
+        if (scene == "fight") {
+            health_clock_ms = 1000.0 + ms;
+            DemoFight();
+        }
         io.DisplaySize = ImVec2(float(width), float(height));
         io.DeltaTime = frames > 1 ? float(step_ms) / 1000.0f : 1.0f / 60.0f; // ImGui's clock (the platinum's light)
         ImGui_ImplSDLRenderer3_NewFrame();
@@ -410,9 +495,59 @@ int main(int argc, char** argv) {
         }
         draw(0.0);
     }
+    // The rows of a real save list are read on another thread.
+    const auto settle = [&] {
+        for (int i = 0; !preview_saves.empty() && i < 40; ++i) {
+            draw(0.0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    };
+    settle();
+    // SPARTAN_PREVIEW_KEYS: keys pressed one after another before the picture ("down,down,left").
+    if (const char* keys = std::getenv("SPARTAN_PREVIEW_KEYS")) {
+        static const std::pair<std::string_view, ImGuiKey> names[] = {
+            {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow},
+            {"right", ImGuiKey_RightArrow}, {"enter", ImGuiKey_Enter}, {"q", ImGuiKey_Q}, {"e", ImGuiKey_E}};
+        for (std::string_view rest = keys; !rest.empty();) {
+            const size_t comma = rest.find(',');
+            const std::string_view name = rest.substr(0, comma);
+            rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+            if (!preview_saves.empty()) { // the save list has its own keys, by SDL's names
+                SDL_Event event{};
+                const bool l2 = name == "l2", r2 = name == "r2";
+                if (l2 || r2) { // a trigger pressed and let go
+                    event.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+                    event.gaxis.axis = l2 ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+                    event.gaxis.value = 32767;
+                    HandleEvent(event);
+                    event.gaxis.value = 0;
+                } else if (const SDL_GamepadButton button = SDL_GetGamepadButtonFromString(std::string(name).c_str());
+                           button != SDL_GAMEPAD_BUTTON_INVALID) { // "dpdown", "rightshoulder", "rightstick" (held)
+                    event.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                    event.gbutton.button = u8(button);
+                } else {
+                    event.type = SDL_EVENT_KEY_DOWN;
+                    event.key.key = SDL_GetKeyFromName(std::string(name).c_str());
+                }
+                HandleEvent(event);
+                std::printf("Overlay preview: %s: row %d of %d, menu %d, f1 combination %d%d\n", std::string(name).c_str(),
+                            choice_index + 1, int(choice_items.size()), int(menu_open), int(r3_down), int(l2_down));
+                draw(0.0);
+            }
+            for (const auto& [key_name, key] : names) {
+                if (key_name != name) continue;
+                io.AddKeyEvent(key, true);
+                draw(0.0);
+                io.AddKeyEvent(key, false);
+                draw(0.0);
+            }
+        }
+    }
+    settle();
     bool saved = true;
     if (frames == 1) {
         if (grade >= 1 && original) std::this_thread::sleep_for(std::chrono::milliseconds(int(toast_ms)));
+        for (double ms = 0; scene == "fight" && ms < toast_ms; ms += 33) draw(ms); // the bars fade in
         draw(toast_ms);
         saved = SDL_SaveBMP(surface, out.c_str());
     } else {

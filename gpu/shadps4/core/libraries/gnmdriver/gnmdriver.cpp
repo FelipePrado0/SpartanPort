@@ -24,6 +24,7 @@
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "spartanport_overlay.h"
+#include "spartanport_threads.h"
 
 extern Frontend::WindowSDL* g_window;
 std::unique_ptr<Vulkan::Presenter> presenter;
@@ -66,7 +67,9 @@ static constexpr bool UseNeoCompatSequences = false;
 
 // In case if `submitDone` is issued we need to block submissions until GPU idle
 static u32 submission_lock{};
-std::condition_variable cv_lock{};
+/// Moves when `submission_lock` or the decoded generation may have changed. Not a condition
+/// variable: the waker held the mutex its waiter woke up for, and both lost time every frame.
+static std::atomic<u32> idle_signal{0};
 std::mutex m_wait_idle{};
 std::mutex m_submit_lock{};
 static u64 frames_submitted{};      // frame counter
@@ -83,19 +86,52 @@ static constexpr u32 tessellation_offchip_buffer_size = 0x800000u;
 static u64 lock_generation{};
 
 static void ResetSubmissionLock(Platform::InterruptId irq) {
-    std::unique_lock lock{m_wait_idle};
-    // spartanport: keep later command buffers locked until their own GPU work retires.
-    if (submission_lock && liverpool->IdleGeneration() < lock_generation) {
-        return;
+    {
+        std::unique_lock lock{m_wait_idle};
+        // spartanport: keep later command buffers locked until their own GPU work retires.
+        if (!submission_lock || liverpool->IdleGeneration() >= lock_generation) {
+            submission_lock = 0;
+        }
     }
-    submission_lock = 0;
-    cv_lock.notify_all();
+    idle_signal.fetch_add(1, std::memory_order_release); // also: the frame may be decoded (WaitGpuDecoded)
+    idle_signal.notify_all();
 }
+
+/// Waits until `ready`, checked under m_wait_idle, holds.
+static void WaitIdleSignal(auto&& ready) {
+    while (true) {
+        const u32 seen = idle_signal.load(std::memory_order_acquire);
+        {
+            std::unique_lock lock{m_wait_idle};
+            if (ready()) {
+                return;
+            }
+        }
+        // The frame often ends within microseconds, sooner than a sleeping thread wakes.
+        for (u32 i = 0; i < 1000 && idle_signal.load(std::memory_order_acquire) == seen; ++i) {
+            __builtin_ia32_pause();
+        }
+        idle_signal.wait(seen, std::memory_order_acquire);
+    }
+}
+
+extern "C" uint64_t runtime_wait_begin(void);
+extern "C" void runtime_wait_end(const char* what, uint64_t start, const char* detail, long long arg);
 
 static void WaitGpuIdle() {
     HLE_TRACE;
-    std::unique_lock lock{m_wait_idle};
-    cv_lock.wait(lock, [] { return submission_lock == 0; });
+    const u64 wait_start = runtime_wait_begin(); // spartanport: wait log (SPARTAN_WAIT_SUMS)
+    WaitIdleSignal([] { return submission_lock == 0; });
+    runtime_wait_end("gpu idle wait", wait_start, "gnm", 0);
+}
+
+// spartanport: before a graphics submission: the GPU thread is done with the previous frame's
+// command buffers, its draws may still be being recorded. The caller waits for the idle after
+// queueing, so the guest never runs ahead of it.
+static void WaitGpuDecoded() {
+    WaitIdleSignal([] {
+        return submission_lock == 0 || liverpool->DecodedGeneration() >= lock_generation;
+    });
 }
 
 // Write a special ending NOP packet with N DWs data block
@@ -2279,6 +2315,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffersForWorkload(
     LOG_DEBUG(Lib_GnmDriver, "called [buf = {}]", buf_idx);
     // spartanport: the game stops here while the menu or the trophy list pauses it.
     SpartanOverlay::WaitWhilePaused();
+    if (SpartanHealth::Wanted()) SpartanHealth::Shared().FlipQueued(s32(buf_idx));
 
     if (count != 0) {
         if (!dcb_gpu_addrs) {
@@ -2316,7 +2353,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffersForWorkload(
     const auto size_dw = dcb_sizes_in_bytes[count - 1] / 4;
 
     std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    WaitGpuDecoded();
 
     const s32 patch_result =
         PatchFlipRequest(cmdbuf, size_dw, vo_handle, buf_idx, flip_mode, flip_arg, nullptr /*unk*/);
@@ -2324,8 +2361,10 @@ s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffersForWorkload(
         return patch_result;
     }
 
-    return PerformSubmit(count, const_cast<const u32**>(dcb_gpu_addrs), dcb_sizes_in_bytes,
-                         const_cast<const u32**>(ccb_gpu_addrs), ccb_sizes_in_bytes);
+    const s32 result = PerformSubmit(count, const_cast<const u32**>(dcb_gpu_addrs), dcb_sizes_in_bytes,
+                                     const_cast<const u32**>(ccb_gpu_addrs), ccb_sizes_in_bytes);
+    WaitGpuIdle();
+    return result;
 }
 
 s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffersForWorkload(u32 workload, u32 count,
@@ -2359,10 +2398,12 @@ s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffersForWorkload(u32 workload, u32 count,
     }
 
     std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    WaitGpuDecoded();
 
-    return PerformSubmit(count, const_cast<const u32**>(dcb_gpu_addrs), dcb_sizes_in_bytes,
-                         const_cast<const u32**>(ccb_gpu_addrs), ccb_sizes_in_bytes);
+    const s32 result = PerformSubmit(count, const_cast<const u32**>(dcb_gpu_addrs), dcb_sizes_in_bytes,
+                                     const_cast<const u32**>(ccb_gpu_addrs), ccb_sizes_in_bytes);
+    WaitGpuIdle();
+    return result;
 }
 
 s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffers(u32 count, const u32* dcb_gpu_addrs[],
@@ -2375,6 +2416,9 @@ s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffers(u32 count, const u32* dcb_gpu_addrs[
 s32 PS4_SYSV_ABI sceGnmSubmitDone() {
     HLE_TRACE;
     LOG_DEBUG(Lib_GnmDriver, "called");
+    // The thread that ends the game's frames.
+    thread_local const bool seated = (SpartanThreads::TakeSeat(SpartanThreads::Seat::Game), true);
+    static_cast<void>(seated);
     std::scoped_lock lk{m_submit_lock};
     WaitGpuIdle();
     // spartanport: serialize lock setup with idle handling and record the protected generation.

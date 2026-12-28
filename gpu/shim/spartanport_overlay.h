@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // spartanport: in-game settings menu (Dear ImGui), drawn by the presenter into the swapchain image
-// after the game frame, at display resolution. Insert (keyboard) or R3+L2 (gamepad) opens it;
+// after the game frame, at display resolution. F1 (keyboard) or R3+L2 (gamepad) opens it;
 // while it is open the game gets no pad/keyboard input. Settings live in spartanport_settings.h.
 
 #pragma once
@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include "common/types.h"
+#include "spartanport_health.h"
 #include "spartanport_png.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
@@ -73,13 +74,27 @@ void WaitWhilePaused();
 /// Window thread: the game's text dialog (sceImeDialog). Shown as a box on screen until
 /// `active` is false; typing goes to the window (sdl_window), the box only displays it.
 void SetTextEntry(bool active, const std::string& prompt, const std::string& text);
+// The mark on the target lock's enemy (gpu/spartanportgpu.h, spartanportgpu_target_mark).
+void SetTargetMark(bool on, float right, float up);
+/// Present thread, before Visible: the camera of the frame about to be shown and the shape of its picture.
+void SetHealthFrame(const SpartanHealth::FrameView& frame, float shape);
 
 /// The game's save list: shown until the player chooses (arrows/D-pad, Enter/Cross) or
 /// cancels (Esc/Circle). `pictures`: one per item (empty = none), drawn beside its text.
+/// `photos`: a larger picture file per item, read when the item is chosen ("*": the photo just taken
+/// for the save, which a confirmation always shows; empty = none).
 /// PollChoice: -1 while open, -2 cancelled, else the chosen index.
 void BeginChoice(const std::string& title, const std::vector<std::string>& items,
                  std::vector<SpartanPng::Image> pictures, int focus,
-                 const std::string& preview_label = {}, SpartanPng::Image preview = {});
+                 const std::string& preview_label = {}, SpartanPng::Image preview = {},
+                 std::vector<std::string> photos = {});
+/// PollChoice also answers -1 while a file of the list is still being read.
 int PollChoice();
+/// What a list shows for a name (SpartanChoiceRow, gpu/spartanportgpu.h). Called on another thread.
+using SaveRow = void (*)(const char* name, char* text, size_t text_size, char* icon, size_t icon_size,
+                           char* photo, size_t photo_size);
+/// The game's save list, as BeginChoice, its rows read as the player gets near them. `note`: lines shown
+/// over the list (empty = none).
+void BeginList(const std::string& title, std::vector<std::string> names, int focus, SaveRow row, const std::string& note);
 
 } // namespace SpartanOverlay

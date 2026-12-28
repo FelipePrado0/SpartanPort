@@ -59,7 +59,8 @@ int main() {
     info.output = "3440x1440";
     info.render = "2646x1108";
     info.upscaler = "FSR 3.1";
-    info.renderer = "Emulated (Vulkan)";
+    info.renderer = "Emulated";
+    info.renderer_note = "it needs the two-stage GPU pipeline";
     info.hdr = 0;
     info.game = "CUSA01623 v01.02";
     const auto rows = I::Rows(info);
@@ -76,8 +77,8 @@ int main() {
            std::string::npos);
     assert(header.find("System: GPU AMD Radeon RX 6700 XT, driver AMD proprietary driver 24.10.1, Vulkan 1.3.292, "
                        "VRAM 12.0 GB\n") != std::string::npos);
-    assert(header.find("System: render 2646x1108, output 3440x1440, upscaler FSR 3.1, renderer Emulated (Vulkan), "
-                       "HDR off\n") != std::string::npos);
+    assert(header.find("System: render 2646x1108, output 3440x1440, upscaler FSR 3.1, renderer Emulated (it needs the two-stage "
+                       "GPU pipeline), HDR off\n") != std::string::npos);
     assert(header.back() == '\n');
     assert(header.find("System: started") == std::string::npos); // no start time read: no line
     info.started = "2026-12-13 09:40:12 -0300";
@@ -93,6 +94,7 @@ int main() {
         assert(value == "<unavailable>");
     }
     assert(I::Rows(info, Shout)[2].second == "6 <cores>, 12 <threads>");
+    assert(I::Rows(info, Shout)[12].second == "<Emulated> (<it needs the two-stage GPU pipeline>)");
     assert(I::Rows(info, Shout)[13].second == "<Off>");
     info.upscaler = "off"; // the log's English word; the menu says it in the player's language
     assert(I::Rows(info, Shout)[11].second == "<Off>");

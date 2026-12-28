@@ -46,7 +46,44 @@ static const SpartanSignature spartanport_camera_view_site = {"4c 89 f7 e8 ?? ??
  * object, whose matrix is at +0x40..+0x70 like a scene node's, so Kratos's position is at +0x70.
  * Found in play by looking for what stays in front of the moving camera (SPARTAN_FREE_CAMERA_FIND). */
 enum { SPARTAN_CAMERA_PLAYER_POSITION = 0x70 };
+/* That object is what the game's camera aims at: 1.5 to 1.9 above Kratos's feet when he is alone, but between
+ * him and the enemies in a fight framed as a whole (the hounds at the gates of Hades). His own body
+ * (src/player_hook.h, and +8 of what his global holds) keeps his matrix here, his feet at +0xa0. */
+enum { SPARTAN_CAMERA_ACTOR_MATRIX = 0x70, SPARTAN_CAMERA_KRATOS_BODY = 8 };
+#define SPARTAN_CAMERA_KRATOS_AIM 1.5f
 static const SpartanSignature spartanport_camera_player_site = {"81 e2 00 00 00 01 85 f2 74 45 48 8d 05 ?? ?? ?? ?? 48 8b 00", 10};
+
+/* Who holds the controls. Kratos's animation step (0xe3920) takes the pad only while the word at the
+ * first lea (0x420550: any of the four reasons a level or a scene has for taking the controls) is 0 and
+ * the game's state (the second lea, 0x44cbb0) is 5, in play. */
+enum { SPARTAN_CAMERA_LOCK_STATE_LEA = 13, SPARTAN_CAMERA_LOCK_LENGTH = 34, SPARTAN_CAMERA_STATE_PLAY = 5 };
+static const SpartanSignature spartanport_camera_lock_site = {
+    "48 8d 05 ?? ?? ?? ?? 83 38 00 0f 94 c0 48 8d 0d ?? ?? ?? ?? 83 39 05 0f 94 c1 31 d2 84 c1 48 0f 45 d6 "
+    "48 89 95 28 fe ff ff", 0};
+
+/* How a body moves (a word of flags at +0x1c0): 1 on the ground, 0x104c in the air, 0x380 in water.
+ * 0x430, the group the game itself asks for, is holding on: a wall (0x20), an edge (0x10). 0x800 is
+ * hanging from a ceiling. */
+enum { SPARTAN_CAMERA_BODY_MOVE = 0x1c0, SPARTAN_CAMERA_MOVE_CLIMB = 0xc30, SPARTAN_CAMERA_MOVE_FLY = 0x1000 };
+/* 0x1000 is flying: a glide on the wings, when his flags (+0x168) have GLIDE too, or else the flight along a
+ * shaft (the Chain of Balance), whose obstacles only the game's camera, looking along it, shows. */
+/* A scene acted in the level (the speech over the first climb) leaves the controls and the game's camera
+ * as in play. What tells it is that its script makes Kratos unhurtable (+0x168 of him, 0x400:
+ * SCR_GodModeActivate) while his animation carries his body (these bits at +0x4ac of it). */
+enum { SPARTAN_CAMERA_KRATOS_FLAGS = 0x168, SPARTAN_CAMERA_KRATOS_GLIDE = 0x1000,
+       SPARTAN_CAMERA_KRATOS_UNHURT = 0x400, SPARTAN_CAMERA_KRATOS_MAGIC = 0x1d0,
+       SPARTAN_CAMERA_BODY_FLAGS = 0x4ac, SPARTAN_CAMERA_BODY_CARRIED = 5 };
+/* Others leave even those alone (the words said on the way out of the river of souls). His animator (+0x250
+ * of the body) lists the moves it plays (+0xc8, a ring; +0x10 of each: the move, its flags at +0xc0). STAGED is
+ * on through a scene, but also in his evade (0x10000200) and while he holds an enemy (0x18200205): a scene's
+ * moves have both SCENE bits too, at least the first, and never a BLOW bit (0x10001265 is a long blow of his). */
+enum { SPARTAN_CAMERA_BODY_ANIMATOR = 0x250, SPARTAN_CAMERA_ANIMATOR_MOVES = 0xc8, SPARTAN_CAMERA_MOVE_NODE = 0x10,
+       SPARTAN_CAMERA_MOVE_FLAGS = 0xc0, SPARTAN_CAMERA_MOVE_STAGED = 0x10000000,
+       SPARTAN_CAMERA_MOVE_SCENE = 0x10000060, SPARTAN_CAMERA_MOVE_BLOW = 5 };
+
+/* The camera node's own data (+0x138) starts with its field of view, in radians, which the projection
+ * is built from every frame (src/fov_hook.h). */
+enum { SPARTAN_CAMERA_NODE_LENS = 0x138 };
 
 /* The global's image offset, from a 7-byte lea at its signature site. */
 static inline uint64_t spartanport_camera_view_global(const unsigned char *code, uint64_t site) {
@@ -199,6 +236,7 @@ int spartanport_camera_stick_enabled(void);
 int spartanport_camera_on(void);
 float spartanport_camera_yaw(void);
 void spartanport_camera_toggle(void);
+void spartanport_camera_target(void);  /* the target lock's switch */
 void spartanport_camera_steer(float x, float y, float seconds, int recenter);
 void spartanport_camera_look(float right_degrees, float down_degrees);
 unsigned spartanport_camera_writes(void);
@@ -277,6 +315,51 @@ static inline void spartanport_camera_orbit_world(float *world, float sign, cons
     float pivot[3];
     for (int i = 0; i < 3; ++i) pivot[i] = world[12 + i] + forward[i] / length * state->distance;
     spartanport_camera_orbit_about(world, pivot, state, up);
+}
+
+/* Shoulder camera: close behind Kratos, over his right shoulder. In game units. */
+typedef struct { float height, side, distance; } SpartanCameraShoulder;
+
+/* Which way a camera looks: its heading around the vertical (y) axis, growing to the left like the
+ * orbit's yaw, and its elevation (positive: up). Radians. */
+static inline void spartanport_camera_look_angles(const float *world, float sign, float *heading, float *elevation) {
+    const float x = world[8] * sign, y = world[9] * sign, z = world[10] * sign;
+    *heading = atan2f(x, z);
+    *elevation = atan2f(y, sqrtf(x * x + z * z));
+}
+
+/* Takes `share` of the roll out of a camera: a turn around where it looks until its right side is level. */
+static inline void spartanport_camera_level(float *world, const float *up, float share) {
+    const float length = sqrtf(world[8] * world[8] + world[9] * world[9] + world[10] * world[10]);
+    if (!(length > 0)) return;
+    const float axis[3] = {world[8] / length, world[9] / length, world[10] / length};
+    const float side = world[0] * up[0] + world[1] * up[1] + world[2] * up[2];
+    const float top = world[4] * up[0] + world[5] * up[1] + world[6] * up[2];
+    if (side * side + top * top < 1e-4f) return;  /* straight up or down: no roll to speak of */
+    const float roll = -atan2f(side, top) * share;
+    for (int row = 0; row < 2; ++row) spartanport_camera_rotate(world + row * 4, axis, cosf(roll), sinf(roll));
+}
+
+/* The shoulder camera's places for a camera already turned: head, at his head (the height is from the point the
+ * camera follows, his chest); beside, over his
+ * shoulder; eye, behind that. The way head, beside, eye is the one the walls may cut short. Looking up
+ * past SPARTAN_CAMERA_BOOM_UP only the picture tilts: the eye stays behind him, not under his feet. */
+#define SPARTAN_CAMERA_BOOM_UP 0.35f  /* radians */
+static inline void spartanport_camera_shoulder_places(const float *world, float sign, const float *kratos, const float *up,
+                                                      const SpartanCameraShoulder *shoulder, float *head, float *beside,
+                                                      float *eye) {
+    float ahead[3] = {world[8] * sign, world[9] * sign, world[10] * sign};
+    const float rise = ahead[0] * up[0] + ahead[1] * up[1] + ahead[2] * up[2];
+    const float flat[3] = {ahead[0] - up[0] * rise, ahead[1] - up[1] * rise, ahead[2] - up[2] * rise};
+    const float length = sqrtf(flat[0] * flat[0] + flat[1] * flat[1] + flat[2] * flat[2]);
+    if (length > 0.01f && rise > length * tanf(SPARTAN_CAMERA_BOOM_UP))
+        for (int i = 0; i < 3; ++i)
+            ahead[i] = flat[i] / length * cosf(SPARTAN_CAMERA_BOOM_UP) + up[i] * sinf(SPARTAN_CAMERA_BOOM_UP);
+    for (int i = 0; i < 3; ++i) {
+        head[i] = kratos[i] + up[i] * shoulder->height;
+        beside[i] = head[i] + world[i] * shoulder->side;
+        eye[i] = beside[i] - ahead[i] * shoulder->distance;
+    }
 }
 
 /* view = [R^T 0; -p R^T 1], the rigid inverse of a world matrix. */

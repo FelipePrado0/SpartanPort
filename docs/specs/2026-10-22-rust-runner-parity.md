@@ -8,8 +8,8 @@ Every test method of the 19 Python files that test the game runner (`tests/test_
 `test_switch_text.py`; the
 Python runner 2.7.0, reference `003e42b`) with the Rust test of `launcher-rust/` that covers its
 behaviour (spec `2026-10-22-rust-runner-design.md` §7). `tests/test_runner_parity_doc.py` keeps this
-map honest through `tests/parity_doc.py`, the checker it shares with the launcher map
-(`2026-10-21-rust-launcher-parity.md`): it finds the methods by scanning those files, and fails when
+map honest through `tests/parity_doc.py`, the checker it shares with the cutover map
+(`2026-10-23-rust-cutover-parity.md`): it finds the methods by scanning those files, and fails when
 one has no row, a row has no status, or a named Rust test does not exist. That checker is not itself a
 row.
 
@@ -79,11 +79,11 @@ The rows against `src/core/legacy.rs`, `src/core/save_backup.rs` and the discove
 | `tests/test_save_backup.py` | 10 | 10 | 0 | 0 | 0 | 0 | 0 |
 | `tests/test_pause_menu.py` | 20 | 20 | 0 | 0 | 0 | 0 | 0 |
 | `tests/test_native_cheats.py` | 21 | 21 | 0 | 0 | 0 | 0 | 0 |
-| `tests/test_legacy.py` | 34 | 18 | 6 | 0 | 0 | 10 | 0 |
-| `tests/test_discord_presence.py` | 26 | 22 | 3 | 0 | 0 | 1 | 0 |
+| `tests/test_legacy.py` | 27 | 18 | 2 | 0 | 0 | 7 | 0 |
+| `tests/test_discord_presence.py` | 23 | 22 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_game_update.py` | 6 | 6 | 0 | 0 | 0 | 0 | 0 |
 | `tests/test_switch_text.py` | 4 | 4 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **330** | **293** | **21** | **4** | **0** | **12** | **0** |
+| **Total** | **320** | **293** | **15** | **4** | **0** | **8** | **0** |
 
 ## Map
 
@@ -369,12 +369,6 @@ The rows against `src/core/legacy.rs`, `src/core/save_backup.rs` and the discove
 | `tests/test_legacy.py::LegacyTest::test_custom_data_folder_wins_over_the_appimage_default` | `src/core/legacy.rs::tests::custom_data_folder_wins_over_the_appimage_default` | ported |
 | `tests/test_legacy.py::LegacyTest::test_leftover_binaries_go_only_when_the_new_ones_exist` | `src/core/legacy.rs::tests::leftover_binaries_go_only_when_the_new_ones_exist` | ported |
 | `tests/test_legacy.py::LegacyTest::test_old_executable_copies_stay` | `src/core/legacy.rs::tests::old_executable_copies_stay` | ported |
-| `tests/test_legacy.py::UpgradeFromFormerNameTest::test_the_old_settings_folder_name_is_the_former_one` | `src/core/paths.rs::tests::legacy_config_file_is_appdata_gow3_launcher_on_windows`, `src/core/paths.rs::tests::legacy_config_file_is_xdg_config_gow3_launcher_on_unix` | replaced by `src/core/paths.rs::tests::legacy_config_file_is_appdata_gow3_launcher_on_windows`, `src/core/paths.rs::tests::legacy_config_file_is_xdg_config_gow3_launcher_on_unix` |
-| `tests/test_legacy.py::UpgradeFromFormerNameTest::test_windows_settings_move_and_saves_stay` | `src/core/settings.rs::tests::portable_migration_copies_only_settings`, `src/core/legacy.rs::tests::game_settings_file_is_copied_and_kept` | replaced by `src/core/settings.rs::tests::portable_migration_copies_only_settings`, `src/core/legacy.rs::tests::game_settings_file_is_copied_and_kept` |
-| `tests/test_legacy.py::UpgradeFromFormerNameTest::test_linux_appimage_settings_and_saves_are_copied` | `src/core/legacy.rs::tests::linux_data_folder_with_saves_is_copied`, `src/core/settings.rs::tests::portable_migration_copies_only_settings`, `src/core/legacy.rs::tests::game_settings_file_is_copied_and_kept` | replaced by `src/core/legacy.rs::tests::linux_data_folder_with_saves_is_copied`, `src/core/settings.rs::tests::portable_migration_copies_only_settings`, `src/core/legacy.rs::tests::game_settings_file_is_copied_and_kept` |
-| `tests/test_legacy.py::UpgradeFromFormerNameTest::test_settings_already_in_the_old_data_folder_win` | — | dropped: no Rust counterpart — a settings.json already in the old data folder (a build between the release and the rename) is read instead of the older one in the legacy config folder |
-| `tests/test_legacy.py::UpgradeFromFormerNameTest::test_start_moves_before_reading_settings` | — | dropped: no Rust counterpart — the start moves the legacy files before it reads the settings (no test pins the order in startup.rs) |
-| `tests/test_legacy.py::LauncherStartTest::test_the_update_installer_does_not_migrate` | `tests/startup.rs::the_update_installer_does_not_migrate`, `tests/startup.rs::arguments_route_to_their_roles` | replaced by `tests/startup.rs::the_update_installer_does_not_migrate`, `tests/startup.rs::arguments_route_to_their_roles` |
 | `tests/test_legacy.py::CrossPlatformShortcutMarkerTest::test_shortcut_migration_skips_when_marker_exists` | `src/core/legacy.rs::tests::shortcut_migration_skips_when_marker_exists` | ported |
 | `tests/test_legacy.py::CrossPlatformShortcutMarkerTest::test_shortcut_migration_returns_false_on_non_windows` | `src/core/legacy.rs::tests::shortcut_migration_returns_false_on_non_windows` | ported |
 | `tests/test_legacy.py::WindowsDesktopShortcutTest::test_user_created_shortcut_with_custom_name` | `src/core/legacy.rs::tests::windows_shortcuts::user_created_shortcut_with_custom_name` | ported |
@@ -390,7 +384,6 @@ The rows against `src/core/legacy.rs`, `src/core/save_backup.rs` and the discove
 | `tests/test_legacy.py::WindowsDesktopShortcutTest::test_shortcut_targeting_unrelated_executable` | — | dropped: no Rust counterpart — a shortcut with the old title that points to an unrelated executable is kept (needs PowerShell) |
 | `tests/test_legacy.py::WindowsDesktopShortcutTest::test_missing_shortcuts_and_missing_targets` | `src/core/legacy.rs::tests::windows_shortcuts::missing_shortcuts_and_missing_targets` | ported |
 | `tests/test_legacy.py::WindowsDesktopShortcutTest::test_windows_paths_containing_spaces` | — | dropped: no Rust counterpart — the shortcut migration works for a port folder and a desktop folder whose paths contain spaces (needs PowerShell) |
-| `tests/test_legacy.py::WindowsDesktopShortcutTest::test_launcher_move_from_legacy_name_integration` | — | dropped: no Rust counterpart — the launcher start runs the shortcut migration, keeps a custom Play shortcut and writes the marker (needs PowerShell) |
 | `tests/test_discord_presence.py::Framing::test_pack_has_opcode_length_and_utf8_body` | `src/runner/discord.rs::tests::pack_has_opcode_length_and_utf8_body` | ported |
 | `tests/test_discord_presence.py::Framing::test_read_frame_reassembles_split_reads` | `src/runner/discord.rs::tests::read_frame_reassembles_split_reads` | ported |
 | `tests/test_discord_presence.py::Framing::test_ping_echoes_raw_bytes_before_the_next_frame` | `src/runner/discord.rs::tests::ping_echoes_raw_bytes_before_the_next_frame` | ported |
@@ -414,9 +407,6 @@ The rows against `src/core/legacy.rs`, `src/core/save_backup.rs` and the discove
 | `tests/test_discord_presence.py::SocketIntegration::test_real_socket_reconnect_ping_and_shutdown` | `src/runner/discord.rs::tests::real_socket_reconnect_ping_and_shutdown` | ported |
 | `tests/test_discord_presence.py::WindowsPipeTransport::test_native_pipe_reads_and_writes_without_blocking` | `src/runner/discord.rs::tests::native_pipe_reads_and_writes_without_blocking` | ported |
 | `tests/test_discord_presence.py::WindowsPipeTransport::test_close_stops_worker_waiting_for_a_native_pipe_handshake` | `src/runner/discord.rs::tests::close_stops_worker_waiting_for_a_native_pipe_handshake` | ported |
-| `tests/test_discord_presence.py::LauncherSwitch::test_off_by_default` | `src/core/env.rs::tests::discord_rich_presence_is_on_by_default` | replaced by `src/core/env.rs::tests::discord_rich_presence_is_on_by_default` |
-| `tests/test_discord_presence.py::LauncherSwitch::test_checked_enables_it` | `src/core/env.rs::tests::discord_rich_presence_is_on_by_default` | replaced by `src/core/env.rs::tests::discord_rich_presence_is_on_by_default` |
-| `tests/test_discord_presence.py::LauncherSwitch::test_label_is_translated` | — | dropped: no Rust counterpart — the Spanish and Portuguese texts of the Discord switch, its note and Game multisampling (they come from assets/i18n.json; only whole-table completeness is tested) |
 | `tests/test_game_update.py::GameUpdateTests::test_update_files_replace_base_files_and_the_rest_stays` | `src/runner/game_update.rs::tests::update_files_replace_base_files_and_the_rest_stays` | ported |
 | `tests/test_game_update.py::GameUpdateTests::test_folders_the_update_leaves_alone_are_linked_whole` | `src/runner/game_update.rs::tests::folders_the_update_leaves_alone_are_linked_whole` | ported |
 | `tests/test_game_update.py::GameUpdateTests::test_removing_the_view_leaves_the_dumps_whole` | `src/runner/game_update.rs::tests::removing_the_view_leaves_the_dumps_whole` | ported |
@@ -467,24 +457,17 @@ the Python test:
 - `tests/test_graphics_options.py::AspectRatioTest::test_resolutions_of_an_aspect_smallest_first_native_on_top`: native on top and the 16:10 list are asserted; the 16:9 and 4:3 lists are not.
 - `tests/test_graphics_options.py::AspectRatioTest::test_switching_aspect_keeps_the_closest_size`: the 21:9 and 16:10 moves are asserted; the 4:3 and 16:9 cases of the Python are not.
 - `tests/test_graphics_options.py::AspectRatioTest::test_labels_without_the_aspect_ratio_for_the_filtered_list`: 1440p and 3440x1440 are asserted; 1800p and the (beta) suffix of 2560x1080 without the ratio are not.
-- `tests/test_legacy.py::UpgradeFromFormerNameTest::test_the_old_settings_folder_name_is_the_former_one`: each platform asserts only its own path; the other one runs on that OS.
-- `tests/test_legacy.py::UpgradeFromFormerNameTest::test_windows_settings_move_and_saves_stay`: game_icon.ico is no longer copied (the runner spec, §2 "Ícone"), and the saves staying in place is not asserted.
-- `tests/test_legacy.py::UpgradeFromFormerNameTest::test_linux_appimage_settings_and_saves_are_copied`: game_icon.ico is no longer copied (the runner spec, §2 "Ícone"); the copy of the game ini is asserted apart.
 - `tests/test_legacy.py::WindowsDesktopShortcutTest::test_repeated_launcher_starts_do_not_retrigger_migration`: the Rust test covers the migration, the kept original and the second start in one test.
 - `tests/test_legacy.py::WindowsDesktopShortcutTest::test_ambiguous_ownership_preserves_existing_shortcut`: the Rust test covers the migration, the kept original and the marker in one test.
 - `tests/test_discord_presence.py::PresenceLifecycle::test_close_without_connection_is_harmless`: the Rust test uses an opener with no Discord; the Python starts a real thread and could reach a running Discord. Close twice is shutdown() then close().
 - `tests/test_discord_presence.py::GameProcessPresence::test_wait_exception_still_cleans_up_presence`: the wait panics in the Rust test where the Python raises KeyboardInterrupt.
 - `tests/test_discord_presence.py::SocketIntegration::test_real_socket_reconnect_ping_and_shutdown`: the Rust test runs on Unix only (a UnixListener); on Windows the pipe tests run instead.
-- `tests/test_discord_presence.py::LauncherSwitch::test_off_by_default`: the Rust default is on (R91, launcher deviation 16): the Rust test asserts that default, and that a file without the key and an explicit false give 1 and 0.
-- `tests/test_discord_presence.py::LauncherSwitch::test_checked_enables_it`: an explicit true is not set apart from the default, which is true.
 
 ## Gaps
 
-The 12 rows marked `dropped: no Rust counterpart`: Python behaviour that no Rust test covers.
+The 8 rows marked `dropped: no Rust counterpart`: Python behaviour that no Rust test covers.
 
 - `tests/test_mods.py::ModTests::test_unresolvable_zip_target_does_not_stop_other_mods` — a zip whose extraction folder cannot be resolved (an unreadable target, a symlink loop) is skipped and the other zips still unpack
-- `tests/test_legacy.py::UpgradeFromFormerNameTest::test_settings_already_in_the_old_data_folder_win` — a settings.json already in the old data folder (a build between the release and the rename) is read instead of the older one in the legacy config folder
-- `tests/test_legacy.py::UpgradeFromFormerNameTest::test_start_moves_before_reading_settings` — the start moves the legacy files before it reads the settings (no test pins the order in startup.rs)
 - `tests/test_legacy.py::WindowsDesktopShortcutTest::test_shortcut_manually_renamed_to_legacy_title` — a shortcut with the old title that points to SpartanPort.exe is kept and no SpartanPort.lnk is made (needs PowerShell)
 - `tests/test_legacy.py::WindowsDesktopShortcutTest::test_user_shortcut_targeting_play_legacy_executable` — a shortcut with the old title that points to the Play executable is kept, issue 824 (needs PowerShell)
 - `tests/test_legacy.py::WindowsDesktopShortcutTest::test_existing_spartanport_shortcut_is_preserved` — an existing SpartanPort.lnk is kept and the old shortcut stays (needs PowerShell)
@@ -492,5 +475,3 @@ The 12 rows marked `dropped: no Rust counterpart`: Python behaviour that no Rust
 - `tests/test_legacy.py::WindowsDesktopShortcutTest::test_powershell_error_does_not_write_marker_and_allows_recovery` — a PowerShell crash writes no marker and the next start recovers (the Python mocks subprocess.run; the Rust has no seam)
 - `tests/test_legacy.py::WindowsDesktopShortcutTest::test_shortcut_targeting_unrelated_executable` — a shortcut with the old title that points to an unrelated executable is kept (needs PowerShell)
 - `tests/test_legacy.py::WindowsDesktopShortcutTest::test_windows_paths_containing_spaces` — the shortcut migration works for a port folder and a desktop folder whose paths contain spaces (needs PowerShell)
-- `tests/test_legacy.py::WindowsDesktopShortcutTest::test_launcher_move_from_legacy_name_integration` — the launcher start runs the shortcut migration, keeps a custom Play shortcut and writes the marker (needs PowerShell)
-- `tests/test_discord_presence.py::LauncherSwitch::test_label_is_translated` — the Spanish and Portuguese texts of the Discord switch, its note and Game multisampling (they come from assets/i18n.json; only whole-table completeness is tested)

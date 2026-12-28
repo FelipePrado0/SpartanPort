@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace Vulkan {
@@ -26,10 +27,10 @@ enum Item : unsigned {
     Ram = 1u << 5,
     Vram = 1u << 6,
     Lows = 1u << 7,    ///< 1% and 0.1% lows of the last 2 s (spartanport_frame_stats.h)
-    CpuName = 1u << 8, ///< the CPU's brand name (spartanport_system_info.h)
+    Renderer = 1u << 8, ///< native or emulated, by what draws (spartanport_renderer_state.h)
     AllItems = (1u << 9) - 1,
 };
-inline constexpr unsigned DefaultItems = Fps | FrameTime | Upscaler;
+inline constexpr unsigned DefaultItems = Fps | FrameTime | Upscaler | Renderer;
 
 struct Sample {
     float fps = 0.0f, frame_ms = 0.0f;
@@ -39,6 +40,7 @@ struct Sample {
     float low1_fps = 0.0f, low01_fps = 0.0f;
     std::string cpu_name;
     std::string upscaler;
+    const char* renderer = nullptr; ///< null before the first scene
     std::string gpu_name;
     float gpu_percent = -1.0f, cpu_percent = -1.0f;
     double ram_used_gb = -1.0, ram_total_gb = -1.0, vram_used_gb = -1.0, vram_total_gb = -1.0;
@@ -50,6 +52,24 @@ inline float CpuPercent(uint64_t process_delta, uint64_t wall_delta, unsigned co
         return -1.0f;
     }
     return std::clamp(float(double(process_delta) * 100.0 / (double(wall_delta) * cores)), 0.0f, 100.0f);
+}
+
+/// The model in a CPU's brand name, as short as the graphics card's: "AMD Ryzen 5 5600X 6-Core
+/// Processor" is "Ryzen 5 5600X", "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz" is "Core i7-9700K".
+inline std::string ShortCpuName(std::string name) {
+    for (const char* mark : {"(R)", "(TM)", "(r)", "(tm)", "AMD ", "Intel ", "Genuine "}) {
+        for (size_t at; (at = name.find(mark)) != std::string::npos;) {
+            name.erase(at, std::strlen(mark));
+        }
+    }
+    for (const char* tail : {" CPU", " @", " Processor", " with ", " w/"}) {
+        name = name.substr(0, name.find(tail));
+    }
+    if (const size_t cores = name.find("-Core"); cores != std::string::npos) {
+        name = name.substr(0, name.rfind(' ', cores));
+    }
+    const size_t first = name.find_first_not_of(' ');
+    return first == std::string::npos ? "" : name.substr(first, name.find_last_not_of(' ') - first + 1);
 }
 
 /// The overlay text for the items in `mask`: one line each, or one line when `row`.
@@ -79,6 +99,10 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
         }
         add();
     }
+    if ((mask & Renderer) && s.renderer) {
+        std::snprintf(part, sizeof(part), "Renderer: %s", s.renderer);
+        add();
+    }
     if (mask & FrameTime) {
         std::snprintf(part, sizeof(part), "%.1f ms", s.frame_ms);
         add();
@@ -92,7 +116,7 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
         add();
     }
     if (mask & Upscaler) {
-        std::snprintf(part, sizeof(part), "%s", s.upscaler.empty() ? "Native" : s.upscaler.c_str());
+        std::snprintf(part, sizeof(part), "%s", s.upscaler.empty() ? "No upscaler" : s.upscaler.c_str());
         add();
     }
     if (mask & Gpu) {
@@ -105,15 +129,12 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
         add();
     }
     if (mask & Cpu) {
+        const char* name = s.cpu_name.empty() ? "CPU" : s.cpu_name.c_str();
         if (s.cpu_percent < 0.0f) {
-            std::snprintf(part, sizeof(part), "CPU n/a");
+            std::snprintf(part, sizeof(part), "%s n/a", name);
         } else {
-            std::snprintf(part, sizeof(part), "CPU %.0f%%", s.cpu_percent);
+            std::snprintf(part, sizeof(part), "%s %.0f%%", name, s.cpu_percent);
         }
-        add();
-    }
-    if (mask & CpuName) {
-        std::snprintf(part, sizeof(part), "%s", s.cpu_name.empty() ? "CPU name n/a" : s.cpu_name.c_str());
         add();
     }
     if (mask & Ram) {
@@ -131,5 +152,34 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
 void Start(const Vulkan::Instance& instance);
 /// The latest CPU, RAM, GPU and VRAM values (the caller fills FPS, frametime and upscaler).
 Sample Latest();
+
+/// The overlay's numbers change together, once per interval, with the average frame of that interval.
+class Interval {
+public:
+    void Add(float ms) {
+        if (sum > 4000.0f) { // nobody asked for a while (overlay and menu hidden): only the last frames count
+            sum = 0.0f;
+            frames = 0;
+        }
+        sum += ms;
+        ++frames;
+    }
+    /// The average frame in milliseconds when the interval is over (the first time, at once), else 0.
+    float Take(float seconds) {
+        if (!frames || (taken && sum < seconds * 1000.0f)) {
+            return 0.0f;
+        }
+        const float average = sum / float(frames);
+        taken = true;
+        sum = 0.0f;
+        frames = 0;
+        return average;
+    }
+
+private:
+    float sum = 0.0f;
+    unsigned frames = 0;
+    bool taken = false;
+};
 
 } // namespace SpartanPerfStats

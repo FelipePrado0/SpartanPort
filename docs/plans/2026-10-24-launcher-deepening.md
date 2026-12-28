@@ -32,10 +32,10 @@ antes de cada task.
   - Reruns focados: `cargo test --test <binário> <nome>` ou `cargo test --lib <nome>`.
   - Nunca rode build release, pacote ou script de empacotamento.
 - **Dump real** (só onde a task manda):
-  `SPARTAN_GAME_DIR="C:/Users/Lucas Emiliano/Documents/My Games/GOW III/CUSA01623" cargo test --test dump`.
+  `SPARTAN_GAME_DIR="C:/Users/<user>/Documents/My Games/GOW III/CUSA01623" cargo test --test dump`.
 - **Testes `#[cfg(unix)]`** (Tasks 23, 24 e 36): no Windows eles não compilam. Rode-os focados
   no WSL (`Ubuntu-24.04`), com um target separado para não misturar com o do Windows:
-  `wsl -d Ubuntu-24.04 -- bash -lc 'cd "/mnt/c/Users/Lucas Emiliano/Documents/Projetos/gow3_pc/launcher-rust" && CARGO_TARGET_DIR=$HOME/sp-target cargo test --test <binário> <nome>'`.
+  `wsl -d Ubuntu-24.04 -- bash -lc 'cd "/mnt/c/Users/<user>/Documents/Projetos/gow3_pc/launcher-rust" && CARGO_TARGET_DIR=$HOME/sp-target cargo test --test <binário> <nome>'`.
   Se o WSL não tiver toolchain ou o build morrer, escreva no corpo do commit
   `unix tests not run locally` e siga.
 - **Bytes intocáveis:** os esperados de `tests/runner_fixtures.rs`, `tests/dump.rs` e
@@ -60,7 +60,7 @@ antes de cada task.
 1. **settings.json antigo, salvo pelo Python 2.6/2.7.** Load, set de uma chave e save mudam só
    essa chave. Nenhuma chave nova aparece (`launcher_effects` e `controls_device` são
    `written: false`). Teste na Task 3.
-2. **Caminho do port com espaço** (`C:\Users\Lucas Emiliano\…`) depois que o `set_current_dir`
+2. **Caminho do port com espaço** (`C:\Users\<user>\…`) depois que o `set_current_dir`
    sai. Um `SPARTAN_DATA_DIR` relativo continua caindo dentro do port. Teste na Task 12.
 3. **Digitar a pasta do jogo letra a letra.** Cada tecla manda `Browsed`, e uma leitura velha de
    Mods/Trophies nunca sobrescreve a da pasta final. Teste na Task 21.

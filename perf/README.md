@@ -28,6 +28,11 @@ python perf/auto/run_scenario.py --scenario perf/auto/scenarios/cena-estatica.to
 Num worktree sem `settings.json` e `user/`, aponte as três variáveis para a cópia principal e
 `PERF_CORPUS` para `user/cache/CUSA01623` dela.
 
+No Linux (Hyprland) o harness precisa de `hyprctl` e `grim` (achar e fotografar a janela), de
+`nvidia-smi` (a checagem de GPU livre lê `nvidia-smi pmon`) e de `expect_save` em todo cenário com
+`start = "load"` (sem teclas, a lista de Load não é navegada). Nos dois sistemas as configurações
+precisam do patch "Skip Intro" ligado, ou o `run_scenario.py` para com "blocked".
+
 ## O que cada nível prova
 
 | Nível | Comando | Prova |
@@ -52,7 +57,8 @@ Num worktree sem `settings.json` e `user/`, aponte as três variáveis para a c�
   do jogo é FAIL e nunca é repetido.
 - `auto/shader_golden.py`: L1; `--self-test` prova o detector (fatia intacta passa, um `.spv` com uma
   palavra trocada é apontado sozinho).
-- `auto/logparse.py`, `auto/capstruct.py`, `auto/window.py` (PostMessage e PrintWindow, só Windows).
+- `auto/logparse.py`, `auto/capstruct.py`, `auto/window.py` (PostMessage e PrintWindow no Windows;
+  `hyprctl` e `grim -T` no Linux/Hyprland, sem teclas lá).
 
 ## Limites conhecidos
 

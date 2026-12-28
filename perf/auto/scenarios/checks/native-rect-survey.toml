@@ -1,0 +1,18 @@
+name = "native-rect-survey"
+description = "City of Olympia plaza, 1080p: the rectangle funnel calls by pixel shader (SPARTAN_NATIVE_SURVEY=rect, needs SPARTAN_NATIVE_MESH=rect and toggle bit 31, 2147483648; perf/auto/one_run.sh)."
+start = "load"
+route = "../cidade-olimpia.pad"
+load_index = 22
+expect_save = "SD-261110045516"
+settle_s = 10
+duration_s = 60
+min_draws = 600
+capture = false
+timeout_s = 400
+
+[ini]
+render_resolution = "native"
+
+[env]
+SPARTAN_NATIVE_SURVEY = "rect"
+SPARTAN_NATIVE_MESH = "rect"

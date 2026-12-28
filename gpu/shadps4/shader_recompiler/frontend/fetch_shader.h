@@ -95,4 +95,8 @@ const u32* GetFetchShaderCode(const Info& info, u32 sgpr_base);
 
 std::optional<FetchShaderData> ParseFetchShader(const Shader::Info& info);
 
+/// spartanport: as ParseFetchShader, without the copy (its vector allocates on every draw): this
+/// thread's kept parse, null without a fetch shader. Valid until this thread's next call.
+const FetchShaderData* FindFetchShader(const Shader::Info& info);
+
 } // namespace Shader::Gcn

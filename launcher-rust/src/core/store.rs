@@ -76,6 +76,15 @@ impl Store {
                 ini.values.insert(key.to_string(), "off".to_string());
             }
         }
+        // As the game reads it: anything but a multiplier it has is 2x.
+        if ini
+            .values
+            .get("frame_generation_frames")
+            .is_some_and(|frames| !matches!(frames.as_str(), "1" | "2" | "3"))
+        {
+            ini.values
+                .insert("frame_generation_frames".into(), "1".into());
+        }
         // The old "Enable the upscaler" switch kept the upscaler off whatever the ini named (the
         // game always saves one); the Upscaler choice's Off does that now, in the game's menus too.
         if let Some(on) = app.0.remove("experimental_upscaler") {
@@ -111,9 +120,6 @@ impl Store {
     }
 
     pub fn text(&self, key: &str) -> String {
-        if key == "frame_generation_frames" {
-            return "1".to_string();
-        }
         match ini_setting(key) {
             Some(row) => self
                 .ini
@@ -181,13 +187,11 @@ impl Store {
     }
 
     /// What a save writes to the ini: the keys the window has a control for, a switch as
-    /// `"1"`/`"0"` (anything but "1" reads as off). The retired FG multiplier is saved as 2x.
+    /// `"1"`/`"0"` (anything but "1" reads as off).
     pub fn ini_to_write(&self) -> IndexMap<String, String> {
         SETTINGS
             .iter()
-            .filter(|row| {
-                row.file == File::Ini && (row.written || row.key == "frame_generation_frames")
-            })
+            .filter(|row| row.file == File::Ini && row.written)
             .map(|row| {
                 let value = if matches!(row.kind, Kind::Flag) {
                     if self.flag(row.key) { "1" } else { "0" }.to_string()
@@ -226,12 +230,12 @@ mod tests {
         assert_eq!(store.text("frame_generation"), "off");
         assert_eq!(store.ini_to_write()["upscaler"], "off");
         assert_eq!(store.ini_to_write()["frame_generation"], "off");
-        assert_eq!(store.ini_to_write()["frame_generation_frames"], "1");
+        assert_eq!(store.ini_to_write()["frame_generation_frames"], "3");
     }
 
     #[test]
-    fn legacy_frame_generation_multipliers_are_saved_as_2x() {
-        for frames in ["1", "2", "3", "9"] {
+    fn the_frame_generation_multiplier_is_kept_and_2x_unless_chosen() {
+        for (frames, kept) in [("1", "1"), ("2", "2"), ("3", "3"), ("9", "1")] {
             let (dir, _) = fresh();
             std::fs::write(
                 dir.path().join("spartanport.ini"),
@@ -240,8 +244,8 @@ mod tests {
             .unwrap();
             let (store, unreadable) = Store::load(&Paths::from_env(dir.path(), &|_| None));
             assert!(unreadable.is_empty());
-            assert_eq!(store.text("frame_generation_frames"), "1");
-            assert_eq!(store.ini_to_write()["frame_generation_frames"], "1");
+            assert_eq!(store.text("frame_generation_frames"), kept);
+            assert_eq!(store.ini_to_write()["frame_generation_frames"], kept);
             assert_eq!(store.ini_to_write()["frame_generation"], "fsr");
         }
     }
@@ -319,7 +323,7 @@ mod tests {
         // A parked key is not written; the upscaler and its preset are shown, so they are.
         assert!(!out.contains_key("object_motion"));
         assert!(out.contains_key("upscaler") && out.contains_key("preset"));
-        assert_eq!(out.len(), 50);
+        assert_eq!(out.len(), 66);
         assert_eq!(out.keys().next().unwrap(), "display_mode");
     }
 

@@ -333,7 +333,7 @@ pub fn update(state: &mut State, message: UpdateMessage) -> Task<Message> {
                     state.updater.phase = Phase::Ready(releases);
                 }
             }
-            let text = tr_fmt(&lang, "Update failed: {}", &[&error]);
+            let text = tr_fmt(&lang, "Update failed: {}", &[&tr(&lang, &error)]);
             state.modal = Some(Modal::error(text));
             Task::none()
         }

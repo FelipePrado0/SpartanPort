@@ -8,7 +8,7 @@ juego nunca se modifica: los bytes del parche se escriben en la copia del progra
 Para cambiar texturas, sonidos o textos, mira la [guía de mods](MODS.es.md).
 
 Los nombres del launcher aparecen en español, con el nombre en inglés entre paréntesis. El menú
-dentro del juego (Insert o R3 + L2) está en inglés.
+dentro del juego (F1 o R3 + L2) está en inglés.
 
 **Índice:** [Parches incluidos](#parches-incluidos) · [Dónde elegirlos](#dónde-elegirlos) ·
 [Qué pasa al iniciar el juego](#qué-pasa-al-iniciar-el-juego) · [Leer el registro](#leer-el-registro) ·
@@ -28,8 +28,9 @@ punto), así que también funcionan en otros builds cuyo código coincide.
 | **Bug Fix - Texture Corruption Fix** | Corrige texturas dañadas dando al juego una video arena más grande (más memoria de vídeo) | Aplicado siempre que la resolución de render es **Native**; un parche de resolución lo sustituye | cuesta4 |
 | **Skip Any Video With X Button** | Permite saltar cualquier cinemática con X | Página **Juego**, activado por defecto | cuesta4 |
 | **Skip Intro** | Salta los logotipos al iniciar | Página **Juego**, desactivado por defecto | cuesta4 |
-| **Resolution Patch - &lt;tamaño&gt;** (21 tamaños, de 480p a 5120 × 2160) | Fija la resolución de render y la video arena; los tamaños ultrawide también amplían el campo de visión (Hor+) | **Resolución de render** (página **Rendimiento** del launcher, o el menú del juego); uno a la vez | kvicken + cuesta4 (480p, 720p, 1440p, 1800p, 4K); SpartanPort (900p y los tamaños ultrawide, 16:10 y 4:3) |
-| **Frame Rate Patch - 240 FPS** | Sube el límite de fotogramas del motor y corrige la swing energy para que coincida con la simulación original de 60 Hz | Aplicado en cada inicio; la **Velocidad de fotogramas del motor** elegida (60, 100, 120, 144, 180 o 240) se escribe en vivo | kvicken, SpartanPort |
+| **High FPS Wall Seam Fix** | Permite que Kratos pase la unión de una pared del Reino de Hades, donde quedaba atrapado con el motor a FPS altos | Página **Juego**, activado por defecto | SpartanPort |
+| **Resolution Patch - &lt;tamaño&gt;** (28 tamaños, de 480p a 8K, con 11520 × 2160 para tres pantallas en fila y tamaños verticales para pantallas giradas) | Fija la resolución de render y la video arena; los tamaños ultrawide también amplían el campo de visión (Hor+) | **Resolución de render** (página **Rendimiento** del launcher, o el menú del juego); uno a la vez | kvicken + cuesta4 (480p, 720p, 1440p, 1800p, 4K); SpartanPort (900p y los tamaños ultrawide, 48:9, 16:10, 4:3, verticales, 5K y 8K) |
+| **Frame Rate Patch - 240 FPS** | Sube el límite de fotogramas del motor y corrige la swing energy para que coincida con la simulación original de 60 Hz | Aplicado en cada inicio; la **Velocidad de fotogramas del motor** elegida (cualquier valor entero de 30 a 240, 120 por defecto) se escribe en vivo | kvicken, SpartanPort |
 | Frame Rate Patch - 120 FPS / 144 FPS / 100 FPS | El mismo parche con un límite de 120, 144 o 100 | El launcher ya no los usa; siguen en el archivo para otros usos | kvicken / kvicken, SpartanPort |
 
 Notas:
@@ -56,7 +57,7 @@ aquí: siguen a **Rendimiento**.
 ![La sección Parches del juego de la página Juego del launcher](images/game-patches.es.png)
 
 - **Resolución de render** (*Render resolution*): página **Rendimiento** del launcher, o el menú del
-  juego (Insert o R3 + L2 → **Performance**). Una resolución nueva se aplica en el siguiente inicio
+  juego (F1 o R3 + L2 → **Performance**). Una resolución nueva se aplica en el siguiente inicio
   (**Apply and restart** en el juego).
 - **Velocidad de fotogramas del motor** (*Engine frame rate*): página **Rendimiento** del launcher, o
   el menú del juego, donde cambia en vivo.
@@ -69,7 +70,7 @@ aquí: siguen a **Rendimiento**.
 1. El launcher arma la lista: lo elegido en la página **Juego**, las correcciones siempre activas, los
    parches de resolución y de tasa de fotogramas de **Rendimiento** y los parches de los mods
    activados que vienen activados por defecto.
-2. `scripts/patches.py` busca cada punto de cada parche en tu `eboot.bin`, por su firma. Un parche solo
+2. El launcher busca cada punto de cada parche en tu `eboot.bin`, por su firma. Un parche solo
    se aplica cuando se encuentran **todos** sus puntos; si no, queda fuera entero y el registro dice
    por qué.
 3. Las escrituras van a `out/patches.bin`, y el cargador las aplica al código del juego en memoria
@@ -78,7 +79,7 @@ aquí: siguen a **Rendimiento**.
 
 ## Leer el registro
 
-`user/last_run.log` (o **Avanzado → Registro** en el launcher) muestra qué se aplicó:
+`user/last_run.log` (o **Soporte → Log** en el launcher) muestra qué se aplicó:
 
 ```text
 Patches: CUSA01623 01.02, eboot.bin sha256 d85c8135d330c3b601bf5dc3f1dd86bd6119fb8a9fce372bed2c9785f9a79299

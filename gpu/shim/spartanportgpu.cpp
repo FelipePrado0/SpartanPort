@@ -2,7 +2,9 @@
 #include "spartanport_write_log.h"
 // spartanport: glue between the C loader and the vendored shadPS4 video core.
 #include "spartanport_overlay.h"
+#include "spartanport_arena.h"
 #include "spartanport_png.h"
+#include "spartanport_save_photo.h"
 #include "spartanport_settings.h"
 #include "spartanport_copy.h"
 #ifndef _WIN32
@@ -185,6 +187,10 @@ std::condition_variable g_window_cv;
 bool g_window_ready;
 } // namespace
 
+bool SpartanEngineFpsUnlimited() {
+    return SpartanSettings::EngineFpsUnlimited();
+}
+
 u32 SpartanDisplayRefreshHz() {
     static const u32 hz = [] {
         const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
@@ -196,8 +202,16 @@ u32 SpartanDisplayRefreshHz() {
 }
 
 #ifdef SPARTAN_PGO_GENERATE
+#ifdef __clang__
+extern "C" int __llvm_profile_write_file(void);
+extern "C" void __llvm_profile_reset_counters(void);
+// The file name carries %m: each write merges into the file, as gcov does.
+static void __gcov_dump() { __llvm_profile_write_file(); }
+static void __gcov_reset() { __llvm_profile_reset_counters(); }
+#else
 extern "C" void __gcov_dump(void);
 extern "C" void __gcov_reset(void);
+#endif
 // Instrumented build (SPARTAN_PGO=generate): the game often ends through _exit (watchdog, guest
 // exit), which skips the profile write at exit. Write every 30 s and reset: the files sum the
 // intervals.
@@ -422,6 +436,19 @@ extern "C" int spartanportgpu_free_camera(void) {
     return SpartanSettings::Get().free_camera.load(std::memory_order_relaxed);
 }
 
+extern "C" void spartanportgpu_shoulder_picture(int on) {
+    SpartanSettings::Get().shoulder_picture.store(on != 0, std::memory_order_relaxed);
+}
+extern "C" int spartanportgpu_shoulder_camera(void) {
+    return SpartanSettings::Get().shoulder_camera.load(std::memory_order_relaxed);
+}
+extern "C" int spartanportgpu_target_lock(void) {
+    return SpartanSettings::Get().target_lock.load(std::memory_order_relaxed);
+}
+extern "C" void spartanportgpu_target_mark(int on, float right, float up) {
+    SpartanOverlay::SetTargetMark(on != 0, right, up);
+}
+
 extern "C" void spartanport_camera_status(int supported) {
     SpartanSettings::Get().free_camera_supported = supported != 0;
 }
@@ -456,6 +483,19 @@ extern "C" void spartanportgpu_engine_fps_step(int direction) {
     SpartanOverlay::StepEngineFps(direction);
 }
 
+// src/probe.c: the engine's frame arena table and the pass submit (spartanport_arena.h).
+extern "C" void spartanport_arena_globals(uintptr_t table) {
+    SpartanArena::table.store(reinterpret_cast<const uint64_t*>(table), std::memory_order_release);
+}
+
+extern "C" void spartanportgpu_arena_capture(void) {
+    SpartanArena::Capture();
+}
+
+extern "C" void spartanportgpu_arena_pass_end(void) {
+    SpartanArena::EndPass();
+}
+
 // src/probe.c: the game's maximum frame rate globals (SpartanSettings::SyncEngineFps writes them).
 extern "C" void spartanport_engine_fps_globals(uintptr_t fps, uintptr_t rounded) {
     auto& s = SpartanSettings::Get();
@@ -474,19 +514,19 @@ extern "C" int spartanportgpu_text_input_begin(const char* initial, const char* 
     return 1;
 }
 
-extern "C" int spartanportgpu_choice_begin(const char* title, const char* const* items, const char* const* images,
-                                    int count, int focus) {
-    if (!g_window || count <= 0) return 0;
-    // Pictures are decoded here, on the game's thread, before the list is shown.
-    std::vector<SpartanPng::Image> pictures(count);
-    for (int i = 0; images && i < count; ++i) {
-        if (images[i] && !SpartanPng::LoadRgba(images[i], pictures[i])) {
-            LOG_WARNING(Lib_SaveDataDialog, "save list: no picture from {}", images[i]);
-        }
-    }
-    SpartanOverlay::BeginChoice(title ? title : "", std::vector<std::string>(items, items + count),
-                             std::move(pictures), focus);
+extern "C" int spartanportgpu_choice_begin(const char* title, const char* const* names, int count, int focus,
+                                           SpartanChoiceRow row, const char* note) {
+    if (!g_window || !names || !row || count <= 0) return 0;
+    SpartanOverlay::BeginList(title ? title : "", std::vector<std::string>(names, names + count), focus, row, note ? note : "");
     return 1;
+}
+
+extern "C" void spartanportgpu_save_photo_take(void) {
+    SpartanSavePhoto::Take();
+}
+
+extern "C" void spartanportgpu_save_photo_store(const char* path, int fresh) {
+    SpartanSavePhoto::Store(path, fresh != 0);
 }
 
 extern "C" int spartanportgpu_choice_poll(void) {

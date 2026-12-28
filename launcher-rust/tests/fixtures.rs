@@ -130,7 +130,7 @@ fn legacy_controls_settings_match_python() {
 }
 
 /// The Save flow against `fixtures/collected/`: what the Python launcher's own `collect()` wrote for
-/// the `edited` input (`tools/launcher_fixtures.py`), not the `edited` case, which saves the ini edits
+/// the `edited` input, not the `edited` case, which saves the ini edits
 /// and the app dict without the window. The launcher opens over the input's `settings.json` and
 /// `spartanport.ini`, lists no monitors (the generator's probe lists none), takes the edits through
 /// `Set` and collects.

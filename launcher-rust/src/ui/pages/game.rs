@@ -328,7 +328,7 @@ fn backups_row(state: &State) -> Element<'_, Message> {
             .into(),
         Some(&tr_fmt(
             lang,
-            "Automatic backups keep the last {} starts. Before-restore backups are kept separately and are never automatically deleted.",
+            "A start makes an automatic backup when the saves changed; the last {} are kept. Before-restore backups are kept separately and are never automatically deleted.",
             &[&KEEP.to_string()],
         )),
     );
@@ -425,7 +425,7 @@ fn trophy_section<'a>(state: &State) -> Element<'a, Message> {
         Some(move |muted| Message::TrophySound(TrophySound { muted, ..sound })),
         Some(&tr(
             lang,
-            "The chime of an unlocked trophy. Also in the in-game menu (Insert): Trophies > Notifications.",
+            "The chime of an unlocked trophy. Also in the in-game menu (F1): Trophies > Notifications.",
         )),
     ));
     let volume = iced::widget::slider(0.0..=100.0, sound.volume as f32, move |v: f32| {

@@ -26,10 +26,10 @@ Keys of the **Trophies** page: Up/Down, W/S, PageUp/PageDown, Home/End, mouse wh
 Left/Right, A/D or D-pad Left/Right change the state filter; Square or G the grade filter; Triangle or
 Tab changes the order; L1/R1 or Q/E go to the **Notifications** page; F8, Esc, Backspace, Enter,
 Circle/Cross or R3+R2 close it.
-The **Notifications** page is used like the Insert menu (D-pad or arrows, Cross or Enter, the
+The **Notifications** page is used like the F1 menu (D-pad or arrows, Cross or Enter, the
 mouse); L1/R1 or Q/E go back to the list; F8, Esc or R3+R2 close it. While the window is open the
-game gets no input (like the Insert menu), and the game stops until it closes, as it does with
-the Insert menu: Game tab > **Pause the game** (on by default) turns that off. R3 held with R2 or
+game gets no input (like the F1 menu), and the game stops until it closes, as it does with
+the F1 menu: Menu tab > **Keep the game running** (off by default) turns that off. R3 held with R2 or
 L2 never reaches the game, so opening the window or the menu does not use the item or the magic.
 
 The platinum (id 0) is unlocked with the last other trophy, as the PlayStation does.
@@ -90,19 +90,18 @@ or missing file is skipped and written to the log; the game never stops for it.
 
 The launcher writes `user/trophy_texts.txt` every time it starts the game, in the launcher's
 language, and the same in every language in `user/trophy_texts/<language>.txt`. The game reads the
-first at start. **Language**, at the top of the Insert menu's **Game** tab and of the trophy
+first at start. **Language**, at the top of the F1 menu's **Game** tab and of the trophy
 window's **Notifications** page, switches the menu, the trophy window and the trophy names at once,
 reading the second; the choice is kept in `spartanport.ini` (`ui_language`), and **Same as the
 launcher** follows the launcher again.
 
 The menu and the trophy window are drawn in English, Portuguese, Spanish, French, German, Italian,
-Polish, Turkish, Indonesian, Russian and Chinese (Chinese with an installed CJK font, see the
-README). Arabic, Japanese and Korean keep them in English, because the overlay's font does not draw
-those scripts; the trophy names still come in those languages in the launcher.
+Polish, Turkish, Indonesian, Russian, Czech, Japanese, Korean and Chinese (the last three with an
+installed font, see the README). Arabic keeps them in English; the trophy names still come in Arabic
+in the launcher.
 
 Languages: English, Russian, Arabic, Spanish, Portuguese, French, German, Italian, Polish, Turkish,
-Chinese, Japanese and Korean (`launcher-rust/assets/i18n.json`, made from
-`launcher/spartanport_trophies.py` by `tools/launcher_i18n.py`). The names and descriptions are
+Chinese, Japanese and Korean (`launcher-rust/assets/i18n.json`). The names and descriptions are
 the game's own, as the PS4 trophy list shows them in each language, so a trophy can be looked up by
 the name the game gives it: English, Portuguese (Brazil), Spanish (the Latin American list), French,
 German, Italian, Polish, Turkish, Russian, Japanese and Korean. **Arabic and Simplified Chinese are
@@ -202,8 +201,7 @@ This is not legal advice; it is how the port keeps its own repository clean.
 - `gpu/tools/overlay_preview.cpp` (`overlay-preview`): draws the menu, the trophy window and the
   notifications offscreen with made-up trophies, and the game's save list with made-up saves,
   without the game, to work on their look.
-- `launcher-rust/assets/i18n.json`: the texts and labels in every language, made from
-  `launcher/spartanport_trophies.py` and `launcher/spartanport_lang.py` by `tools/launcher_i18n.py`.
+- `launcher-rust/assets/i18n.json`: the texts and labels in every language.
 - `launcher-rust/src/core/trophies.rs`: the reader of the `.trp` and of `trophies.dat`, and the share
   of players (the same table as the game's).
 - `launcher-rust/src/core/env.rs`: `write_trophy_texts`, the files the game reads.
@@ -221,4 +219,4 @@ This is not legal advice; it is how the port keeps its own repository clean.
   texts above are built into the launcher.
 - Trophy synchronisation with PSN is not implemented, and there is no online profile. The rarity is
   a fixed snapshot and does not change while you play.
-- R3+R2 can be pressed by accident in combat; the Insert menu uses R3+L2 for the same reason.
+- R3+R2 can be pressed by accident in combat; the F1 menu uses R3+L2 for the same reason.

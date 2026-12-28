@@ -32,6 +32,29 @@ int main() {
     assert(!SpartanPng::DecodeRgba(nullptr, 0, bad));
 
     assert(!SpartanPng::LoadRgba("does/not/exist/icon0.png", bad) && bad.rgba.empty());
+    // The save's photo: the middle 16:9 of the frame, at most 1920x1080, that reads back alike.
+    std::vector<unsigned char> frame(size_t(3440) * 1440 * 4, 255), jpeg;
+    for (int y = 0; y < 1440; ++y) {
+        for (int x = 440; x < 3000; ++x) { // the kept part is red, the sides cut away are white
+            unsigned char* p = &frame[(size_t(y) * 3440 + x) * 4];
+            p[0] = 200, p[1] = 30, p[2] = 40;
+        }
+    }
+    assert(SpartanPng::EncodePhoto(frame.data(), 3440, 1440, jpeg) && jpeg.size() > 1000);
+    assert(SpartanPng::DecodeRgba(jpeg.data(), jpeg.size(), image) && image.width == 1920 && image.height == 1080);
+    for (const size_t at : {size_t(0), size_t(1919), size_t(1080) * 1920 - 1}) {
+        const unsigned char* p = &image.rgba[at * 4];
+        assert(p[0] > 190 && p[0] < 210 && p[1] < 45 && p[2] < 55 && p[3] == 255);
+    }
+    assert(SpartanPng::EncodePhoto(frame.data(), 1280, 800, jpeg) &&
+           SpartanPng::DecodeRgba(jpeg.data(), jpeg.size(), image) && image.width == 1280 && image.height == 720);
+    assert(!SpartanPng::EncodePhoto(nullptr, 1920, 1080, jpeg) && jpeg.empty());
+
+    // A save's 228x128 picture, enlarged for the large panel; an empty one stays empty.
+    SpartanPng::Image small{228, 128, std::vector<unsigned char>(228 * 128 * 4, 90)};
+    const SpartanPng::Image large = SpartanPng::Enlarge(small);
+    assert(large.width == 228 * 8 && large.height == 1024 && large.rgba[4000] == 90);
+    assert(SpartanPng::Enlarge(bad).rgba.empty());
     std::puts("png-decode-test: ok");
     return 0;
 }

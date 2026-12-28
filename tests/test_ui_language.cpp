@@ -37,9 +37,9 @@ int main() {
     for (size_t i = 0; i < chinese_table.count; ++i) keys.insert(chinese_table.texts[i].first);
     assert(keys.size() == chinese_table.count); // no text twice
     // The saturation slider and the F7 HUD toggle (every table must hold what the Chinese one does).
-    for (const char* text : {"Saturation", "Not used in native HDR: use the colour grading settings on the HDR page.",
+    for (const char* text : {"Saturation", "Not used in native HDR: use the colour grading settings under HDR output.",
                              "Colour strength. 0% is black and white, 100% is the game as made, 200% doubles it. Seen "
-                             "when this menu closes, or at once with Pause game off.",
+                             "when this menu closes, or at once with Keep the game running on.",
                              "Hide HUD (F7)",
                              "Hides the game's HUD while you play, for screenshots and video. Comes back by itself "
                              "while a menu or a prompt is up. Subtitles and other text drawn with the HUD go too. Kept "
@@ -74,9 +74,16 @@ int main() {
 
     // The launcher's codes.
     assert(FindLanguage("pt") == 1 && FindLanguage("pt-BR") == 1 && FindLanguage("ru") == 9);
-    assert(FindLanguage("zh_CN") == LanguageCount - 1 && FindLanguage("ja") == 0 && FindLanguage("") == 0);
+    assert(FindLanguage("zh_CN") == LanguageCount - 1 && FindLanguage("ar") == 0 && FindLanguage("") == 0);
+    assert(FindLanguage("ja") == 11 && FindLanguage("ko-KR") == 12);
 
-    // Switching: at once, and Chinese only with its font.
+    // Switching: at once, and Chinese, Japanese and Korean only with their font.
+    japanese_font = korean_font = false;
+    assert(SetLanguage(11) == 0 && SetLanguage(12) == 0 && !cjk);
+    japanese_font = true;
+    assert(SetLanguage(11) == 11 && cjk && !chinese && std::string(Tr("Close")) == "閉じる");
+    korean_font = true;
+    assert(SetLanguage(12) == 12 && cjk && std::string(Tr("Close")) == "닫기");
     chinese_font = false;
     assert(SetLanguage(1) == 1 && std::string(Tr("Close")) == "Fechar" && std::string(Tr("Trophy unlocked!")) == "Troféu conquistado!");
     assert(std::string(Tr("not a menu text")) == "not a menu text" && Tr(nullptr) == nullptr);
@@ -86,7 +93,7 @@ int main() {
     assert(SetLanguage(LanguageCount - 1) == 0 && !chinese && std::string(Tr("Close")) == "Close");
     chinese_font = true;
     assert(SetLanguage(LanguageCount - 1) == LanguageCount - 1 && chinese && std::string(Tr("Close")) == "关闭");
-    assert(SetLanguage(0) == 0 && !chinese && std::string(Tr("Close")) == "Close");
+    assert(SetLanguage(0) == 0 && !chinese && !cjk && std::string(Tr("Close")) == "Close");
     assert(SetLanguage(99) == 0);
     char text[256];
     SetLanguage(1);

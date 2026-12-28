@@ -5,8 +5,8 @@
   "repo": "FelipePrado0/SpartanPort",
   "game": {
     "kind": "folder",
-    "label": "The folder of your own God of War III Remastered (PS4) dump, CUSA01623 or CUSA01715, with eboot.bin, sce_module and sce_sys inside.",
-    "check": { "file": "eboot.bin" },
+    "label": "The folder of your own God of War III Remastered (PS4) dump, CUSA01623, CUSA01715, CUSA01720 or CUSA01740, with eboot.bin, sce_module and sce_sys inside.",
+    "check": { "file": "eboot.bin", "ids": ["CUSA01623", "CUSA01715", "CUSA01720", "CUSA01740"] },
     "update": { "into": "update", "label": "Your game's update folder (version 01.02), if you keep it apart from the game.", "accepts": "folder", "optional": true }
   },
   "start": {

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// spartanport: AMD FSR 3.1 frame generation (FireBurn/FSR-Vulkan, 3.1.6 FI/OF). The upscaler
-// captures the scene without the HUD after the upscale and generates the intermediate scene
-// (Capture); once the display pass is done, the presenter copies the real HUD over it
-// (Generate) and shows it before the real frame.
+// spartanport: AMD FSR 3.1 frame generation (FireBurn/FSR-Vulkan, 3.1.6 FI/OF) on the finished
+// frame, HUD included (19/12, Felipe: frame generation in the whole game, never off). No game depth
+// or motion: FSR's optical flow finds the motion between two presented frames, so it works in
+// every scene and menu, with or without an upscaler. The HUD may shimmer when the camera turns fast.
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <deque>
 #include <string>
@@ -16,7 +17,6 @@
 #include "video_core/texture_cache/image.h"
 
 struct FfxVkFsr3_3_1_6FrameGenerationContext;
-struct VmaAllocation_T;
 
 namespace Vulkan {
 
@@ -28,36 +28,24 @@ public:
     FrameGeneration(const Instance& instance, Scheduler& scheduler);
     ~FrameGeneration();
 
-    struct CaptureInfo {
-        vk::Image scene;        ///< the upscaled frame before the HUD (output size, 8-bit), General
-        vk::Format scene_format;
-        u32 output_width, output_height;
-        vk::ImageView depth;    ///< scene depth, sampled in General layout
-        vk::Image motion;       ///< R16G16 render-size motion vectors in pixels, General
-        vk::ImageView motion_view;    ///< sampled view of `motion`
-        vk::ImageView character_mask; ///< R8, 1 on characters (stencil), General; or null
-        vk::ImageView object_motion;  ///< RGBA: motion, validity, written depth; or null
-        u32 width, height;      ///< render size
-        float jitter_x, jitter_y;
-        float frame_ms, near_plane, vertical_fov;
-        float projection_z;
-        bool reset;
-    };
-    /// After the upscale, before the HUD (TemporalUpscaler::RunScaled).
-    void Capture(vk::CommandBuffer cmdbuf, const CaptureInfo& info);
+    /// The display pass is done (Presenter::PrepareFrame). `source` is the frame about to be shown
+    /// (8-bit RGBA, shader-read layout, restored on return). Returns how many frames were
+    /// generated to show first (same size), 0 to 3. May submit the scheduler's command buffer:
+    /// fetch it again.
+    u32 Generate(vk::CommandBuffer cmdbuf, vk::Image source, vk::Format format, u32 width,
+                       u32 height);
 
-    /// The display pass is done (Presenter::PrepareFrame). `final_image` (output size, General)
-    /// is the real frame with its HUD. Returns the generated frame to show first, or null.
-    vk::Image Generate(vk::CommandBuffer cmdbuf, bool upscaled, vk::Image final_image,
-                       vk::Format final_format);
+    /// Generated frame `index`, in the order they are shown.
+    vk::Image GeneratedImage(u32 index) {
+        return vk::Image(outputs[index].image);
+    }
 
-    /// A sampled view of the generated image in `format` (an 8-bit RGBA format).
-    vk::ImageView GeneratedView(vk::Format format);
+    /// A sampled view of generated frame `index` in `format` (an 8-bit RGBA format).
+    vk::ImageView GeneratedView(u32 index, vk::Format format);
 
 private:
-    bool EnsureContext(u32 render_width, u32 render_height, u32 output_width, u32 output_height);
+    bool EnsureContext(u32 width, u32 height, u32 frames);
     void Destroy();
-    void CreatePipelines();
     void Fail(const char* reason);
     void Report();
 
@@ -65,34 +53,21 @@ private:
     Scheduler& scheduler;
 
     FfxVkFsr3_3_1_6FrameGenerationContext* context = nullptr;
-    u32 width = 0, height = 0, out_width = 0, out_height = 0;
-    VideoCore::UniqueImage scene_image, depth_image, motion_image, generated_image;
-    vk::UniqueImageView scene_view, depth_view, motion_view, generated_storage_view;
-    u64 slot_ticks[4] = {};
-    bool slot_pending[4] = {};
-    std::vector<std::pair<vk::Format, vk::UniqueImageView>> generated_views;
-    vk::Buffer counts{};
-    VmaAllocation_T* counts_allocation = nullptr;
-    u32* counts_mapped = nullptr;
+    u32 width = 0, height = 0;
+    u32 frames = 0; ///< generated frames per real frame the context was made for
+    VideoCore::UniqueImage color_image, depth_image, motion_image;
+    struct Output {
+        VideoCore::UniqueImage image;
+        std::vector<std::pair<vk::Format, vk::UniqueImageView>> views;
+    };
+    std::array<Output, FrameGenerationPolicy::MaxGeneratedFrames> outputs;
 
-    vk::UniqueDescriptorSetLayout depth_set_layout, hud_set_layout;
-    vk::UniquePipelineLayout depth_layout, hud_layout;
-    vk::UniquePipeline depth_pipeline, hud_pipeline;
-
-    // This frame's capture.
-    bool captured = false;
-    bool capture_reset = false;
-    float capture_frame_ms = 16.6f;
-    float near_plane = 0.1f, vertical_fov = 1.0f;
     u64 frame_id = 0;
-    u64 dispatched_frame_id = 0;
-    bool scene_srgb = false;
     bool failed = false;
     bool prepared_last_frame = false;
+    std::chrono::steady_clock::time_point last_frame = std::chrono::steady_clock::now();
     /// Frame ids with the GPU tick that retires their temporary views.
     std::deque<std::pair<u64, u64>> in_flight;
-    u32 slot = 0;
-    float ui_coverage = 0.0f;
 
     // Once a second: real and generated frames, skips by reason.
     std::chrono::steady_clock::time_point report_start = std::chrono::steady_clock::now();

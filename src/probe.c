@@ -10,17 +10,26 @@
 #include "cpu_check.h"
 #include "isa_rewrite.h"
 #include "orb_hook.h"
+#include "draw_funnel_hook.h"
+#include "native_mesh_hook.h"
+#include "arena_hook.h"
 #include "cheat_hook.h"
 #include "qte_hook.h"
 #include "switch_hook.h"
 #include "actor_hook.h"
+#include "health_hook.h"
 #include "player_hook.h"
 #include "ledge_hook.h"
+#include "cloth_hook.h"
+#include "draw_block_hook.h"
 #include "damage_hook.h"
 #include "fov_hook.h"
 #include "hud_hook.h"
 #include "menu_hook.h"
 #include "camera_hook.h"
+#include "scenery_hook.h"
+#include "target_hook.h"
+#include "new_game_hook.h"
 #include "graphics_hook.h"
 #include "gpu/spartanportgpu.h"
 #if !defined(__x86_64__) || !defined(__GNUC__)
@@ -397,12 +406,24 @@ extern void spartanport_qte_status(int supported);
 extern uintptr_t spartanport_auto_qte_flag(void);
 extern uintptr_t spartanport_camera_state_address(void);
 extern int spartanport_camera_configure(void);
+void spartanport_camera_set_scenery(uintptr_t step, uintptr_t files, uintptr_t find);
+__attribute__((sysv_abi)) void spartanport_camera_scenery(void);
+int spartanport_new_game_install(uintptr_t set, uintptr_t player, uintptr_t playing);
+int spartanport_new_game_choose(int kind);
+int spartanport_new_game_language(void);
+uintptr_t spartanport_new_game_damage(int taken, uintptr_t user);
 extern ABI void spartanport_camera_apply(unsigned char *render_view, uint64_t caller);
 extern void spartanport_camera_set_view_global(uintptr_t address);
 extern void spartanport_camera_set_image(uintptr_t image, uint64_t size);
 extern void spartanport_camera_set_player_global(uintptr_t address);
+void spartanport_camera_set_kratos(uintptr_t global);
+extern void spartanport_camera_set_control(uintptr_t locked, uintptr_t state);
+void spartanport_camera_set_menus(const uintptr_t menus[3]);
+extern void spartanport_camera_set_targets(uintptr_t global);
 extern void spartanport_camera_set_ray(uintptr_t function, uintptr_t filter, uintptr_t hit);
 extern void spartanport_camera_status(int supported);
+extern void spartanport_health_configure(uintptr_t image, uintptr_t strike, int combo, int names, int limits);
+extern ABI void spartanport_health_hit(uint64_t body, uint64_t frame);
 extern ABI void spartanport_camera_node_written(unsigned char *node, const unsigned char *manager);
 extern uintptr_t spartanport_switch_state_address(void);
 extern void spartanport_switch_status(int supported);
@@ -549,7 +570,7 @@ static void publish_power_up_menu(void) {
 
 /* Damage hook for the enemy health bar (src/actor_hook.h). Always
  * installed when the code matches: it only records values; the overlay decides what to show. */
-static void install_actor_watch(Segment *segments, uint64_t count, uint64_t size) {
+static void install_actor_watch(Segment *segments, uint64_t count, uint64_t size, uint64_t frame_at) {
     const uint64_t at = spartanport_signature_find(image, size, &spartanport_actor_site);
     if (at == UINT64_MAX || !mapped(segments, count, at, SPARTAN_ACTOR_HOOK_LENGTH) ||
         !spartanport_actor_signature_match(image + at, size - at)) {
@@ -562,7 +583,24 @@ static void install_actor_watch(Segment *segments, uint64_t count, uint64_t size
         printf("Health display: unavailable (hook outside relative-jump range)\n");
         return;
     }
-    spartanport_actor_build_stub(stub, spartanport_actor_slots_address(), (uintptr_t)(image + at + SPARTAN_ACTOR_HOOK_LENGTH));
+    /* The damage numbers (src/health_hook.h) also need the routine's frame and to know a weapon's blow. */
+    const int frame = frame_at == at;
+    const uint64_t strike = spartanport_signature_find(image, size, &spartanport_strike_return_site);
+    const uint64_t entry = spartanport_signature_find(image, size, &spartanport_strike_entry_site);
+    const int blows = strike != UINT64_MAX && entry < strike && strike - entry < SPARTAN_STRIKE_REACH;
+    const int combo = spartanport_signature_find(image, size, &spartanport_combo_site) != UINT64_MAX;
+    if (!frame || !blows) printf("Damage numbers: unavailable (code not found in this eboot.bin)\n");
+    else if (!combo) printf("Damage numbers: no combo total (code not found in this eboot.bin)\n");
+    const int names = spartanport_signature_find(image, size, &spartanport_creature_name_site) != UINT64_MAX;
+    if (!names) printf("Health display: no enemy names, no boss bar (code not found in this eboot.bin)\n");
+    const uint64_t limits = spartanport_signature_find(image, size, &spartanport_limits_site);
+    const int marks = limits != UINT64_MAX &&
+                      spartanport_signature_find(image, size, &spartanport_limits_loop_site) == limits + SPARTAN_LIMITS_LOOP;
+    if (!marks) printf("Health display: no event marks on the bars (code not found in this eboot.bin)\n");
+    spartanport_health_configure((uintptr_t)image, blows ? (uintptr_t)(image + strike) : 0, combo, names, marks);
+    spartanportgpu_health_status(frame && blows);
+    spartanport_actor_build_stub(stub, spartanport_actor_slots_address(), frame ? (uintptr_t)spartanport_health_hit : 0,
+                                 (uintptr_t)(image + at + SPARTAN_ACTOR_HOOK_LENGTH));
     protect(stub, page_size, 5);
     const int32_t relative = (int32_t)delta;
     image[at] = 0xe9;
@@ -824,6 +862,97 @@ static int install_jump(uint64_t at, unsigned length, unsigned char *stub) {
     return 1;
 }
 
+/* Load crash fix (src/draw_block_hook.h): the engine's two parameter loops run inside the table's bounds. */
+static void install_draw_block_fix(Segment *segments, uint64_t count, uint64_t size) {
+    unsigned char *stubs = allocate(page_size);
+    uint64_t sites[SPARTAN_DRAW_BLOCK_SITES];
+    for (unsigned i = 0; i < SPARTAN_DRAW_BLOCK_SITES; ++i) {
+        const SpartanDrawBlockHook *hook = &spartanport_draw_block_hooks[i];
+        sites[i] = spartanport_signature_find(image, size, &hook->site);
+        if (sites[i] == UINT64_MAX) continue;
+        if (!mapped(segments, count, sites[i], hook->resume)) { sites[i] = UINT64_MAX; continue; }
+        spartanport_draw_block_stub(stubs + i * SPARTAN_DRAW_BLOCK_STUB_SIZE, hook, (uintptr_t)spartanport_draw_block,
+                                    (uintptr_t)(image + sites[i] + hook->resume));
+    }
+    protect(stubs, page_size, 5);
+    unsigned ready = 0;
+    for (unsigned i = 0; i < SPARTAN_DRAW_BLOCK_SITES; ++i)
+        ready += sites[i] != UINT64_MAX && install_jump(sites[i], spartanport_draw_block_hooks[i].length,
+                                                        stubs + i * SPARTAN_DRAW_BLOCK_STUB_SIZE);
+    printf("Load crash fix: %u of %u sites ready\n", ready, (unsigned)SPARTAN_DRAW_BLOCK_SITES);
+}
+
+/* Cloth above 120 FPS (src/cloth_hook.h). */
+static SpartanClothSolver cloth_solver;
+static const float *cloth_frame; /* the engine's time step, in seconds */
+static __attribute__((sysv_abi)) void cloth_job(unsigned char *const *job) {
+    static _Thread_local float saved[SPARTAN_CLOTH_MOST * 8]; /* 32 KB: not on the game's worker stacks */
+    float seconds;
+    memcpy(&seconds, job + 1, 4);
+    spartanport_cloth_run(*job, seconds, *cloth_frame, saved, cloth_solver);
+}
+static void install_cloth_steps(Segment *segments, uint64_t count, uint64_t size) {
+    const uint64_t at = spartanport_signature_find(image, size, &spartanport_cloth_job_site);
+    const uint64_t frame_at = spartanport_signature_find(image, size, &spartanport_cloth_frame_site);
+    if (at == UINT64_MAX || frame_at == UINT64_MAX) {
+        puts("Cloth steps: unavailable (code not found in this eboot.bin)");
+        return;
+    }
+    int32_t call;
+    memcpy(&call, image + at + SPARTAN_CLOTH_JOB_CALL + 1, 4);
+    const int64_t solver = (int64_t)at + SPARTAN_CLOTH_JOB_CALL + 5 + call;
+    const uint64_t frame = spartanport_rip_target(image, frame_at + SPARTAN_CLOTH_FRAME_LEA);
+    unsigned char *stub = allocate(page_size);
+    spartanport_cloth_stub(stub, (uintptr_t)cloth_job);
+    protect(stub, page_size, 5);
+    if (solver < 0 || !mapped(segments, count, (uint64_t)solver, 1) || !mapped(segments, count, frame, 4) ||
+        !install_jump(at, SPARTAN_CLOTH_JOB_LENGTH, stub)) {
+        puts("Cloth steps: unavailable (call, time step or hook outside range)");
+        return;
+    }
+    cloth_solver = (SpartanClothSolver)(uintptr_t)(image + solver);
+    cloth_frame = (const float *)(image + frame);
+    printf("Cloth steps: ready at image+0x%" PRIx64 " (steps of 1/100 s above 120 FPS)\n", at);
+}
+
+/* New Game+ (src/new_game_hook.h). It runs from the scenery hook, so only with that one in place, and
+ * before the multipliers, which it scales. */
+static void install_new_game(Segment *segments, uint64_t count, uint64_t size) {
+    const uint64_t set = spartanport_signature_find(image, size, &spartanport_new_game_set_site);
+    const uint64_t player = set == UINT64_MAX ? 0 : spartanport_new_game_player_at(image, size, set);
+    if (player && mapped(segments, count, player, 8)) spartanport_camera_set_kratos((uintptr_t)(image + player));
+    const uint64_t saved = spartanport_signature_find(image, size, &spartanport_new_game_difficulty_site);
+    int32_t relative = 0;
+    if (saved != UINT64_MAX) memcpy(&relative, image + saved + 3, sizeof(relative));
+    const uint64_t playing = saved == UINT64_MAX ? 0 : saved + 7 + (int64_t)relative;
+    if (!player || !playing || !mapped(segments, count, player, 8) || !mapped(segments, count, playing, 1)) {
+        printf("New Game+: unavailable (code not found in this eboot.bin)\n");
+        return;
+    }
+    spartanport_new_game_install((uintptr_t)(image + set), (uintptr_t)(image + player),
+                                 (uintptr_t)(image + playing));
+}
+
+/* Turned camera (src/scenery_hook.h): the scenery the game switches off behind its own camera stays on. */
+static int install_scenery_hook(Segment *segments, uint64_t count, uint64_t size) {
+    const uint64_t at = spartanport_signature_find(image, size, &spartanport_scenery_site);
+    const uint64_t files = at == UINT64_MAX ? 0 : spartanport_scenery_list_at(image + at, at);
+    const uint64_t search = spartanport_signature_find(image, size, &spartanport_scenery_find_site);
+    const uint64_t find = search == UINT64_MAX ? 0 : spartanport_scenery_find_at(image + search, search);
+    if (at == UINT64_MAX || search == UINT64_MAX || !mapped(segments, count, at, SPARTAN_SCENERY_HOOK_LENGTH) ||
+        !mapped(segments, count, files, 8) || !mapped(segments, count, find, 16)) {
+        printf("Free camera: scenery parts unavailable (code not found in this eboot.bin)\n");
+        return 0;
+    }
+    unsigned char *stub = allocate(page_size);
+    spartanport_scenery_build_stub(stub, image + at, (uintptr_t)spartanport_camera_scenery);
+    protect(stub, page_size, 5);
+    spartanport_camera_set_scenery((uintptr_t)(stub + 32), (uintptr_t)(image + files), (uintptr_t)(image + find));
+    if (install_jump(at, SPARTAN_SCENERY_HOOK_LENGTH, stub)) return 1;
+    printf("Free camera: scenery parts unavailable (hook outside relative-jump range)\n");
+    return 0;
+}
+
 /* Free camera (src/camera_hook.h): the gameplay camera goes through the port when the controller
  * writes its node and when the view is built from it. Both or neither. Installed whenever the code
  * and Kratos match; it changes nothing until the state is enabled (SPARTAN_FREE_CAMERA, ..._DEBUG). */
@@ -865,6 +994,26 @@ static void install_camera_hook(Segment *segments, uint64_t count, uint64_t size
     spartanport_camera_set_view_global((uintptr_t)(image + global));
     spartanport_camera_set_image((uintptr_t)image, size);
     spartanport_camera_set_player_global((uintptr_t)(image + player_global));
+    const uint64_t lock = spartanport_signature_find(image, size, &spartanport_camera_lock_site);
+    if (lock != UINT64_MAX && mapped(segments, count, lock, SPARTAN_CAMERA_LOCK_LENGTH)) {
+        const uint64_t locked = spartanport_camera_view_global(image + lock, lock);
+        const uint64_t state = spartanport_camera_view_global(image + lock + SPARTAN_CAMERA_LOCK_STATE_LEA,
+                                                              lock + SPARTAN_CAMERA_LOCK_STATE_LEA);
+        if (mapped(segments, count, locked, 4) && mapped(segments, count, state, 4))
+            spartanport_camera_set_control((uintptr_t)(image + locked), (uintptr_t)(image + state));
+    }
+    uintptr_t menus[3] = {0};
+    for (unsigned m = 0; m < 3; ++m)
+        if (menu_flags_at[m]) menus[m] = (uintptr_t)(image + menu_flags_at[m]);
+    spartanport_camera_set_menus(menus);
+    const uint64_t target = spartanport_signature_find(image, size, &spartanport_target_site);
+    if (target != UINT64_MAX) {
+        const uint64_t table = spartanport_camera_view_global(image + target + SPARTAN_TARGET_LEA, target + SPARTAN_TARGET_LEA);
+        if (mapped(segments, count, table, 8)) {
+            spartanport_camera_set_targets((uintptr_t)(image + table));
+            spartanportgpu_health_bars_status(1);
+        }
+    } else printf("Target lock: unavailable (code not found in this eboot.bin)\n");
     /* The level's raycast: the free camera stops short of walls with it (none: it goes through them,
      * still usable, as before the walls). */
     const uint64_t ray = spartanport_signature_find(image, size, &spartanport_camera_ray_site);
@@ -907,7 +1056,8 @@ static void install_stat_multipliers(Segment *segments, uint64_t count, uint64_t
                  spartanport_orb_pickup_signature_match(image + pickup_at, size - pickup_at);
     unsigned char *stubs = damage || pickup ? allocate(page_size) : NULL;
     if (damage) {
-        spartanport_damage_build_stub(stubs, spartanport_damage_multiplier(1), spartanport_damage_multiplier(0),
+        spartanport_damage_build_stub(stubs, spartanport_new_game_damage(1, spartanport_damage_multiplier(1)),
+                               spartanport_new_game_damage(0, spartanport_damage_multiplier(0)),
                                (uintptr_t)(image + damage_at + SPARTAN_DAMAGE_HOOK_LENGTH));
     }
     if (pickup) {
@@ -966,6 +1116,498 @@ static void install_hud_hook(Segment *segments, uint64_t count, uint64_t size, u
  * settings own. A site whose code does not match leaves its row "Unavailable". */
 extern uintptr_t spartanport_graphics_flag(unsigned id);
 extern void spartanport_graphics_status(unsigned id);
+/* Draw funnels (src/draw_funnel_hook.h): with SPARTAN_DRAW_FUNNELS=1 each engine draw function
+ * counts its calls, printed per frame with the frame stats. Diagnostic for the native renderer.
+ * SPARTAN_DRAW_FUNNELS=skipmesh also returns from the mesh funnel at once: no mesh is drawn, so
+ * the frame rate shows what removing their emulation could give at most (the picture is wrong). */
+extern unsigned long long spartanport_draw_funnel_counts[SPARTAN_FUNNEL_COUNT];
+static void install_draw_funnels(Segment *segments, uint64_t count, uint64_t size) {
+    const char *on = getenv("SPARTAN_DRAW_FUNNELS");
+    const int skip_mesh = on && !strcmp(on, "skipmesh");
+    if (!on || (strcmp(on, "1") && !skip_mesh)) return;
+    unsigned char *stubs = allocate(page_size);
+    uint64_t sites[SPARTAN_FUNNEL_COUNT];
+    for (unsigned i = 0; i < SPARTAN_FUNNEL_COUNT; ++i) {
+        sites[i] = spartanport_signature_find(image, size, &spartanport_draw_funnel_sites[i]);
+        const unsigned length = spartanport_draw_funnel_lengths[i];
+        if (sites[i] == UINT64_MAX || !mapped(segments, count, sites[i], length)) {
+            printf("Draw funnels: %u not found\n", i);
+            sites[i] = UINT64_MAX;
+            continue;
+        }
+        spartanport_draw_funnel_build_stub(stubs + i * 64, (uintptr_t)&spartanport_draw_funnel_counts[i],
+                                           image + sites[i], length, (uintptr_t)(image + sites[i] + length));
+        if (skip_mesh && i == SPARTAN_FUNNEL_MESH) {
+            static const unsigned char leave[] = {0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3}; /* mov eax, -1; ret */
+            memcpy(stubs + i * 64 + SPARTAN_FUNNEL_COUNT_PREFIX, leave, sizeof(leave)); /* after the counting increment */
+        }
+    }
+    protect(stubs, page_size, 5);
+    unsigned found = 0;
+    for (unsigned i = 0; i < SPARTAN_FUNNEL_COUNT; ++i) {
+        if (sites[i] == UINT64_MAX || !install_jump(sites[i], spartanport_draw_funnel_lengths[i], stubs + i * 64)) continue;
+        ++found;
+        if (sites[i] != spartanport_draw_funnel_reference[i]) {
+            printf("Draw funnels: %u at 0x%llx (reference 0x%llx)\n", i, (unsigned long long)sites[i],
+                   (unsigned long long)spartanport_draw_funnel_reference[i]);
+        }
+    }
+    printf("Draw funnels: counting %u of %u\n", found, (unsigned)SPARTAN_FUNNEL_COUNT);
+}
+
+/* Marked ranges (src/native_mesh_hook.h): SPARTAN_NATIVE_MESH=1 wraps the mesh funnel and the
+ * rectangle funnel; the markers go into the command buffer only while toggle bit 31 is set (live
+ * A/B). The rectangle funnel marks only the draws of native passes, with their queue entry;
+ * SPARTAN_NATIVE_MESH=rect wraps only that one (no mesh range analysis on stage A);
+ * SPARTAN_NATIVE_MESH=engine wraps only the mesh funnel, whose native kinds take their kind and
+ * bone palette from the engine (the launcher's native renderer switch uses it). Not with
+ * SPARTAN_DRAW_FUNNELS, which hooks the same entries. */
+SpartanNativeQueue spartanport_native_queue;
+static void install_native_mesh(Segment *segments, uint64_t count, uint64_t size) {
+    const char *on = spartanport_native_switch("SPARTAN_NATIVE_MESH", "engine");
+    if (!on || (strcmp(on, "1") && strcmp(on, "rect") && strcmp(on, "engine"))) return;
+    const unsigned first = strcmp(on, "rect") ? 0 : 1;
+    const int engine = !strcmp(on, "engine");
+    const char *funnels = getenv("SPARTAN_DRAW_FUNNELS");
+    if (funnels && (!strcmp(funnels, "1") || !strcmp(funnels, "skipmesh"))) {
+        printf("Native mesh: off (SPARTAN_DRAW_FUNNELS hooks the same functions)\n");
+        return;
+    }
+    static const struct {
+        int funnel;
+        unsigned stack_args;
+        const char *name;
+        uintptr_t begin, end;
+    } wraps[] = {
+        {SPARTAN_FUNNEL_MESH, SPARTAN_MESH_STACK_ARGS, "mesh", (uintptr_t)spartanport_mesh_begin,
+         (uintptr_t)spartanport_mesh_end},
+        {SPARTAN_FUNNEL_AUTO_RECT, 0, "rectangle", (uintptr_t)spartanport_rect_begin,
+         (uintptr_t)spartanport_rect_end},
+    };
+    unsigned char *stubs = allocate(page_size);
+    uint64_t sites[2];
+    const unsigned last = engine ? 1 : 2;
+    for (unsigned i = first; i < last; ++i) {
+        const unsigned length = spartanport_draw_funnel_lengths[wraps[i].funnel];
+        sites[i] = spartanport_signature_find(image, size, &spartanport_draw_funnel_sites[wraps[i].funnel]);
+        if (sites[i] == UINT64_MAX || !mapped(segments, count, sites[i], length)) {
+            printf("Native mesh: unavailable (%s function not found)\n", wraps[i].name);
+            return;
+        }
+        spartanport_funnel_wrapper(stubs + i * 512, stubs + i * 512 + 256, image + sites[i], length,
+                                   (uintptr_t)(image + sites[i] + length),
+                                   engine ? (uintptr_t)spartanport_nmesh_begin : wraps[i].begin,
+                                   engine ? (uintptr_t)spartanport_nmesh_end : wraps[i].end,
+                                   wraps[i].stack_args);
+    }
+    /* SPARTAN_ENGINE_DRAW_CHECK=1 (stage 2 of the phase 4 and 5b spec, check mode): the Gnm
+     * drawIndex also writes a NOP with the engine's state, which stage A compares with its registers. */
+    const char *check = getenv("SPARTAN_ENGINE_DRAW_CHECK");
+    /* Diagnostic: SPARTAN_ENGINE_STATE_SKIP leaves state hooks out (bits 0-30 the writers below, 32 user
+     * data, 33 textures, 34 clip, 35 the full-screen writers' NOPs). */
+    const char *skip_text = getenv("SPARTAN_ENGINE_STATE_SKIP");
+    const unsigned long long state_skip = skip_text ? strtoull(skip_text, NULL, 0) : 0;
+    const unsigned check_length = SPARTAN_GNM_DRAW_INDEX_LENGTH;
+    uint64_t check_at = UINT64_MAX, offset_at = UINT64_MAX, ring_at = UINT64_MAX, ud_at = UINT64_MAX, tex_at = UINT64_MAX, texdef_at = UINT64_MAX;
+    uint64_t occ_at = UINT64_MAX, mat_at = UINT64_MAX, inst_at = UINT64_MAX, clip_at = UINT64_MAX, inputs_at = UINT64_MAX, slot_at = UINT64_MAX, query_at = UINT64_MAX, pred_at = UINT64_MAX, rect_at = UINT64_MAX, auto_at = UINT64_MAX, fs_at[2] = {UINT64_MAX, UINT64_MAX}, wr_at[7] = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    unsigned char *stubs2 = NULL, *stubs3 = NULL, *stubs4 = NULL;
+    if (engine && check && (!strcmp(check, "1") || !strcmp(check, "apply") || !strcmp(check, "audit"))) {
+        check_at = spartanport_signature_find(image, size, &spartanport_gnm_draw_index_site);
+        if (check_at == UINT64_MAX || !mapped(segments, count, check_at, check_length)) {
+            printf("Engine draw check: unavailable (Gnm drawIndex not found)\n");
+            check_at = UINT64_MAX;
+        } else {
+            spartanport_funnel_wrapper(stubs + 2 * 512, stubs + 2 * 512 + 256, image + check_at, check_length,
+                                       (uintptr_t)(image + check_at + check_length),
+                                       (uintptr_t)spartanport_edraw_begin, (uintptr_t)spartanport_nmesh_end, 0);
+            offset_at = spartanport_signature_find(image, size, &spartanport_gnm_index_offset_site);
+            if (offset_at == UINT64_MAX || !mapped(segments, count, offset_at, SPARTAN_GNM_INDEX_OFFSET_LENGTH)) {
+                printf("Engine draw check: index offset writer not found, field 40 stays 0\n");
+                offset_at = UINT64_MAX;
+            } else {
+                spartanport_funnel_wrapper(stubs + 3 * 512, stubs + 3 * 512 + 256, image + offset_at,
+                                           SPARTAN_GNM_INDEX_OFFSET_LENGTH,
+                                           (uintptr_t)(image + offset_at + SPARTAN_GNM_INDEX_OFFSET_LENGTH),
+                                           (uintptr_t)spartanport_eoffset_begin, (uintptr_t)spartanport_nmesh_end, 0);
+            }
+            ring_at = spartanport_signature_find(image, size, &spartanport_gnm_ring_site);
+            if (ring_at == UINT64_MAX || !mapped(segments, count, ring_at, SPARTAN_GNM_RING_LENGTH)) {
+                printf("Engine draw check: constant ring site not found, its user data slot is not compared\n");
+                ring_at = UINT64_MAX;
+            } else {
+                spartanport_ering_build_stub(stubs + 4 * 512, image + ring_at, (uintptr_t)spartanport_ering_store,
+                                             (uintptr_t)(image + ring_at + SPARTAN_GNM_RING_LENGTH));
+            }
+            ud_at = spartanport_signature_find(image, size, &spartanport_gnm_user_data_site);
+            if (ud_at == UINT64_MAX || !mapped(segments, count, ud_at, SPARTAN_GNM_USER_DATA_LENGTH)) {
+                printf("Engine draw check: inline user data writer not found, its slots are not compared\n");
+                ud_at = UINT64_MAX;
+            } else {
+                const char *ud_state = getenv("SPARTAN_ENGINE_DRAW_STATE");
+                if (ud_state && !strcmp(ud_state, "1") && !(state_skip >> 32 & 1))
+                    spartanport_skip_wrapper(stubs + 5 * 512, stubs + 5 * 512 + 256, image + ud_at,
+                                             SPARTAN_GNM_USER_DATA_LENGTH,
+                                             (uintptr_t)(image + ud_at + SPARTAN_GNM_USER_DATA_LENGTH),
+                                             (uintptr_t)spartanport_estate_user_data);
+                else
+                    spartanport_funnel_wrapper(stubs + 5 * 512, stubs + 5 * 512 + 256, image + ud_at,
+                                               SPARTAN_GNM_USER_DATA_LENGTH,
+                                               (uintptr_t)(image + ud_at + SPARTAN_GNM_USER_DATA_LENGTH),
+                                               (uintptr_t)spartanport_eud_begin, (uintptr_t)spartanport_eud_end, 0);
+            }
+            spartanport_edraw_image = (uintptr_t)image;
+            tex_at = spartanport_signature_find(image, size, &spartanport_gnm_texture_site);
+            texdef_at = spartanport_signature_find(image, size, &spartanport_gnm_texture_defaults_site);
+            if (tex_at == UINT64_MAX || texdef_at == UINT64_MAX ||
+                !mapped(segments, count, tex_at, SPARTAN_GNM_TEXTURE_LENGTH) ||
+                !mapped(segments, count, texdef_at, SPARTAN_GNM_TEXTURE_LENGTH)) {
+                printf("Engine draw check: texture binders not found, their slots are not compared\n");
+                tex_at = texdef_at = UINT64_MAX;
+            } else {
+                const char *tex_state = getenv("SPARTAN_ENGINE_DRAW_STATE");
+                if (tex_state && (!strcmp(tex_state, "1") || !strcmp(tex_state, "check")) && !(state_skip >> 33 & 1)) {
+                    /* the binder's validity check: its first call (e8 at +26) */
+                    spartanport_estate_texture_valid = (SpartanTargetCheck)spartanport_call_target(image + tex_at + 26);
+                    spartanport_skip_wrapper(stubs + 6 * 512, stubs + 6 * 512 + 256, image + tex_at,
+                                             SPARTAN_GNM_TEXTURE_LENGTH,
+                                             (uintptr_t)(image + tex_at + SPARTAN_GNM_TEXTURE_LENGTH),
+                                             (uintptr_t)spartanport_estate_texture);
+                } else
+                    spartanport_funnel_wrapper(stubs + 6 * 512, stubs + 6 * 512 + 256, image + tex_at,
+                                               SPARTAN_GNM_TEXTURE_LENGTH,
+                                               (uintptr_t)(image + tex_at + SPARTAN_GNM_TEXTURE_LENGTH),
+                                               (uintptr_t)spartanport_etex_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                spartanport_funnel_wrapper(stubs + 7 * 512, stubs + 7 * 512 + 256, image + texdef_at,
+                                           SPARTAN_GNM_TEXTURE_LENGTH,
+                                           (uintptr_t)(image + texdef_at + SPARTAN_GNM_TEXTURE_LENGTH),
+                                           (uintptr_t)spartanport_etexdef_begin, (uintptr_t)spartanport_nmesh_end, 0);
+            }
+            occ_at = spartanport_signature_find(image, size, &spartanport_gnm_occlusion_site);
+            mat_at = spartanport_signature_find(image, size, &spartanport_gnm_material_state_site);
+            if (occ_at == UINT64_MAX || mat_at == UINT64_MAX ||
+                !mapped(segments, count, occ_at, SPARTAN_GNM_OCCLUSION_LENGTH) ||
+                !mapped(segments, count, mat_at, SPARTAN_GNM_MATERIAL_STATE_LENGTH)) {
+                printf("Engine draw check: occlusion or material state writer not found, fields 41-45 are not compared\n");
+                occ_at = mat_at = UINT64_MAX;
+            } else {
+                stubs2 = allocate(page_size);
+                spartanport_funnel_wrapper(stubs2, stubs2 + 256, image + occ_at, SPARTAN_GNM_OCCLUSION_LENGTH,
+                                           (uintptr_t)(image + occ_at + SPARTAN_GNM_OCCLUSION_LENGTH),
+                                           (uintptr_t)spartanport_eocc_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                spartanport_funnel_wrapper(stubs2 + 512, stubs2 + 512 + 256, image + mat_at,
+                                           SPARTAN_GNM_MATERIAL_STATE_LENGTH,
+                                           (uintptr_t)(image + mat_at + SPARTAN_GNM_MATERIAL_STATE_LENGTH),
+                                           (uintptr_t)spartanport_emat_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                inst_at = spartanport_signature_find(image, size, &spartanport_gnm_instances_site);
+                if (inst_at == UINT64_MAX || !mapped(segments, count, inst_at, SPARTAN_GNM_INSTANCES_LENGTH)) {
+                    printf("Engine draw check: instance count writer not found, field 49 is not compared\n");
+                    inst_at = UINT64_MAX;
+                } else {
+                    spartanport_funnel_wrapper(stubs2 + 2 * 512, stubs2 + 2 * 512 + 256, image + inst_at,
+                                               SPARTAN_GNM_INSTANCES_LENGTH,
+                                               (uintptr_t)(image + inst_at + SPARTAN_GNM_INSTANCES_LENGTH),
+                                               (uintptr_t)spartanport_einst_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                }
+                clip_at = spartanport_signature_find(image, size, &spartanport_gnm_clip_site);
+                inputs_at = spartanport_signature_find(image, size, &spartanport_gnm_ps_inputs_site);
+                if (clip_at == UINT64_MAX || inputs_at == UINT64_MAX ||
+                    !mapped(segments, count, clip_at, SPARTAN_GNM_CLIP_LENGTH) ||
+                    !mapped(segments, count, inputs_at, SPARTAN_GNM_PS_INPUTS_LENGTH)) {
+                    printf("Engine draw check: clip or pixel input writer not found, fields 50-83 are not compared\n");
+                    clip_at = inputs_at = UINT64_MAX;
+                } else {
+                    const char *clip_state = getenv("SPARTAN_ENGINE_DRAW_STATE");
+                    if (clip_state && (!strcmp(clip_state, "1") || !strcmp(clip_state, "check")) && !(state_skip >> 34 & 1))
+                        spartanport_skip_wrapper(stubs2 + 3 * 512, stubs2 + 3 * 512 + 256, image + clip_at,
+                                                 SPARTAN_GNM_CLIP_LENGTH,
+                                                 (uintptr_t)(image + clip_at + SPARTAN_GNM_CLIP_LENGTH),
+                                                 (uintptr_t)spartanport_estate_clip);
+                    else
+                        spartanport_funnel_wrapper(stubs2 + 3 * 512, stubs2 + 3 * 512 + 256, image + clip_at,
+                                                   SPARTAN_GNM_CLIP_LENGTH,
+                                                   (uintptr_t)(image + clip_at + SPARTAN_GNM_CLIP_LENGTH),
+                                                   (uintptr_t)spartanport_eclip_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                    spartanport_funnel_wrapper(stubs2 + 4 * 512, stubs2 + 4 * 512 + 256, image + inputs_at,
+                                               SPARTAN_GNM_PS_INPUTS_LENGTH,
+                                               (uintptr_t)(image + inputs_at + SPARTAN_GNM_PS_INPUTS_LENGTH),
+                                               (uintptr_t)spartanport_einputs_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                }
+                /* Apply and audit modes: the record NOP reserved before the flush (range skip). */
+                if (strcmp(check, "1")) {
+                    slot_at = spartanport_signature_find(image, size, &spartanport_gnm_indexed_draw_site);
+                    if (slot_at == UINT64_MAX || !mapped(segments, count, slot_at, SPARTAN_GNM_INDEXED_DRAW_LENGTH)) {
+                        printf("Engine draw apply: indexed draw not found, records stay right before their draw\n");
+                        slot_at = UINT64_MAX;
+                    } else {
+                        spartanport_funnel_wrapper(stubs2 + 5 * 512, stubs2 + 5 * 512 + 256, image + slot_at,
+                                                   SPARTAN_GNM_INDEXED_DRAW_LENGTH,
+                                                   (uintptr_t)(image + slot_at + SPARTAN_GNM_INDEXED_DRAW_LENGTH),
+                                                   (uintptr_t)spartanport_eslot_begin, (uintptr_t)spartanport_eslot_end, 0);
+                        /* Stage 3: the rectangle funnel reserves too, its drawIndexAuto fills. */
+                        rect_at = spartanport_signature_find(image, size,
+                                                             &spartanport_draw_funnel_sites[SPARTAN_FUNNEL_AUTO_RECT]);
+                        auto_at = spartanport_signature_find(image, size, &spartanport_gnm_draw_auto_site);
+                        if (rect_at == UINT64_MAX || auto_at == UINT64_MAX ||
+                            !mapped(segments, count, rect_at, spartanport_draw_funnel_lengths[SPARTAN_FUNNEL_AUTO_RECT]) ||
+                            !mapped(segments, count, auto_at, SPARTAN_GNM_DRAW_AUTO_LENGTH)) {
+                            printf("Engine draw apply: rectangle funnel or drawIndexAuto not found, rectangles decoded\n");
+                            rect_at = auto_at = UINT64_MAX;
+                        } else {
+                            spartanport_funnel_wrapper(stubs + 1 * 512, stubs + 1 * 512 + 256, image + rect_at,
+                                                       spartanport_draw_funnel_lengths[SPARTAN_FUNNEL_AUTO_RECT],
+                                                       (uintptr_t)(image + rect_at +
+                                                                   spartanport_draw_funnel_lengths[SPARTAN_FUNNEL_AUTO_RECT]),
+                                                       (uintptr_t)spartanport_eslot_auto_begin,
+                                                       (uintptr_t)spartanport_eslot_end, 0);
+                            stubs3 = allocate(page_size);
+                            spartanport_funnel_wrapper(stubs3, stubs3 + 256, image + auto_at, SPARTAN_GNM_DRAW_AUTO_LENGTH,
+                                                       (uintptr_t)(image + auto_at + SPARTAN_GNM_DRAW_AUTO_LENGTH),
+                                                       (uintptr_t)spartanport_eauto_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                            /* Full-screen and depth rectangles: same reservation; the full-screen record takes
+                             * its writers' arguments, the depth record the pairs its entry computes. */
+                            static const int more[2] = {SPARTAN_FUNNEL_FULLSCREEN, SPARTAN_FUNNEL_DEPTH_RECT};
+                            const char *funnels3 = getenv("SPARTAN_ENGINE_DRAW_FUNNELS3");
+                            for (unsigned f = 0; funnels3 && !strcmp(funnels3, "1") && f < 2; ++f) {
+                                const unsigned len = spartanport_draw_funnel_lengths[more[f]];
+                                fs_at[f] = spartanport_signature_find(image, size, &spartanport_draw_funnel_sites[more[f]]);
+                                if (fs_at[f] == UINT64_MAX || !mapped(segments, count, fs_at[f], len)) {
+                                    printf("Engine draw apply: stage 3 funnel %d not found, decoded\n", more[f]);
+                                    fs_at[f] = UINT64_MAX;
+                                    continue;
+                                }
+                                spartanport_funnel_wrapper(stubs3 + (1 + f) * 512, stubs3 + (1 + f) * 512 + 256,
+                                                           image + fs_at[f], len, (uintptr_t)(image + fs_at[f] + len),
+                                                           f ? (uintptr_t)spartanport_edepth_begin
+                                                             : (uintptr_t)spartanport_efs_begin,
+                                                           f ? (uintptr_t)spartanport_edepth_end
+                                                             : (uintptr_t)spartanport_efs_end, 0);
+                            }
+                            /* The full-screen funnel's Gnm writers note their arguments for its record. */
+                            if (fs_at[0] != UINT64_MAX) {
+                                const SpartanSignature *wsig[7] = {
+                                    &spartanport_gnm_set_ps_site, &spartanport_gnm_set_vs_site,
+                                    &spartanport_gnm_target_mask_site, &spartanport_gnm_blend_site,
+                                    &spartanport_gnm_render_control_site, &spartanport_gnm_depth_control_site,
+                                    &spartanport_gnm_buffer_vsharp_site};
+                                const uintptr_t wbegin[7] = {
+                                    (uintptr_t)spartanport_efs_ps_begin, (uintptr_t)spartanport_efs_vs_begin,
+                                    (uintptr_t)spartanport_efs_mask_begin, (uintptr_t)spartanport_efs_blend_begin,
+                                    (uintptr_t)spartanport_efs_render_begin, (uintptr_t)spartanport_efs_depth_begin,
+                                    (uintptr_t)spartanport_efs_vsharp_begin};
+                                const unsigned wlen[7] = {6, 6, 6, 6, 6, 6, SPARTAN_GNM_BUFFER_VSHARP_LENGTH};
+                                int all = 1;
+                                for (unsigned w = 0; w < 7; ++w) {
+                                    wr_at[w] = spartanport_signature_find(image, size, wsig[w]);
+                                    all &= wr_at[w] != UINT64_MAX &&
+                                           mapped(segments, count, wr_at[w], wlen[w]);
+                                }
+                                if (!all) {
+                                    printf("Engine draw apply: full-screen writers not found, full-screen draws decoded\n");
+                                    for (unsigned w = 0; w < 7; ++w) wr_at[w] = UINT64_MAX;
+                                    fs_at[0] = UINT64_MAX;
+                                } else {
+                                    stubs4 = allocate(page_size);
+                                    /* With the state NOPs the mask, blend, render and depth control
+                                     * writers write their register as a NOP outside the funnel too. */
+                                    const char *wstate = getenv("SPARTAN_ENGINE_DRAW_STATE");
+                                    const int wnop = wstate && (!strcmp(wstate, "1") || !strcmp(wstate, "check")) && !(state_skip >> 35 & 1);
+                                    const uintptr_t wskip[7] = {0, 0, (uintptr_t)spartanport_estate_target_mask,
+                                                                (uintptr_t)spartanport_estate_blend_control,
+                                                                (uintptr_t)spartanport_estate_render_control,
+                                                                (uintptr_t)spartanport_estate_depth_control, 0};
+                                    for (unsigned w = 0; w < 7; ++w) {
+                                        if (wnop && wskip[w]) {
+                                            spartanport_skip_wrapper(stubs4 + w * 512, stubs4 + w * 512 + 256,
+                                                                     image + wr_at[w], wlen[w],
+                                                                     (uintptr_t)(image + wr_at[w] + wlen[w]), wskip[w]);
+                                            continue;
+                                        }
+                                        spartanport_funnel_wrapper(stubs4 + w * 512, stubs4 + w * 512 + 256,
+                                                                   image + wr_at[w], wlen[w],
+                                                                   (uintptr_t)(image + wr_at[w] + wlen[w]),
+                                                                   wbegin[w], (uintptr_t)spartanport_nmesh_end, 0);
+                                    }
+                                    protect(stubs4, page_size, 5);
+                                }
+                            }
+                            protect(stubs3, page_size, 5);
+                        }
+                        query_at = spartanport_signature_find(image, size, &spartanport_gnm_query_begin_site);
+                        pred_at = spartanport_signature_find(image, size, &spartanport_gnm_predication_begin_site);
+                        if (query_at == UINT64_MAX || pred_at == UINT64_MAX ||
+                            !mapped(segments, count, query_at, SPARTAN_GNM_OCCLUSION_BEGIN_LENGTH) ||
+                            !mapped(segments, count, pred_at, SPARTAN_GNM_OCCLUSION_BEGIN_LENGTH)) {
+                            printf("Engine draw apply: occlusion begins not found, jumps start at the flush\n");
+                            query_at = pred_at = UINT64_MAX;
+                        } else {
+                            spartanport_funnel_wrapper(stubs2 + 6 * 512, stubs2 + 6 * 512 + 256, image + query_at,
+                                                       SPARTAN_GNM_OCCLUSION_BEGIN_LENGTH,
+                                                       (uintptr_t)(image + query_at + SPARTAN_GNM_OCCLUSION_BEGIN_LENGTH),
+                                                       (uintptr_t)spartanport_eslot_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                            spartanport_funnel_wrapper(stubs2 + 7 * 512, stubs2 + 7 * 512 + 256, image + pred_at,
+                                                       SPARTAN_GNM_OCCLUSION_BEGIN_LENGTH,
+                                                       (uintptr_t)(image + pred_at + SPARTAN_GNM_OCCLUSION_BEGIN_LENGTH),
+                                                       (uintptr_t)spartanport_eslot_begin, (uintptr_t)spartanport_nmesh_end, 0);
+                        }
+                    }
+                }
+                protect(stubs2, page_size, 5);
+            }
+        }
+    }
+    protect(stubs, page_size, 5);
+    for (unsigned i = first; i < last; ++i) {
+        if (!install_jump(sites[i], spartanport_draw_funnel_lengths[wraps[i].funnel], stubs + i * 512)) {
+            printf("Native mesh: %s hook outside relative-jump range\n", wraps[i].name);
+            continue;
+        }
+        printf("Native mesh: %s draws marked at 0x%llx while toggle bit 31 is set\n", wraps[i].name,
+               (unsigned long long)sites[i]);
+    }
+    if (tex_at != UINT64_MAX && (!install_jump(tex_at, SPARTAN_GNM_TEXTURE_LENGTH, stubs + 6 * 512) ||
+                                 !install_jump(texdef_at, SPARTAN_GNM_TEXTURE_LENGTH, stubs + 7 * 512))) {
+        printf("Engine draw check: texture hooks outside relative-jump range\n");
+    }
+    if (occ_at != UINT64_MAX && (!install_jump(occ_at, SPARTAN_GNM_OCCLUSION_LENGTH, stubs2) ||
+                                 !install_jump(mat_at, SPARTAN_GNM_MATERIAL_STATE_LENGTH, stubs2 + 512))) {
+        printf("Engine draw check: occlusion or material state hook outside relative-jump range\n");
+    }
+    if (inst_at != UINT64_MAX && !install_jump(inst_at, SPARTAN_GNM_INSTANCES_LENGTH, stubs2 + 2 * 512)) {
+        printf("Engine draw check: instance count hook outside relative-jump range\n");
+    }
+    if (clip_at != UINT64_MAX && (!install_jump(clip_at, SPARTAN_GNM_CLIP_LENGTH, stubs2 + 3 * 512) ||
+                                  !install_jump(inputs_at, SPARTAN_GNM_PS_INPUTS_LENGTH, stubs2 + 4 * 512))) {
+        printf("Engine draw check: clip or pixel input hook outside relative-jump range\n");
+    }
+    if (slot_at != UINT64_MAX && !install_jump(slot_at, SPARTAN_GNM_INDEXED_DRAW_LENGTH, stubs2 + 5 * 512)) {
+        printf("Engine draw apply: indexed draw hook outside relative-jump range\n");
+    }
+    if (rect_at != UINT64_MAX && (!install_jump(auto_at, SPARTAN_GNM_DRAW_AUTO_LENGTH, stubs3) ||
+                                  !install_jump(rect_at, spartanport_draw_funnel_lengths[SPARTAN_FUNNEL_AUTO_RECT],
+                                                stubs + 1 * 512))) {
+        printf("Engine draw apply: rectangle hooks outside relative-jump range\n");
+    }
+    for (unsigned f = 0; f < 2; ++f) {
+        static const int more[2] = {SPARTAN_FUNNEL_FULLSCREEN, SPARTAN_FUNNEL_DEPTH_RECT};
+        if (fs_at[f] != UINT64_MAX &&
+            !install_jump(fs_at[f], spartanport_draw_funnel_lengths[more[f]], stubs3 + (1 + f) * 512)) {
+            printf("Engine draw apply: stage 3 funnel %d outside relative-jump range\n", more[f]);
+        }
+    }
+    /* Stage 4: the register writers outside the funnels write state NOPs (SPARTAN_ENGINE_DRAW_STATE=1,
+     * or "check" to keep their packets after the NOP for stage A to compare). */
+    const char *state = getenv("SPARTAN_ENGINE_DRAW_STATE");
+    if (slot_at != UINT64_MAX && state && (!strcmp(state, "1") || !strcmp(state, "check"))) {
+        uint64_t st_at[SPARTAN_ESTATE_WRITERS];
+        int all = 1;
+        for (unsigned w = 0; w < SPARTAN_ESTATE_WRITERS; ++w) {
+            st_at[w] = spartanport_signature_find(image, size, &spartanport_estate_sites[w]);
+            all &= st_at[w] != UINT64_MAX && mapped(segments, count, st_at[w], w == SPARTAN_ESTATE_BLEND ? 5 : SPARTAN_ESTATE_LENGTH);
+        }
+        unsigned char *stubs5 = all ? allocate(2 * page_size) : NULL;
+        if (!stubs5) {
+            printf("Engine draw state: writers not found, their packets stay\n");
+        } else {
+            spartanport_estate_mode = strcmp(state, "check") ? 1 : 2;
+            const char *sync = getenv("SPARTAN_ENGINE_SYNC");
+            spartanport_esync_mode = !sync ? 0 : !strcmp(sync, "1") ? 1 : !strcmp(sync, "check") ? 2 : 0;
+            spartanport_estate_color_valid =
+                (SpartanTargetCheck)spartanport_call_target(image + st_at[SPARTAN_ESTATE_COLOR] + 32);
+            spartanport_estate_depth_valid[0] =
+                (SpartanTargetCheck)spartanport_call_target(image + st_at[SPARTAN_ESTATE_DEPTH] + 26);
+            spartanport_estate_depth_valid[1] =
+                (SpartanTargetCheck)spartanport_call_target(image + st_at[SPARTAN_ESTATE_DEPTH] + 43);
+            for (unsigned w = 0; w < SPARTAN_ESTATE_WRITERS; ++w) {
+                const unsigned len = w == SPARTAN_ESTATE_BLEND ? 5 : SPARTAN_ESTATE_LENGTH;
+                spartanport_skip_wrapper(stubs5 + w * 256, stubs5 + w * 256 + 192, image + st_at[w], len,
+                                         (uintptr_t)(image + st_at[w] + len), spartanport_estate_hooks[w]);
+            }
+            protect(stubs5, 2 * page_size, 5);
+            unsigned installed = 0;
+            for (unsigned w = 0; w < SPARTAN_ESTATE_WRITERS; ++w) {
+                if (state_skip >> w & 1) continue;
+                installed += install_jump(st_at[w], w == SPARTAN_ESTATE_BLEND ? 5 : SPARTAN_ESTATE_LENGTH,
+                                          stubs5 + w * 256) != 0;
+            }
+            printf("Engine draw state: %u of %u writers write state NOPs (%s)\n", installed, SPARTAN_ESTATE_WRITERS,
+                   spartanport_estate_mode == 1 ? "replace" : "check");
+            if (spartanport_esync_mode)
+                printf("Engine sync: end of pipe and end of shader as sync NOPs, acquire dropped (%s)\n", spartanport_esync_mode == 1 ? "replace" : "check");
+        }
+    }
+    for (unsigned w = 0; w < 7; ++w) {
+        if (wr_at[w] != UINT64_MAX &&
+            !install_jump(wr_at[w], w < 6 ? SPARTAN_GNM_WRITER_LENGTH : SPARTAN_GNM_BUFFER_VSHARP_LENGTH,
+                          stubs4 + w * 512)) {
+            printf("Engine draw apply: full-screen writer %u outside relative-jump range\n", w);
+        }
+    }
+    if (query_at != UINT64_MAX && (!install_jump(query_at, SPARTAN_GNM_OCCLUSION_BEGIN_LENGTH, stubs2 + 6 * 512) ||
+                                   !install_jump(pred_at, SPARTAN_GNM_OCCLUSION_BEGIN_LENGTH, stubs2 + 7 * 512))) {
+        printf("Engine draw apply: occlusion begin hooks outside relative-jump range\n");
+    }
+    if (ud_at != UINT64_MAX && !install_jump(ud_at, SPARTAN_GNM_USER_DATA_LENGTH, stubs + 5 * 512)) {
+        printf("Engine draw check: inline user data hook outside relative-jump range\n");
+    }
+    if (ring_at != UINT64_MAX && !install_jump(ring_at, SPARTAN_GNM_RING_LENGTH, stubs + 4 * 512)) {
+        printf("Engine draw check: constant ring hook outside relative-jump range\n");
+    }
+    if (offset_at != UINT64_MAX && !install_jump(offset_at, SPARTAN_GNM_INDEX_OFFSET_LENGTH, stubs + 3 * 512)) {
+        printf("Engine draw check: index offset hook outside relative-jump range\n");
+    }
+    if (check_at != UINT64_MAX) {
+        if (install_jump(check_at, check_length, stubs + 2 * 512)) {
+            printf("Engine draw check: indexed draws at 0x%llx carry the engine state\n", (unsigned long long)check_at);
+        } else {
+            printf("Engine draw check: hook outside relative-jump range\n");
+        }
+    }
+}
+
+/* Frame arena mirror (src/arena_hook.h, SPARTAN_ARENA_MIRROR=1, experimental): the pass submit
+ * hands the arenas the pass wrote to the GPU side (spartanportgpu_arena_capture) before it sends the
+ * pass's command buffers. */
+extern void spartanport_arena_globals(uintptr_t table);
+extern void spartanportgpu_arena_capture(void);
+extern void spartanportgpu_arena_pass_end(void);
+static __attribute__((noinline, sysv_abi, unused)) uint64_t spartanport_pass_begin(void) {
+    spartanportgpu_arena_capture();
+    return 0;
+}
+static __attribute__((noinline, sysv_abi, unused)) void spartanport_pass_end(uintptr_t unused, uint64_t key) {
+    (void)unused;
+    (void)key;
+    spartanportgpu_arena_pass_end(); /* later submissions are not this pass's */
+}
+static void install_arena_mirror(Segment *segments, uint64_t count, uint64_t size) {
+    const char *on = getenv("SPARTAN_ARENA_MIRROR");
+    if (!on || strcmp(on, "1")) return;
+    const uint64_t submit = spartanport_signature_find(image, size, &spartanport_pass_submit_site);
+    const uint64_t flip = spartanport_signature_find(image, size, &spartanport_arena_flip_site);
+    if (submit == UINT64_MAX || flip == UINT64_MAX || !mapped(segments, count, submit, SPARTAN_PASS_SUBMIT_LENGTH) ||
+        !mapped(segments, count, flip, 0x26)) {
+        printf("Arena mirror: unavailable (pass submit or arena flip not found)\n");
+        return;
+    }
+    const uint64_t table = spartanport_arena_table(image, flip);
+    if (!mapped(segments, count, table, 24)) {
+        printf("Arena mirror: unavailable (arena table outside the image)\n");
+        return;
+    }
+    unsigned char *stub = allocate(page_size);
+    spartanport_funnel_wrapper(stub, stub + 256, image + submit, SPARTAN_PASS_SUBMIT_LENGTH,
+                               (uintptr_t)(image + submit + SPARTAN_PASS_SUBMIT_LENGTH),
+                               (uintptr_t)spartanport_pass_begin, (uintptr_t)spartanport_pass_end, 0);
+    protect(stub, page_size, 5);
+    if (!install_jump(submit, SPARTAN_PASS_SUBMIT_LENGTH, stub)) {
+        printf("Arena mirror: pass submit hook outside relative-jump range\n");
+        return;
+    }
+    spartanport_arena_globals((uintptr_t)(image + table));
+    printf("Arena mirror: pass submit at 0x%llx, arena table at 0x%llx\n", (unsigned long long)submit,
+           (unsigned long long)table);
+}
+
 static void install_graphics(Segment *segments, uint64_t count, uint64_t size) {
     const uint64_t blur_at = spartanport_signature_find(image, size, &spartanport_motion_blur_site);
     const uint64_t bloom_at = spartanport_signature_find(image, size, &spartanport_bloom_site);
@@ -1028,6 +1670,16 @@ static void menu_quit(void) {
 static void ABI menu_setting(void *self, uint16_t function, uint64_t *result, void *args) {
     (void)self;
     (void)args;
+    /* New Game+'s question (launcher-rust runner/new_game_menu.rs): 0xf56 asks whether it can be
+     * done, 0xf57 + kind starts one, 0xf5a answers the language of the game's texts. */
+    if (function == 0xf5a) {
+        *result = (uint64_t)spartanport_new_game_language();
+        return;
+    }
+    if (function >= 0xf56 && function < 0xf57 + SPARTAN_NEW_GAME_KINDS) {
+        *result = (uint64_t)spartanport_new_game_choose(function - 0xf57);
+        return;
+    }
     *result = function >= 0xffd ? (uint64_t)spartanportgpu_enemy_health_bar(function == 0xffd)
                               : spartanportgpu_native_setting(function);
     if (function == 0xfcb && *result) runtime_restart();
@@ -1195,8 +1847,29 @@ static int describe_displays(void) {
     return 0;
 }
 
+/* The native renderer box also takes the engine paths of stages 4 to 7 (draws, state, sync and
+ * present outside the PM4 decoder); a switch set by hand, "0" included, wins. */
+static void native_renderer_defaults(void) {
+    const char *native = getenv("SPARTAN_NATIVE_RENDERER");
+    if (!native || strcmp(native, "1")) return;
+    static const char *const defaults[][2] = {
+        {"SPARTAN_ENGINE_DRAW_CHECK", "apply"}, {"SPARTAN_ENGINE_DRAW_FUNNELS3", "1"},
+        {"SPARTAN_ENGINE_DRAW_STATE", "1"},     {"SPARTAN_ENGINE_SYNC", "1"},
+        {"SPARTAN_NATIVE_PRESENT", "1"},
+    };
+    for (unsigned i = 0; i < sizeof defaults / sizeof defaults[0]; ++i) {
+        if (getenv(defaults[i][0])) continue;
+#ifdef _WIN32
+        _putenv_s(defaults[i][0], defaults[i][1]);
+#else
+        setenv(defaults[i][0], defaults[i][1], 0);
+#endif
+    }
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    native_renderer_defaults();
 #ifndef _WIN32
     /* Keep host heap objects handed to the guest (thread handles, TLS) in the
        non-PIE brk heap, i.e. below 1 TiB: the guest packs pointers into 40 bits. */
@@ -1502,18 +2175,26 @@ int main(int argc, char **argv) {
         _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
     }
     if (patch_file) apply_patches(patch_file, segments, ns, relocs, nr);
+    /* Before the infinite health cheat writes its jump into this code. */
+    const uint64_t hit_frame = gpu_enabled ? spartanport_signature_find(image, size, &spartanport_hit_frame_site) : UINT64_MAX;
     if (gpu_enabled) install_orb_multiplier(segments, ns, size);
     if (gpu_enabled) install_cheats(segments, ns, size);
     if (gpu_enabled) find_engine_fps(segments, ns, size);
     if (gpu_enabled) find_power_up_menu(segments, ns, size);
-    if (gpu_enabled) install_actor_watch(segments, ns, size);
+    if (gpu_enabled) install_actor_watch(segments, ns, size, hit_frame);
     if (gpu_enabled) install_player_hook(segments, ns, size);
     if (gpu_enabled) install_wall_seam_fix(segments, ns, size);
+    if (gpu_enabled) install_draw_block_fix(segments, ns, size);
+    if (gpu_enabled) install_cloth_steps(segments, ns, size);
+    if (gpu_enabled && install_scenery_hook(segments, ns, size)) install_new_game(segments, ns, size);
     if (gpu_enabled) install_stat_multipliers(segments, ns, size);
     if (gpu_enabled) install_fov_hook(segments, ns, size);
     if (gpu_enabled) install_hud_hook(segments, ns, size, spartanport_hud_mark_parse(hud_mark));
     if (gpu_enabled) install_camera_hook(segments, ns, size);
     if (gpu_enabled) install_graphics(segments, ns, size);
+    if (gpu_enabled) install_draw_funnels(segments, ns, size);
+    if (gpu_enabled) install_native_mesh(segments, ns, size);
+    if (gpu_enabled) install_arena_mirror(segments, ns, size);
     if (gpu_enabled) install_auto_qte_hooks(segments, ns, size, install_qte_hooks(segments, ns, size));
     if (gpu_enabled) install_switch_hooks(segments, ns, size);
     if (gpu_enabled && pause_menu && app0) install_menu_exit(segments, ns, size, pause_menu);

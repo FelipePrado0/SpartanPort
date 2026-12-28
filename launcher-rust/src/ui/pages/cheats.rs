@@ -7,9 +7,10 @@ use serde_json::Value;
 use crate::core::i18n::tr;
 use crate::ui::app::{Message, State};
 use crate::ui::follow::{follow, Cause};
-use crate::ui::pages::controls::{ini_number, FREE_CAMERA_HINT};
+use crate::ui::pages::controls::{
+    ini_number, FREE_CAMERA_HINT, SHOULDER_CAMERA_HINT, TARGET_LOCK_HINT,
+};
 use crate::ui::theme;
-use crate::ui::widgets::checkbox::checkbox_tagged;
 use crate::ui::widgets::row::actions;
 use crate::ui::widgets::{checkbox, row, section};
 
@@ -138,13 +139,26 @@ pub fn view(state: &State) -> Element<'_, Message> {
         ));
     }
     body = body.push(section(state.rtl, &tr(lang, "Camera")));
-    body = body.push(checkbox_tagged(
+    body = body.push(checkbox(
         state.rtl,
         "free_camera",
         &tr(lang, "Free camera"),
-        &tr(lang, "Experimental"),
         state.store.flag("free_camera"),
         Some(&tr(lang, FREE_CAMERA_HINT)),
+    ));
+    body = body.push(checkbox(
+        state.rtl,
+        "shoulder_camera",
+        &tr(lang, "Over The Shoulder camera"),
+        state.store.flag("shoulder_camera"),
+        Some(&tr(lang, SHOULDER_CAMERA_HINT)),
+    ));
+    body = body.push(checkbox(
+        state.rtl,
+        "target_lock",
+        &tr(lang, "Target lock"),
+        state.store.flag("target_lock"),
+        Some(&tr(lang, TARGET_LOCK_HINT)),
     ));
     body.into()
 }

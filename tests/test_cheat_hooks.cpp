@@ -34,6 +34,8 @@ int main(int argc, char** argv) {
             assert(hook.offset + hook.length <= image.size());
             assert(spartanport_cheat_signature_match(&hook, image.data() + hook.offset, image.size() - hook.offset));
         }
+        // The other hooks replace a check, not a player value: cheat-hook-test runs them.
+        if (hook.id > SPARTAN_CHEAT_ORBS) continue;
 #ifdef _WIN32
         auto* executable = static_cast<unsigned char*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
 #else

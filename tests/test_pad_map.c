@@ -20,6 +20,7 @@ uintptr_t spartanport_actor_slots_address(void) { return (uintptr_t)test_actor_s
 int spartanport_camera_stick_enabled(void) { return 0; }
 float spartanport_camera_yaw(void) { return 0; }
 void spartanport_camera_toggle(void) {}
+void spartanport_camera_target(void) {}
 void spartanport_camera_steer(float x, float y, float seconds, int recenter) { (void)x; (void)y; (void)seconds; (void)recenter; }
 void spartanport_camera_look(float right_degrees, float down_degrees) { (void)right_degrees; (void)down_degrees; }
 unsigned spartanport_camera_writes(void) { return 0; }
@@ -124,8 +125,8 @@ int main(void) {
     assert(apply_button_map(&replaced,"cross=Q|K,cross=Space|X",true)==2);
     assert(pressed_by(&replaced,SDL_SCANCODE_Q)==BTN_TRIANGLE && pressed_by(&replaced,SDL_SCANCODE_X)==BTN_CROSS);
     ButtonMap several=key_map;
-    assert(apply_button_map(&several,"move_up=W|T,rage=V|B,grab=Mouse Middle|N",true)==3);
-    assert(pressed_by(&several,SDL_SCANCODE_W)==MOVE_UP && pressed_by(&several,SDL_SCANCODE_T)==MOVE_UP);
+    assert(apply_button_map(&several,"move_up=W|Y,rage=V|B,grab=Mouse Middle|N",true)==3);
+    assert(pressed_by(&several,SDL_SCANCODE_W)==MOVE_UP && pressed_by(&several,SDL_SCANCODE_Y)==MOVE_UP);
     assert(pressed_by(&several,SDL_SCANCODE_B)==RAGE && pressed_by(&several,MOUSE_MIDDLE)==GRAB);
     PadData combo={0};
     combo.buttons=RAGE;
@@ -134,7 +135,7 @@ int main(void) {
     /* Every button with the limit of sources still fits the map. */
     char everything[2048]="";
     static const char *const all_buttons[]={"cross","circle","square","triangle","l1","r1","l2","r2","l3","r3","options",
-        "touchpad_left","touchpad_right","up","down","left","right","dodge","rage","grab","weapon_next","weapon_prev","camera",
+        "touchpad_left","touchpad_right","up","down","left","right","dodge","rage","grab","weapon_next","weapon_prev","camera","lock",
         "move_up","move_down","move_left","move_right","look_up","look_down","look_left","look_right"};
     for (size_t i=0;i<sizeof(all_buttons)/sizeof(*all_buttons);++i)
         snprintf(everything+strlen(everything),sizeof(everything)-strlen(everything),"%s%s=F1|F2|F3|F4",i ? "," : "",all_buttons[i]);

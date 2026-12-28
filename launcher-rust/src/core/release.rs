@@ -132,6 +132,8 @@ pub struct Release {
     pub id: ReleaseId,
     pub published: String,
     pub url: String,
+    /// Whether the release publishes the package's `.sha256`.
+    pub checksum: bool,
     pub page: String,
 }
 
@@ -162,6 +164,10 @@ fn parse_entry(entry: &Value, windows: bool) -> Option<Release> {
     let assets = entry.get("assets")?.as_array()?;
     let suffix = if windows { ".zip" } else { ".appimage" };
     let url = asset_url(assets, |name| name.to_lowercase().ends_with(suffix))?;
+    let checksum_url = format!("{url}.sha256");
+    let checksum = assets.iter().any(|asset| {
+        asset.get("browser_download_url").and_then(Value::as_str) == Some(checksum_url.as_str())
+    });
     let page = entry
         .get("html_url")
         .and_then(Value::as_str)
@@ -171,6 +177,7 @@ fn parse_entry(entry: &Value, windows: bool) -> Option<Release> {
         id,
         published,
         url,
+        checksum,
         page,
     })
 }
@@ -268,6 +275,7 @@ mod tests {
             id: ReleaseId::parse(tag, prerelease).unwrap(),
             published: published.into(),
             url: String::new(),
+            checksum: true,
             page: String::new(),
         }
     }
@@ -447,6 +455,28 @@ mod tests {
             list[1].id,
             id(Channel::PreRelease, "2.8.0", Some("issue209-test1"))
         );
+    }
+
+    #[test]
+    fn the_list_tells_whether_the_package_has_a_checksum() {
+        let listed = |assets: &[&str]| {
+            let body = json!([entry(
+                "windows-v3.0.0",
+                false,
+                "2026-05-01T00:00:00Z",
+                assets
+            )]);
+            parse_releases(&body, true).unwrap()[0].checksum
+        };
+        assert!(listed(&[
+            "spartanport-windows.zip",
+            "spartanport-windows.zip.sha256"
+        ]));
+        assert!(!listed(&["spartanport-windows.zip"]));
+        assert!(!listed(&[
+            "spartanport-windows.zip",
+            "spartanport-x86_64.AppImage.sha256"
+        ]));
     }
 
     #[test]

@@ -14,3 +14,10 @@ patches here to its working tree when they are not applied yet:
   the bridge's frame (`BridgeBeginFrame`) nor retired it (`BridgeRetireFrame`), so every constant
   buffer and descriptor pool it made lived on and the lookups grew each frame. Retired ones are now
   reused: constant buffers stay mapped and descriptor sets are rewritten in place.
+- `0005-...`: frame interpolation at any moment between two real frames, for 3x and 4x frame
+  generation. AMD's shaders only make the midpoint. A context created with `multiFrame` takes an
+  `interpolationFactor` per dispatch and several dispatches per frame (`moreDispatchesFollow`), and
+  uses its own copy of the five passes that read the factor
+  (`ffx_vk_fsr3_3_1_6_multiframe_embedded_spirv.h`). 2x keeps the original modules. To make the
+  header again: `DXC_BIN=... FSR3_316_MULTI_FRAME=1 tools/generate_fsr3_3_1_6_framegen_spirv.sh DIR`
+  (made with DXC 1.9.0.5512, `FSR3_316_ALLOW_UNPINNED_DXC=1`).

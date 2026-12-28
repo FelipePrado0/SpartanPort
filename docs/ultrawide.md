@@ -1,9 +1,9 @@
-# Ultrawide (21:9 and 32:9) — beta
+# Ultrawide and other screen shapes (beta)
 
 **English** | [Português (Brasil)](#português-brasil)
 
-The ultrawide sizes are **built in**: choose one in **Render resolution** (launcher or in-game menu); they are
-the ones nobody has confirmed in game yet are marked "(beta)" (2560x1080, 1440x1080, 2048x1536 and 2560x1920). Before that they were a **mod**, still available for older versions: the folder
+The ultrawide, 16:10, 4:3 and tall sizes are **built in**: choose one in **Render resolution** (launcher or
+in-game menu). The ones no player has confirmed in game yet are marked "(beta)". Before 2.4.0 they were a **mod**, still available for older versions: the folder
 [`extras/mods/Ultrawide`](../extras/mods/Ultrawide)
 (install steps in its README). It uses the patch support of mods: a mod folder can carry game patches
 (XML files with signatures, in its `patches/` folder), applied while the mod is ticked on the Mods
@@ -23,19 +23,23 @@ its proportions, and the vertical view is the same as at 16:9.
 | 5120 × 2160 | 21:9 | **Tested in game** by two players (issue #505); it uses the largest Video Arena the patch can hold (3.98 GiB) |
 | 1920 × 1200 | 16:10 | **Tested in game** (taller than 16:9: no field of view change) |
 | 2560 × 1600 | 16:10 | **Tested in game** (taller than 16:9: no field of view change) |
+| 11520 × 2160 | 48:9 | Beta (three 4K screens side by side) |
+| 2880 × 1800 | 16:10 | Beta |
+| 1080 × 1920, 1200 × 1920, 1080 × 1440 | 9:16, 5:8, 3:4 | Beta (screens on their side) |
 | 1280 × 800 | 16:10 | **Tested in game** (the Steam Deck's screen; chosen by default on a Steam Deck) |
 | 1280 × 960, 1440 × 1080, 1920 × 1440, 2048 × 1536, 2560 × 1920 | 4:3 | **1280 × 960 and 1920 × 1440 tested** (menu and gameplay: 1280 × 960 on a 5:4 monitor, 1920 × 1440 by a player on a 4:3 CRT, issue #519); the others are not (taller than 16:9, but the game letterboxes on exactly 4:3: the patch avoids that) |
 | 1440 × 900 | 16:10 | **Tested in game** |
 | 1360 × 768 | 16:9 | **Tested in game** (the shape of the original picture; no aspect ratio or field of view change) |
 
-Every size but 1440x1080, 2048x1536 and 2560x1920 was tested in game: on an RX 6700 XT (Windows 11, reference build `d85c8135…`), and
-3440x1440, 5120x1440, 1920x1200 and 2560x1600 also by players in issue #180, 5120x2160 by two players in #505 and 1920x1440 by a player in #519 (thank you!). They stay marked
-"(beta)" until a second screen or GPU confirms them: the sizes confirmed in game by players are not marked, so 2560x1080, 1440x1080, 2048x1536 and 2560x1920 still are. **If something looks wrong on yours, please say how it looks**
-(an issue): the resolution, your GPU, and whether anything is cropped, stretched or missing at the edges.
+The tests were made on an RX 6700 XT (Windows 11, reference build `d85c8135…`), and by players:
+3440x1440, 5120x1440, 1920x1200 and 2560x1600 in issue #180, 5120x2160 in #505 and 1920x1440 in #519 (thank
+you!). A size stays marked "(beta)" until a player confirms it. **If something looks wrong on yours, please
+open an issue** with the resolution, your GPU, and whether anything is cropped, stretched or missing at the
+edges.
 
 ### Known limitations (outside 16:9)
 
-They come from the game, which is built for 16:9, and are already known; they will be fixed soon:
+They come from the game, which is built for 16:9, and are already known:
 
 - **Start menu**: its darkened background covers only the middle 16:9 area, so the sides stay lighter, and
   Kratos is half covered by the fade. The pause, options and Power Up backgrounds reach the sides.
@@ -46,10 +50,10 @@ They come from the game, which is built for 16:9, and are already known; they wi
 
 ## Using it
 
-Choose a size in **Render resolution** (launcher, **Home** and **Performance**) or in the in-game menu (Insert or
+Choose a size in **Render resolution** (launcher, **Performance** page) or in the in-game menu (F1 or
 R3+L2 → Performance → Render resolution). Each one shows its exact size and aspect ratio, for example
 `2560 × 1080 · 21:9 (beta)`. Pick one and **PLAY** (in the game menu: "Apply and restart"). The **Engine frame
-rate** (60, 100, 120, 144, 180 or 240) is a separate choice that works with any resolution.
+rate** (30 to 240) is a separate choice that works with any resolution.
 
 **Older versions (before 2.4.0):** put `Ultrawide.zip` (made with `python tools/zip_mod.py extras/mods/Ultrawide`)
 or the `Ultrawide` folder in the mods folder; a zip is unpacked by itself when the launcher or the game starts. The
@@ -100,7 +104,7 @@ by a signature (`Pattern`/`At`) like the built-in patches; a build that does not
 
 `fov_scale` in `spartanport.ini` (percent, 100 to 200, default 100; an older 50 to 95 reads as 100, since below 100 the camera closes in on Kratos; the environment variable `SPARTAN_FOV_SCALE`
 overrides it and also takes `1.1`) widens or narrows the world camera at **any** render size, live: the launcher
-slider, the overlay (Insert) and the game's own menu change it and the next frame shows it, with no restart.
+slider, the overlay (F1) and the game's own menu change it and the next frame shows it, with no restart.
 
 How: `src/fov_hook.h`. The game builds a view's projection at `0x1cbdf0`; in its perspective branch
 `vdivss xmm0, xmm0, [rbp-0xd4]` (image offset `0x1cc0ef`) turns sin/cos of half the angle into `tan(fov/2)`, which
@@ -126,7 +130,7 @@ view; on success the log says `FOV: live hook ready (picture k ...)`.
 ## HUD scale (`hud_scale`)
 
 `hud_scale` in `spartanport.ini` (percent, 50 to 150, default 100) sizes the combat HUD and the button prompts,
-which stay in the screen's corners. The launcher slider, the overlay (Insert) and the game's Graphics Settings
+which stay in the screen's corners. The launcher slider, the overlay (F1) and the game's Graphics Settings
 change it; it applies on the next start, because the launcher places the HUD in its copy of `R_UI.WAD`
 (`launcher-rust/src/runner/hud_layout.rs`): the combat HUD camera (`CAM_HUDCombatCam`) gets a width of
 `32 / scale`, the corner pieces move by the difference so they keep their margin (scaled with them), and the
@@ -145,7 +149,7 @@ python tools/make_ultrawide_patch.py path/to/eboot.bin 3840 1080 --mod extras/mo
 The two numbers are the width and the height. A new size is marked "not tested" in the patch note until it
 is added to `TESTED_IN_GAME` in the tool. A mod's resolutions are listed by the launcher and the game menu from
 its patch file; to make a size built in, also add its entry to `patches/CUSA01623.xml` and its
-name to the resolution lists (`scripts/graphics_options.py`, `gpu/shim/spartanport_graphics.h`, `spartanport_overlay.cpp`).
+name to the resolution lists (`launcher-rust/src/core`, `gpu/shim/spartanport_graphics.h`, `spartanport_overlay.cpp`).
 
 ## Reference build addresses
 
@@ -161,8 +165,9 @@ python tools/make_ultrawide_patch.py --rebase path/to/eboot_d85c.bin 3440 1440 -
 
 ## Português (Brasil)
 
-As resoluções ultrawide são **embutidas**: escolha em **Resolução de renderização** (launcher ou menu do jogo);
-as que ninguém confirmou ainda no jogo aparecem com "(beta)" (2560x1080, 1440x1080, 2048x1536 e 2560x1920). Antes eram um **mod**, que continua disponível para versões antigas: a pasta
+As resoluções ultrawide, 16:10, 4:3 e em pé são **embutidas**: escolha em **Resolução de renderização**
+(launcher ou menu do jogo). As que nenhum jogador confirmou ainda aparecem com "(beta)". Antes da 2.4.0 eram
+um **mod**, que continua disponível para versões antigas: a pasta
 [`extras/mods/Ultrawide`](../extras/mods/Ultrawide) (o passo a
 passo está no README dela). Ele usa o suporte a patches dos mods: uma pasta de mod pode trazer patches de
 jogo (arquivos XML com assinaturas, na pasta `patches/`), aplicados enquanto o mod está marcado na página
@@ -173,29 +178,30 @@ mexer na câmera só corta a imagem de 16:9 em cima e embaixo, e ela parece com 
 `Resolution Patch - <largura>x<altura>` corrige isso: a imagem enche a tela, o mundo mantém as proporções e a
 visão vertical é a mesma do 16:9.
 
-**Todas as resoluções, menos 1440x1080, 2048x1536 e 2560x1920, foram testadas no jogo:** numa RX 6700 XT (Windows 11, build de referência
-`d85c8135…`), e 3440x1440, 5120x1440, 1920x1200 e 2560x1600 também por jogadores na issue #180, 5120x2160 por dois jogadores no #505 e 1920x1440 por um jogador (CRT 4:3) no #519. Elas continuam
-marcadas como "(beta)" até uma segunda tela ou placa confirmar: os tamanhos confirmados por jogadores no jogo não têm a marca, então 2560x1080, 1440x1080, 2048x1536 e 2560x1920 ainda têm; se algo parecer errado na sua, conte numa issue (a
-resolução, a placa de vídeo e o que aparece cortado, esticado ou faltando nas bordas). Os tamanhos 16:10
-(1920x1200 e 2560x1600): como a câmera mantém o campo horizontal, uma imagem mais alta só mostra mais em cima e
-embaixo, então essas entradas mudam apenas a resolução e o aspect ratio.
+**Testes:** foram feitos numa RX 6700 XT (Windows 11, build de referência `d85c8135…`) e por jogadores:
+3440x1440, 5120x1440, 1920x1200 e 2560x1600 na issue #180, 5120x2160 na #505 e 1920x1440 (CRT 4:3) na #519.
+Uma resolução continua marcada como "(beta)" até um jogador confirmar. Se algo parecer errado na sua, conte
+numa issue: a resolução, a placa de vídeo e o que aparece cortado, esticado ou faltando nas bordas. Nos
+tamanhos mais altos que 16:9 (16:10, 4:3 e em pé), a câmera mantém o campo horizontal, então a imagem só
+mostra mais em cima e embaixo.
 
-**Como usar:** escolha um tamanho em **Resolução de renderização** (launcher, páginas **Início** e
-**Desempenho**) ou no menu do jogo (Insert ou R3+L2 → Performance → Render resolution). Cada opção mostra a
+**Como usar:** escolha um tamanho em **Resolução de renderização** (launcher, página
+**Desempenho**) ou no menu do jogo (F1 ou R3+L2 → Performance → Render resolution). Cada opção mostra a
 resolução exata e a proporção, por exemplo `2560 × 1080 · 21:9 (beta)`. Escolha e clique em **JOGAR**. A **Taxa
-de quadros do motor** (60, 100, 120, 144, 180 ou 240) é uma escolha à parte e vale com qualquer resolução. **Versões antigas
+de quadros do motor** (30 a 240) é uma escolha à parte e vale com qualquer resolução. **Versões antigas
 (antes da 2.4.0):** coloque o `Ultrawide.zip` (gerado com `python tools/zip_mod.py extras/mods/Ultrawide`) ou a
 pasta `Ultrawide` na pasta de mods; o zip é extraído sozinho ao abrir o launcher ou o jogo.
 
 **As cutscenes continuam com bordas:** são vídeos 16:9 pré-renderizados, então tocam com barras pretas dos
 lados (em cima e embaixo no 16:10); esticá-los deformaria a imagem. O jogo desenha a cutscene num quadro 16:9
 no meio e nunca limpa o resto da tela, então o último frame do jogo ficava nas barras; enquanto o decodificador
-de vídeo entrega quadros, o presenter agora pinta de preto tudo fora desse quadro. **Os menus são 16:9:** o
-fundo escurecido de um menu não chega aos lados (nem em cima e embaixo no 16:10). No 32:9 o campo de visão horizontal fica multiplicado por 2, e
+de vídeo entrega quadros, o presenter agora pinta de preto tudo fora desse quadro. **O HUD fica nas
+bordas da tela**, e os fundos dos menus de pausa, opções e Power Up chegam aos lados; os menus em si continuam
+em 16:9 no meio. No 32:9 o campo de visão horizontal fica multiplicado por 2, e
 objetos nas bordas extremas parecem esticados.
 
-**Limitações conhecidas (fora do 16:9),** que vêm do próprio jogo, feito para 16:9; já são conhecidas e serão
-corrigidas em breve: o fundo escurecido dos menus cobre só a área 16:9 do meio (os lados ficam mais claros); os
-prompts de QTE e parte do HUD ficam no layout 16:9; as laterais podem piscar em preto por um instante na transição
-de uma sequência de câmera para o gameplay; as telas de logo da abertura ficam esticadas; e os vídeos
+**Limitações conhecidas (fora do 16:9),** que vêm do próprio jogo, feito para 16:9: o fundo escurecido do
+menu inicial cobre só a área 16:9 do meio, então os lados ficam mais claros; nas telas em pé e em outros
+tamanhos mais altos que 16:9, o HUD mantém o layout 16:9 no meio; as laterais podem piscar em preto por um
+instante na transição de uma sequência de câmera para o gameplay; as telas de logo da abertura ficam esticadas; e os vídeos
 pré-renderizados mantêm o tamanho 16:9 com barras pretas.

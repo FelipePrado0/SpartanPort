@@ -7,6 +7,7 @@
 #ifdef _WIN32
 #include "spartanport_toggles.h"
 #endif
+#include "spartanport_native_queue.h"
 // Renderer tests have no guest process. Clock/host-thread services work; guest accesses abort.
 extern "C" {
 #ifdef _WIN32
@@ -15,6 +16,7 @@ __thread sigjmp_buf* runtime_fault_recover = nullptr;
 thread_local sigjmp_buf* runtime_fault_recover = nullptr;
 #endif
 uint64_t runtime_disabled_optimizations = 0; // spartanport_toggles.h: 64 bits
+SpartanNativeQueue spartanport_native_queue; // liverpool.cpp reads it (the probe defines it)
 uint64_t runtime_tsc_frequency() { return 1000000000; }
 int runtime_file_translate(const char*, char*, size_t) { std::abort(); }
 uint64_t runtime_memory_clamp(uintptr_t, uint64_t) { std::abort(); }

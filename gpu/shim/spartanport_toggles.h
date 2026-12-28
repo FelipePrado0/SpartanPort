@@ -91,6 +91,9 @@ enum : std::uint64_t {
     /// A readback query outside the span of every pending GPU-to-RAM copy returns without the
     /// readback mutex (spartanport_readback_bounds.h).
     ReadbackBounds = 1ull << 30,
+    /// Bit set: on. Native passes: the
+    /// engine hooks mark their draws (src/native_mesh_hook.h) and stage A draws them natively.
+    NativeMesh = 1ull << 31,
     /// A guest MSAA image counts as up to date despite Dirty (RefreshImage never uploads it), so
     /// texture sets holding it hit their memo (spartanport_image_state.h).
     MsaaDirtyIgnored = 1ull << 63,
@@ -111,7 +114,34 @@ inline std::atomic<std::uint64_t> image_upload_bytes{0};
 inline std::atomic<std::uint64_t> buffer_upload_bytes{0};
 inline std::atomic<int> gpu_thread_clock{-1}; ///< clockid_t of the GPU command thread
 inline std::atomic<unsigned long> gpu_thread_id{0}; ///< Windows thread id of the GPU command thread
-inline std::atomic<std::uint64_t> draws{0}, dispatches{0}, submissions{0};
+/// A counter one thread writes on every draw, alone on its cache line: `draws` shared one with
+/// `enabled`, which the recording threads read on every draw and fetched from this core each time.
+struct alignas(64) DrawCounter : std::atomic<std::uint64_t> {
+    using atomic::atomic;
+    /// By the only thread that writes it: no locked instruction.
+    void Step() {
+        store(load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+};
+inline DrawCounter draws{0}; ///< written by the GPU command thread only
+inline std::atomic<std::uint64_t> dispatches{0}, submissions{0};
+/// Native coverage (SPARTAN_FRAME_STATS): guest indirect draws and dispatches (draws and
+/// dispatches above count the direct ones), and where the recording thread recorded them. The
+/// recording threads' counters sit on their own cache line, away from `draws`, which the GPU
+/// command thread counts on every draw.
+inline std::atomic<std::uint64_t> indirect_draws{0}, indirect_dispatches{0};
+struct alignas(64) Coverage {
+    std::atomic<std::uint64_t> draws_native{0}, draws_emulated{0}, dispatches_recorded{0},
+        dispatches_native{0}, image_copies{0}, readbacks{0};
+};
+inline Coverage coverage;
+/// Always counted: the renderer shown to the player comes from it (spartanport_renderer_state.h).
+/// One thread at a time (the recording thread, or the GPU command thread with nothing queued for
+/// it), so without a locked instruction per draw.
+inline void CountNativeDraw() {
+    coverage.draws_native.store(coverage.draws_native.load(std::memory_order_relaxed) + 1,
+                                std::memory_order_relaxed);
+}
 /// Frames the GPU command thread has started (display pass), for per-frame diagnostics.
 inline std::atomic<std::uint64_t> gpu_frames{0};
 /// Wall time spent in operations suspected of stalls (ns, all threads).
@@ -123,6 +153,15 @@ inline const bool enabled = [] {
     const char* env = std::getenv("SPARTAN_FRAME_STATS");
     return env && env[0] == '1';
 }();
+/// Who asks for the image copy about to be recorded on this thread (a static string, taken by
+/// the copy's report): the guest (a resolve, a copy) or the emulation's texture cache.
+inline thread_local const char* copy_origin = nullptr;
+/// One more, only while diagnostics are collected.
+inline void Count(std::atomic<std::uint64_t>& counter) {
+    if (enabled) {
+        counter.fetch_add(1, std::memory_order_relaxed);
+    }
+}
 struct Timer {
     std::atomic<std::uint64_t>& total;
     std::chrono::steady_clock::time_point start =

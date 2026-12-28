@@ -260,6 +260,9 @@ private:
     const PreparedDraw* used_prepared = nullptr;
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
+    /// spartanport: valid pipelines lately used by prepared draws, by the hash of their key.
+    std::array<std::pair<u64, const GraphicsPipeline*>, 1024> known_pipelines{};
+    u32 pipeline_lookups = 0;
     PipelineSelection sel{}; ///< GPU thread selection state
     ComputePipelineKey compute_key{};
     u32 num_new_pipelines{}; // new pipelines added to the cache since the game start

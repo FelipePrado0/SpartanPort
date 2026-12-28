@@ -4,9 +4,11 @@
 #include "spartanport_graphics.h"
 #include "spartanport_ui_language.h"
 #include "../spartanportgpu.h"
+#include "../../src/atomic_file.h"
 #include "../../src/graphics_hook.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -51,15 +53,19 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     const int i = std::atoi(value.c_str());
     static const char* const overlay_keys[] = {"overlay_fps", "overlay_frametime", "overlay_upscaler",
                                                "overlay_gpu", "overlay_cpu", "overlay_ram", "overlay_vram",
-                                               "overlay_lows", "overlay_cpu_name"};
-    for (unsigned item = 0; item < 9; ++item) {
+                                               "overlay_lows", "overlay_renderer"};
+    for (unsigned item = 0; item < std::size(overlay_keys); ++item) {
         if (key == overlay_keys[item]) {
             const unsigned bit = 1u << item;
             v.overlay_items = i ? (v.overlay_items | bit) : (v.overlay_items & ~bit);
             return;
         }
     }
-    if (key == "monitor") {
+    if (key == "overlay_cpu_name") { // up to 3.3.0 the name was an item of its own
+        if (i) {
+            v.overlay_items |= 1u << 4; // overlay_cpu
+        }
+    } else if (key == "monitor") {
         v.monitor = SpartanGraphics::ParseMonitor(value);
     } else if (key == "hdr") {
         v.hdr = i != 0;
@@ -75,12 +81,24 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.overlay_opacity = std::clamp(i, 0, 100);
         return;
     }
+    if (key == "overlay_interval") {
+        v.overlay_interval = f >= OverlayIntervalMin ? std::min(f, OverlayIntervalMax) : OverlayIntervalMin; // also for NaN
+        return;
+    }
     if (key == "overlay_layout") {
         v.overlay_layout = i == 1 ? 1 : 0;
         return;
     }
     if (key == "menu_tab") {
-        v.menu_tab = i >= 0 && i <= 4 ? i : 0;
+        v.menu_tab = i >= 0 && i <= 7 ? i : 0;
+        return;
+    }
+    if (key == "menu_opacity") {
+        v.menu_opacity = std::clamp(i, 30, 100);
+        return;
+    }
+    if (key == "menu_size") {
+        v.menu_size = std::clamp(i, 60, 100);
         return;
     }
     if (key == "ui_language") {
@@ -112,7 +130,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         }
         v.frame_generation = value == "fsr" ? 1 : 0;
     } else if (key == "frame_generation_frames") {
-        v.frame_generation_frames = 1;
+        v.frame_generation_frames = i >= 1 && i <= 3 ? i : 1;
     } else if (key == "sharpen") {
         v.sharpen = i != 0;
     } else if (key == "sharpness") {
@@ -228,6 +246,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.engine_fps = SpartanGraphics::ParseEngineFps(i);
     } else if (key == "auto_safe_fps") {
         v.auto_safe_fps = value.empty() || i != 0;
+    } else if (key == "engine_fps_unlimited") {
+        v.engine_fps_unlimited = i != 0;
     } else if (key == "deferred_readback") {
         v.deferred_readback = i != 0;
     } else if (key == "stale_readback") {
@@ -282,10 +302,36 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mouse_aim_sensitivity = value.empty() ? 100 : std::clamp(i, 10, 200);
     } else if (key == "free_camera") {
         v.free_camera = i != 0;
+    } else if (key == "shoulder_camera") {
+        v.shoulder_camera = i != 0;
+    } else if (key == "target_lock") {
+        v.target_lock = value.empty() || i != 0;
     } else if (key == "restart_unconfirmed") {
         v.restart_unconfirmed = i != 0;
     } else if (key == "enemy_health_bar") {
         v.enemy_health_bar = i != 0;
+    } else if (key == "boss_health_bar") {
+        v.boss_health_bar = i != 0;
+    } else if (key == "enemy_names") {
+        v.enemy_names = i != 0;
+    } else if (key == "enemy_bar_place") {
+        v.enemy_bar_place = ParseKey(EnemyBarPlaceKeys, value, BarOver);
+    } else if (key == "enemy_bar_when") {
+        v.enemy_bar_when = ParseKey(EnemyBarWhenKeys, value, BarHit);
+    } else if (key == "damage_numbers") {
+        v.damage_numbers = ParseKey(DamageNumberKeys, value, NumbersOff);
+    } else if (key == "enemy_bar_value") {
+        v.enemy_bar_value = ParseKey(EnemyBarValueKeys, value, ValueNumber);
+    } else if (key == "enemy_bar_style") {
+        v.enemy_bar_style = ParseKey(EnemyBarStyleKeys, value, StyleClassic);
+    } else if (key == "enemy_bar_colour") {
+        v.enemy_bar_colour = ParseKey(EnemyBarColourKeys, value, 0);
+    } else if (key == "enemy_bar_distance") {
+        v.enemy_bar_distance = ParseKey(EnemyBarDistanceKeys, value, 1);
+    } else if (key == "enemy_bar_scale") {
+        v.enemy_bar_scale = i > 0 ? std::clamp(i, 50, 200) : 100;
+    } else if (key == "enemy_bar_opacity") {
+        v.enemy_bar_opacity = i > 0 ? std::clamp(i, 20, 100) : 100;
     } else if (key == "auto_qte") {
         v.auto_qte = i != 0;
     } else if (key == "bloom") {
@@ -341,6 +387,7 @@ void Load() {
     v.menu_confirm_swap_explicit = false;
     if (FILE* file = std::fopen(Path(), "r")) {
         char line[256];
+        bool bar = false, place = false;
         while (std::fgets(line, sizeof(line), file)) {
             std::string text{line};
             text.erase(text.find_last_not_of(" \t\r\n") + 1);
@@ -349,8 +396,12 @@ void Load() {
                 continue;
             }
             Set(v, text.substr(0, eq), text.substr(eq + 1));
+            bar |= text.starts_with("enemy_health_bar=");
+            place |= text.starts_with("enemy_bar_place=");
         }
         std::fclose(file);
+        // Up to 3.3.0 the bar was always at the top: who had it on keeps it there.
+        if (bar && v.enemy_health_bar && !place) v.enemy_bar_place = BarTop;
         std::printf("Settings: %s\n", Path());
     }
     // Environment overrides (scripts, A/B tests). The upscaler's is for this run only: Save keeps
@@ -377,6 +428,7 @@ void Load() {
         {"SPARTAN_AUTO_QTE", "auto_qte"},                {"SPARTAN_MOTION_BLUR", "motion_blur"},
         {"SPARTAN_DEPTH_OF_FIELD", "depth_of_field"},    {"SPARTAN_ANTI_ALIASING", "anti_aliasing"},
         {"SPARTAN_FREE_CAMERA", "free_camera"},
+        {"SPARTAN_SHOULDER_CAMERA", "shoulder_camera"}, {"SPARTAN_TARGET_LOCK", "target_lock"},
         {"SPARTAN_PICTURE_BRIGHTNESS", "picture_brightness"}, {"SPARTAN_PICTURE_CONTRAST", "picture_contrast"},
         {"SPARTAN_PICTURE_GAMMA", "picture_gamma"}, {"SPARTAN_PICTURE_SATURATION", "picture_saturation"},
         {"SPARTAN_FOV_SCALE", "fov_scale"},
@@ -410,6 +462,8 @@ void Load() {
     v.startup_hdr = v.hdr;
     v.startup_hdr_native = v.hdr_native;
     v.startup_glyph_style = v.glyph_style;
+    v.startup_hud_centered = v.hud_centered;
+    v.startup_engine_fps_unlimited = v.engine_fps_unlimited;
     const char* applied = std::getenv("SPARTAN_ENGINE_FPS");
     v.applied_engine_fps = applied && applied[0] ? SpartanGraphics::ParseEngineFps(std::atoi(applied))
                                                  : v.engine_fps.load();
@@ -430,9 +484,36 @@ static std::string QteKinds(unsigned kinds) {
     return text;
 }
 
+bool EngineFpsUnlimited() {
+    const auto& v = Get();
+    return v.startup_engine_fps_unlimited && v.applied_engine_fps >= SpartanGraphics::MaxEngineFps;
+}
+
 int EngineFpsChosen() {
     const auto& v = Get();
+    if (EngineFpsUnlimited()) {
+        const int rate = v.engine_fps_auto;
+        return rate ? rate : v.applied_engine_fps.load();
+    }
     return std::min(v.engine_fps.load(), v.applied_engine_fps.load());
+}
+
+void NoteEngineFlip() {
+    if (!EngineFpsUnlimited()) {
+        return;
+    }
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point start = Clock::now(); // the swap thread only
+    static int flips = 0;
+    ++flips;
+    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+    if (seconds < 0.5) {
+        return;
+    }
+    auto& v = Get();
+    v.engine_fps_auto = SpartanGraphics::UnlimitedEngineFps(EngineFpsChosen(), flips / seconds);
+    flips = 0;
+    start = Clock::now();
 }
 
 int EngineFpsNow() {
@@ -485,8 +566,8 @@ void SyncEngineFps() {
 
 int StepEngineFps(int direction) {
     auto& v = Get();
-    if (!v.engine_fps_global || v.applied_engine_fps <= 60) {
-        return 0;
+    if (!v.engine_fps_global || v.applied_engine_fps <= 60 || EngineFpsUnlimited()) {
+        return 0; // unlimited: the rate follows the real frame rate, locked
     }
     // From the player's rate, not the QTE cap: the cap never reaches engine_fps.
     v.engine_fps = SpartanGraphics::StepEngineFps(EngineFpsChosen(), direction, v.applied_engine_fps);
@@ -531,7 +612,8 @@ bool GraphicsNeedRestart() {
            v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback ||
            v.anisotropy != v.startup_anisotropy || v.glyph_style != v.startup_glyph_style ||
-           v.hud_scale != v.startup_hud_scale ||
+           v.engine_fps_unlimited != v.startup_engine_fps_unlimited ||
+           v.hud_scale != v.startup_hud_scale || v.hud_centered != v.startup_hud_centered ||
            // The launcher patches the render size of the preset (or none without an upscaler).
            v.preset != v.startup_preset ||
            (v.upscaler == UpscalerOff) != (v.startup_upscaler == UpscalerOff) ||
@@ -561,10 +643,22 @@ bool FixedRenderSession() {
     return size && size[0];
 }
 
+std::pair<int, int> PictureSize() {
+    static const std::pair<int, int> size = [] {
+        int w = 0, h = 0;
+        const char* render = std::getenv("SPARTAN_RENDER_RES");
+        if (render && std::sscanf(render, "%dx%d", &w, &h) == 2 && w > 0 && h > 0) return std::pair(w, h);
+        const auto names = SpartanGraphics::ResolutionNames();
+        return SpartanGraphics::ResolutionSize(names[std::clamp(Get().startup_render_resolution, 0, int(names.size()) - 1)]);
+    }();
+    return size;
+}
+
 int RenderPreset() {
     const auto& v = Get();
-    return FixedRenderSession() ? v.startup_preset :
-        IsTaa(v.upscaler) ? NativeAA : v.preset.load();
+    // Without the startup patch the game always draws at its own size: shrinking its passes live was
+    // slower (175 against 233 FPS, Load row 8, 2026-12-22), so a preset only applies with the patch.
+    return FixedRenderSession() ? v.startup_preset : int(NativeAA);
 }
 
 bool ResolutionNeedsRestart() {
@@ -581,13 +675,15 @@ void Save() {
     static std::mutex mutex; // the menu and the pad thread (StepEngineFps)
     std::scoped_lock lock{mutex};
     const auto& v = Get();
-    FILE* file = std::fopen(Path(), "w");
-    if (!file) {
+    // The launcher reads and writes this file too: it is only ever replaced whole.
+    static AtomicFile out;
+    if (atomic_file_open(&out, Path(), "w")) {
         std::printf("Settings: cannot write %s\n", Path());
         return;
     }
+    FILE* file = out.file;
     std::fprintf(file,
-                 "# spartanport settings (in-game menu: Insert / R3+L2)\n"
+                 "# spartanport settings (in-game menu: F1 / R3+L2)\n"
                  "upscaler=%s\npreset=%d\nsharpen=%d\nsharpness=%.2f\njitter=%d\n"
                  "reactive=%d\nobject_motion=%d\nreactive_scale=%.2f\nreactive_threshold=%.2f\nreactive_max=%.2f\n"
                  "debug_view=%d\nshow_fps=%d\nfsr4_auto_exposure=%d\nfsr4_invert_jitter=%d\n",
@@ -617,21 +713,36 @@ void Save() {
     std::fprintf(file, "ui_language=%s\n",
                  language >= 0 && language < SpartanUi::LanguageCount ? SpartanUi::Languages[language].code.data() : "");
     std::fprintf(file, "enemy_health_bar=%d\n", int(v.enemy_health_bar.load()));
+    const auto word = [&](const char* key, const auto& keys, const std::atomic<int>& value) {
+        std::fprintf(file, "%s=%s\n", key, keys[std::clamp(value.load(), 0, int(std::size(keys)) - 1)].data());
+    };
+    word("enemy_bar_place", EnemyBarPlaceKeys, v.enemy_bar_place);
+    word("enemy_bar_when", EnemyBarWhenKeys, v.enemy_bar_when);
+    std::fprintf(file, "boss_health_bar=%d\nenemy_names=%d\n", int(v.boss_health_bar.load()), int(v.enemy_names.load()));
+    word("damage_numbers", DamageNumberKeys, v.damage_numbers);
+    word("enemy_bar_value", EnemyBarValueKeys, v.enemy_bar_value);
+    word("enemy_bar_style", EnemyBarStyleKeys, v.enemy_bar_style);
+    word("enemy_bar_colour", EnemyBarColourKeys, v.enemy_bar_colour);
+    word("enemy_bar_distance", EnemyBarDistanceKeys, v.enemy_bar_distance);
+    std::fprintf(file, "enemy_bar_scale=%d\nenemy_bar_opacity=%d\n", v.enemy_bar_scale.load(), v.enemy_bar_opacity.load());
     std::fprintf(file, "auto_qte=%d\n", int(v.auto_qte.load()));
     std::fprintf(file, "bloom=%d\n", int(v.bloom.load()));
     std::fprintf(file, "motion_blur=%d\n", int(v.motion_blur.load()));
     std::fprintf(file, "texture_quality=%d\n", v.texture_quality.load());
     std::fprintf(file, "shadows=%d\n", int(v.shadows.load()));
     std::fprintf(file, "pause_game=%d\n", int(v.pause_game.load()));
+    std::fprintf(file, "menu_opacity=%d\nmenu_size=%d\n", v.menu_opacity.load(), v.menu_size.load());
     std::fprintf(file,
                  "overlay_fps=%d\noverlay_frametime=%d\noverlay_upscaler=%d\noverlay_gpu=%d\n"
                  "overlay_cpu=%d\noverlay_ram=%d\noverlay_vram=%d\noverlay_scale=%d\noverlay_corner=%d\n"
-                 "overlay_opacity=%d\noverlay_layout=%d\nmenu_tab=%d\noverlay_lows=%d\noverlay_cpu_name=%d\n",
+                 "overlay_opacity=%d\noverlay_layout=%d\nmenu_tab=%d\noverlay_lows=%d\noverlay_renderer=%d\n"
+                 "overlay_interval=%.1f\n",
                  int(v.overlay_items >> 0 & 1), int(v.overlay_items >> 1 & 1), int(v.overlay_items >> 2 & 1),
                  int(v.overlay_items >> 3 & 1), int(v.overlay_items >> 4 & 1), int(v.overlay_items >> 5 & 1),
                  int(v.overlay_items >> 6 & 1), v.overlay_scale.load(), v.overlay_corner.load(),
                  v.overlay_opacity.load(), v.overlay_layout.load(), v.menu_tab.load(), int(v.overlay_items >> 7 & 1),
-                 int(v.overlay_items >> 8 & 1));
+                 int(v.overlay_items >> 8 & 1),
+                 v.overlay_interval.load());
     const std::vector<std::string> resolution_names = SpartanGraphics::ResolutionNames();
     std::fprintf(file,
                  "display_mode=%s\nvsync=%d\nfps_limit=%d\nasync_shaders=%d\n"
@@ -645,6 +756,7 @@ void Save() {
                  v.engine_fps.load(), int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
     std::fprintf(file, "auto_safe_fps=%d\n", int(v.auto_safe_fps.load()));
+    std::fprintf(file, "engine_fps_unlimited=%d\n", int(v.engine_fps_unlimited.load()));
     std::fprintf(file, "anisotropy=%d\nvibration=%d\nmenu_confirm_swap=%d\nmouse_prompt_distance=%d\nmouse_lock=%d\nmouse_aim_style=%d\n"
                        "mouse_aim_sensitivity=%d\n",
                  v.anisotropy.load(), v.vibration.load(), v.menu_confirm_swap.load(), v.mouse_prompt_distance.load(), int(v.mouse_lock.load()),
@@ -677,13 +789,17 @@ void Save() {
                  int(v.dualsense_gyroaim.load()));
     std::fprintf(file, "light_bar_brightness=%d\n", v.light_bar_brightness.load());
     std::fprintf(file, "free_camera=%d\n", int(v.free_camera.load()));
+    std::fprintf(file, "shoulder_camera=%d\n", int(v.shoulder_camera.load()));
+    std::fprintf(file, "target_lock=%d\n", int(v.target_lock.load()));
     // Read by run.sh at start.
     std::fprintf(file, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
     std::fprintf(file, "monitor=%s\nhdr=%d\n", v.monitor < 0 ? "" : std::to_string(v.monitor.load()).c_str(),
                  int(v.hdr.load()));
     std::fprintf(file, "glyph_style=%s\n", GlyphStyles[std::clamp(v.glyph_style.load(), 0, 4)]);
-    std::fclose(file);
+    if (atomic_file_commit(&out)) {
+        std::printf("Settings: cannot write %s\n", Path());
+    }
 }
 
 float PresetScale(int preset) {
@@ -735,6 +851,12 @@ static std::atomic<bool>* GraphicsToggle(unsigned id) {
     return id == SPARTAN_GRAPHICS_BLOOM ? &v.bloom
          : id == SPARTAN_GRAPHICS_MOTION_BLUR ? &v.motion_blur
          : id == SPARTAN_GRAPHICS_SHADOWS ? &v.shadows : nullptr;
+}
+
+// Calls of each engine draw funnel (src/draw_funnel_hook.h), counted by the probe's stubs when
+// SPARTAN_DRAW_FUNNELS=1 and printed with the frame stats (driver.cpp).
+extern "C" {
+unsigned long long spartanport_draw_funnel_counts[6];
 }
 
 extern "C" uintptr_t spartanport_graphics_flag(unsigned id) {
@@ -816,6 +938,8 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             v.mouse_prompt_distance = 48;
             v.mouse_lock = true;
             v.free_camera = false;
+            v.shoulder_camera = false;
+            v.target_lock = true;
             SpartanSettings::Save();
             return 0;
         }
@@ -849,17 +973,21 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
                     + (selected ? "[ArrowSelectionR]" : "[ArrowSpacer]");
         return text(labels[row].c_str());
     }
-    // Controls' seventh row, the free camera: 0xf6d reads it, 0xf6e with arrows, 0xf6f toggles it.
+    // Controls' seventh row, the camera: 0xf6d reads it, 0xf6e with arrows, 0xf6f steps it (off, the
+    // free camera, the Over The Shoulder camera).
     if (function >= 0xf6d && function <= 0xf6f) {
         const bool supported = v.free_camera_supported.load();
         if (function == 0xf6f && supported) {
-            v.free_camera = !v.free_camera;
+            const bool free = v.free_camera, shoulder = v.shoulder_camera;
+            v.free_camera = !free && !shoulder;
+            v.shoulder_camera = free && !shoulder;
             SpartanSettings::Save();
         }
         const char* language = std::getenv("SPARTAN_LANGUAGE");
         const bool pt = language && (std::strcmp(language, "7") == 0 || std::strcmp(language, "17") == 0
                                     || std::strncmp(language, "pt", 2) == 0 || std::strcmp(language, "br") == 0);
         const char* value = !supported ? (pt ? "Indisponível" : "Unavailable")
+                          : v.shoulder_camera ? (pt ? "Ombro" : "Shoulder")
                           : v.free_camera ? (pt ? "Ligado" : "On") : (pt ? "Desligado" : "Off");
         static thread_local std::string label;
         const bool selected = function != 0xf6d;
@@ -901,8 +1029,8 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
                   : u == UpscalerFsr4 ? "FSR 4" : u == UpscalerFsr411 ? "FSR 4.1" : u == UpscalerTaa ? "TAA" : u == UpscalerXess ? "XeSS" : UpscalerName(u);
             if ((u == UpscalerFsr4 && !v.fsr4_supported) || (u == UpscalerFsr411 && !v.fsr411_supported)) value += pt ? " (indisponível)" : " (unavailable)";
         } else {
-            // The name only: the row has no room for the render size (the Insert menu shows it).
-            // The launcher's Portuguese names (spartanport_lang.py), in Preset order.
+            // The name only: the row has no room for the render size (the F1 menu shows it).
+            // The launcher's Portuguese names (i18n.json), in Preset order.
             static constexpr const char* br[PresetCount] = {"AA nativo", "Qualidade", "Equilibrado",
                                                             "Desempenho", "Desempenho máximo",
                                                             "Qualidade ultra"};
@@ -922,22 +1050,16 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
         const char* language = std::getenv("SPARTAN_LANGUAGE");
         const bool pt = language && (std::strcmp(language, "7") == 0 || std::strcmp(language, "17") == 0
                                     || std::strncmp(language, "pt", 2) == 0 || std::strcmp(language, "br") == 0);
-        static constexpr std::pair<int, int> choices[] = {{0, 1}, {1, 1}};
-        constexpr int count = int(std::size(choices));
-        int pos = 0;
-        for (int i = 0; i < count; ++i) {
-            if (choices[i].first == v.frame_generation) {
-                pos = i;
-            }
-        }
+        using namespace SpartanSettings;
+        constexpr int count = FrameGenerationChoiceCount;
+        int pos = FrameGenerationIndex(v.frame_generation, v.frame_generation_frames);
         if (direction) {
             pos = (pos + direction + count) % count;
-            v.frame_generation = choices[pos].first;
-            v.frame_generation_frames = choices[pos].second;
+            v.frame_generation = FrameGenerationChoices[pos].mode;
+            v.frame_generation_frames = FrameGenerationChoices[pos].frames;
             SpartanSettings::Save();
         }
-        const auto [mode, frames] = choices[pos];
-        std::string value = mode == 0 ? (pt ? "Desligado" : "Off") : "AMD FSR 2x";
+        std::string value = pos == 0 && pt ? "Desligado" : FrameGenerationChoices[pos].label;
         const bool selected = function != 0xf69;
         static thread_local std::string label;
         label = std::string(selected ? "[ArrowSelectionL]" : "[ArrowSpacer]") + value
@@ -960,22 +1082,16 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
                                     || std::strncmp(language, "pt", 2) == 0 || std::strcmp(language, "br") == 0);
         const int direction = group == 0xfd0 ? -1 : group == 0xfe0 ? 1 : 0;
         const auto names = SpartanGraphics::ResolutionNames();
-        const auto aspect = [](const std::string& name) {
-            const auto [w, h] = SpartanGraphics::ResolutionSize(name);
-            const char* labels[] = {"16:9", "16:10", "21:9", "32:9", "48:9", "4:3", "9:16", "3:4"};
-            const double ratios[] = {16.0/9, 1.6, 2.37, 32.0/9, 48.0/9, 4.0/3, 9.0/16, 0.75};
-            for (unsigned i = 0; i < 8; ++i) if (std::abs(double(w)/h - ratios[i]) < 0.05)
-                return std::string(labels[i]);
-            const int divisor = std::gcd(w, h);
-            return std::to_string(w/divisor) + ":" + std::to_string(h/divisor);
-        };
+        const auto aspect = [](const std::string& name) { return SpartanGraphics::AspectLabel(name); };
         const auto pixels = [&](int i) {
             const auto [w, h] = SpartanGraphics::ResolutionSize(names[i]);
             return int64_t(w) * h;
         };
         int resolution = std::clamp(v.render_resolution.load(), 0, int(names.size()) - 1);
         const bool engine_supported = v.engine_fps_global && v.engine_fps_int_global && v.applied_engine_fps > 60;
-        if (direction && (index != 3 || engine_supported)) {
+        // Unlimited engine rate (launcher or F1 menu): the frame rate limit and the engine rate are locked.
+        const bool locked = SpartanSettings::EngineFpsUnlimited() && (index == 2 || index == 3);
+        if (direction && !locked && (index != 3 || engine_supported)) {
             const auto cycle = [&](const auto& values, int current) {
                 const auto found = std::find(values.begin(), values.end(), current);
                 const int pos = found == values.end() ? 0 : int(found - values.begin());
@@ -1019,6 +1135,7 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
         std::string value;
         if (index == 0) value = names[resolution] == "native" ? "1920x1080" : names[resolution];
         else if (index == 1) value = aspect(names[resolution]);
+        else if (locked) value = pt ? "Ilimitado" : "Unlimited";
         else if (index == 2) value = v.fps_limit ? std::to_string(v.fps_limit.load()) : pt ? "Sem limite" : "Unlimited";
         else if (index == 3) value = engine_supported ? std::to_string(v.engine_fps.load()) : "-";
         else if (index == 4) value = v.monitor < 0 ? (pt ? "Principal" : "Primary") : std::to_string(v.monitor + 1);
@@ -1028,7 +1145,7 @@ extern "C" uint64_t spartanportgpu_native_setting(unsigned function) {
             const char* br[] = {"Janela", "Sem bordas", "Tela cheia"};
             value = pt ? br[mode] : en[mode];
         } else value = (index == 6 ? v.vsync.load() : v.hdr.load()) ? (pt ? "Ligado" : "On") : (pt ? "Desligado" : "Off");
-        const bool selected = group != 0xfc0 && (index != 3 || engine_supported);
+        const bool selected = group != 0xfc0 && !locked && (index != 3 || engine_supported);
         static thread_local std::string labels[8];
         labels[index] = std::string(selected ? "[ArrowSelectionL]" : "[ArrowSpacer]") + value
                       + (selected ? "[ArrowSelectionR]" : "[ArrowSpacer]");
